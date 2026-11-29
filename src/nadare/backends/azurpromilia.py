@@ -39,8 +39,8 @@ class AzurPromiliaBackend(ArknightsBackend):
     official_image_hosts = ("webusstatic.yo-star.com", "launcher-pkg-azupro-jp.yo-star.com")
     page_notice = (
         f"Japanese client from Yostar. It is about {human_size(INSTALLED_BYTES)}, needs a "
-        "Japanese Yostar account, and ships the publisher's anti-cheat, which is untested on "
-        "Linux, so it may not start.",
+        "Japanese Yostar account, and ships the publisher's anti-cheat. It runs on Linux today, "
+        "but a publisher update could break it.",
         "https://azurpromilia.jp/",
         "Official site",
     )

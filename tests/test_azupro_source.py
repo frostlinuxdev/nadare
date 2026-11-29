@@ -186,8 +186,11 @@ def test_the_page_notice_warns_before_the_big_download(tmp_path):
     assert "GB" not in text
     assert "Japanese Yostar account" in text
     assert "anti-cheat" in text
-    assert "untested on Linux" in text
-    assert "may not start" in text
+    # #1931: it runs on Linux today; the warning is about publisher updates, not "untested".
+    assert "untested" not in text
+    assert "may not start" not in text
+    assert "runs on Linux today" in text
+    assert "publisher update could break it" in text
     assert url == "https://azurpromilia.jp/"
     assert label == "Official site"
     row = next(row for row in storecatalog.entries() if row.kind == "azurpromilia-jp-yostar")

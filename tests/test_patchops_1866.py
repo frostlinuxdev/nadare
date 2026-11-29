@@ -121,6 +121,48 @@ def test_apply_refuses_another_build_before_downloading_anything(setup):
     assert (backend.root / "Data/table.r").read_bytes() == b"other build\n" * 9
 
 
+def test_apply_on_a_never_started_install_says_start_the_game_once(setup):
+    """A fresh download has none of the files yet: the game fetches them on its first start.
+
+    b27 said "made for another build", so players waited for a patch update that was not
+    needed. The message must send them to Launch instead, and nothing is downloaded.
+    """
+    backend, spec, fetched, _ = setup
+    (backend.root / "Data/table.r").unlink()
+    with pytest.raises(backends.BackendError) as caught:
+        patchops.apply(backend, spec.id)
+    message = str(caught.value)
+    assert "another build" not in message
+    assert "Launch" in message
+    assert "once" in message
+    assert fetched == []
+    assert not (backend.root / "Data/table.r").exists()
+
+
+def test_apply_with_only_some_files_missing_still_says_another_build(setup, monkeypatch):
+    backend, spec, fetched, _ = setup
+    second = patches.PatchFile(
+        member="other.bytes",
+        dest="Data/other.r",
+        sha256=sha(AFTER),
+        size=len(AFTER),
+        before_sha256=sha(BEFORE),
+        before_size=len(BEFORE),
+    )
+    two = patches.PatchSpec(
+        id=spec.id,
+        title=spec.title,
+        version=spec.version,
+        url=spec.url,
+        archive_sha256=spec.archive_sha256,
+        files=(*spec.files, second),
+    )
+    monkeypatch.setitem(patchspecs.SPECS, KIND, (two,))
+    with pytest.raises(backends.BackendError, match="another build"):
+        patchops.apply(backend, spec.id)
+    assert fetched == []
+
+
 def test_apply_reuses_a_cached_archive(setup):
     backend, spec, fetched, _ = setup
     patchops.apply(backend, spec.id)

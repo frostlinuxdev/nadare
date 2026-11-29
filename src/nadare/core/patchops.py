@@ -398,7 +398,20 @@ def apply(backend: GameBackend, patch_id: str) -> None:
                 "apply it again."
             )
     try:
-        current = patches.status(root, spec).state
+        found = patches.status(root, spec)
+        current = found.state
+        if (
+            record is None
+            and found.files
+            and all(item.state == "missing" for item in found.files)
+        ):
+            # A fresh download: the game fetches these files itself on its first start, so
+            # "another build" would send players to wait for a patch update they do not need.
+            raise BackendError(
+                f"{spec.title} cannot be applied yet: the game has not downloaded its data. "
+                "Press Launch once and let the game finish its own download (it may ask you "
+                "to sign in first), close it, then turn this on again."
+            )
         if current == "applied":
             if stale_record:
                 patches.revert(root, patch_id, keep_backups=False)
