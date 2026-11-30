@@ -866,6 +866,7 @@ def _download_once(
 
 
 RANGE_THRESHOLD = 256 << 20
+_MAX_RANGE_WORKERS = 32
 
 
 class _RangeUnsupported(DownloadError):
@@ -877,14 +878,21 @@ def _range_paths(part: Path, workers: int) -> list[Path]:
     return [part.with_name(f"{part.name}-{i}") for i in range(workers)]
 
 
-def _clear_ranges(part: Path, workers: int) -> None:
-    # A resumed download may use a different worker count from the previous run.
-    prefix = part.name + "-"
-    for path in part.parent.iterdir():
-        suffix = path.name.removeprefix(prefix).removesuffix(".done")
-        if path.name.startswith(prefix) and suffix.isdecimal():
-            path.unlink(missing_ok=True)
-    part.with_name(part.name + ".ranges.json").unlink(missing_ok=True)
+def _clear_ranges(part: Path, *, force: bool = False) -> None:
+    metadata = part.with_name(part.name + ".ranges.json")
+    if not force:
+        # The identity is written before any spans and removed after them.
+        # A single lookup is enough for a download with no range state.
+        try:
+            metadata.lstat()
+        except FileNotFoundError:
+            return
+
+    # The previous layout may have used any supported worker count.
+    for path in _range_paths(part, _MAX_RANGE_WORKERS):
+        path.unlink(missing_ok=True)
+        path.with_name(path.name + ".done").unlink(missing_ok=True)
+    metadata.unlink(missing_ok=True)
 
 
 def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
@@ -938,7 +946,8 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
         except UnicodeError:
             saved_identity = None
         if saved_identity != identity:
-            _clear_ranges(part, workers)
+            # An absent identity also invalidates any orphaned spans.
+            _clear_ranges(part, force=True)
             _run_before_write(before_write, metadata)
             metadata.parent.mkdir(parents=True, exist_ok=True)
             metadata.write_text(identity)
@@ -1078,7 +1087,7 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
         # A redirect may reach a proxy the pool cannot use; urllib handles it.
         return None
     except _RangeUnsupported:
-        _clear_ranges(part, workers)
+        _clear_ranges(part)
         return None
     finally:
         if own_pool:
@@ -1177,6 +1186,7 @@ def _download_guarded(
         _run_before_write(before_write, destination)
         os.replace(part, destination)
         digests = hash_file(destination, ("sha256", "sha512", "md5"), cancel=cancel)
+        _clear_ranges(part)
         say(Event("log", f"reused verified download: {destination.name}"))
         return DownloadResult(
             destination,
@@ -1189,11 +1199,11 @@ def _download_guarded(
 
     measurement = transfer.current_transfer()
     count = range_workers if range_workers is not None else getattr(measurement, "range_workers", 4)
-    count = max(1, min(32, count))
+    count = max(1, min(_MAX_RANGE_WORKERS, count))
     use_ranges = (expected_size is not None and expected_size > RANGE_THRESHOLD
                   and count > 1 and _pool_can_serve(url))
     if not resume:
-        _clear_ranges(part, count)
+        _clear_ranges(part)
 
     last_error: Exception | None = None
     resumed = False
@@ -1252,7 +1262,7 @@ def _download_guarded(
             _run_before_write(before_write, destination)
             os.replace(part, destination)
             _fsync_dir(destination.parent)
-            _clear_ranges(part, count)
+            _clear_ranges(part)
             say(
                 Event(
                     "log",
@@ -1276,7 +1286,7 @@ def _download_guarded(
             # transfer (e.g. an oversized body) are not retried: the server
             # would just repeat them.
             _remove(part)
-            _clear_ranges(part, count)
+            _clear_ranges(part, force=True)
             if completed and not refetch_clean:
                 refetch_clean = True
                 say(
