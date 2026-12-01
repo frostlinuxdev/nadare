@@ -10,7 +10,7 @@ Three signals, in order of reliability:
 * X11 (and XWayland): a shown window of real size whose ``_NET_WM_PID`` belongs to the
   game's process tree. The window tree is walked with libX11 (:mod:`nadare.core.x11windows`),
   not ``_NET_CLIENT_LIST``: KWin under Wayland leaves that list empty, and using it made
-  the check silently useless on the maintainer's own desktop. Wine's 1x1 IME/message
+  the check silently useless on a KDE Wayland desktop. Wine's 1x1 IME/message
   helper windows are filtered out by size, so a launch cannot "finish" on one.
 * Wayland, or a window whose owner is not known, and no presenter line: a graphics
   device opened or a D3D module mapped by a game process, but only after

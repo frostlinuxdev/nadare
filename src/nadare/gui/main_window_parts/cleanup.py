@@ -350,16 +350,22 @@ class CleanupMixin:
             return
         cancel = Cancel()
         self._runner_prefetch_cancel = cancel
-        profiles = copy.deepcopy(dict(self.config.profiles))
+        with self.config.locked():  # a worker's save resizes these in place
+            profiles = copy.deepcopy(dict(self.config.profiles))
+            settings = copy.deepcopy(
+                {k: v for k, v in self.config.data.items() if k != "profiles"}
+            )
         self._runner_prefetch_thread = threading.Thread(
             target=self._run_runner_prefetch,
-            args=(profiles, cancel),
+            args=(profiles, cancel, settings),
             name="runner-prefetch",
             daemon=True,
         )
         self._runner_prefetch_thread.start()
 
-    def _run_runner_prefetch(self, profiles: dict, cancel: Cancel | None = None) -> None:
+    def _run_runner_prefetch(
+        self, profiles: dict, cancel: Cancel | None = None, settings: dict | None = None
+    ) -> None:
         token = cancel or self._runner_prefetch_cancel
         if token is None:
             return
@@ -380,7 +386,10 @@ class CleanupMixin:
                     pass  # the window closed meanwhile
 
         try:
-            got = core_runners.prefetch(profiles, emit=emit, cancel=token, on_change=announce)
+            # Steam Deck mode (a setting) can change the runner a game launches with.
+            got = core_runners.prefetch(
+                profiles, emit=emit, cancel=token, on_change=announce, settings=settings
+            )
         except Cancelled:
             return
         except Exception:  # noqa: BLE001 - a background fetch must never break start-up

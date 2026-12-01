@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""NIKKE's display "auto" follows how the game starts (user, 2026-11-10).
+"""NIKKE's display "auto" follows how the game starts.
 
 X11 is NIKKE's default only because the launcher's sign-in browser goes blank on native Wayland
 (#1124, #1140). A launcherless run starts no launcher, so "auto" means Wayland there; a launcher

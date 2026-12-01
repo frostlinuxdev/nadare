@@ -15,8 +15,8 @@ On Linux, H.264 video does not play in several places until a user takes manual 
    the same URL the first time it is opened, other parts of the client do not.
 2. **Games under Proton.** User-reported (not verified by us): some games show a white
    screen, black video or no intro movie on Valve's Proton, and play correctly on
-   Proton-GE or DW-Proton, which ship the media-foundation and ffmpeg pieces. Examples from
-   the user: Uma Musume (white screen), Snowbreak. This is the usual reason people use GE.
+   Proton-GE or DW-Proton, which ship the media-foundation and ffmpeg pieces. Examples seen in
+   testing: Uma Musume (white screen), Snowbreak. This is the usual reason people use GE.
 
 What we do not know: whether `steam://unlockh264/` changes anything for in-game video. The
 pages above only describe the Steam client's own browser. This must be tested before the

@@ -242,6 +242,14 @@ class GameBackend(ABC):
         keyring/DBus, so callers run it off the GUI thread.
         """
 
+    @staticmethod
+    def submit_login_paste(profile: str, text: str) -> str | None:
+        """Hand a running login the address the user pasted (default: none is waiting).
+
+        Returns ``None`` when the login took it, else a message to show the user.
+        """
+        return "This game's sign-in does not take a pasted address."
+
     #: True when the backend has a login step (e.g. a QR account link). The GUI
     #: uses this to show the Log in / Log out controls.
     supports_login: ClassVar[bool] = False

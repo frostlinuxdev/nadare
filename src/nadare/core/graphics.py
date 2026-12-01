@@ -362,7 +362,7 @@ def vulkan_note() -> str:
             "No Vulkan GPU was found, so games run on OpenGL (WineD3D), which is slower. "
             "Install or update your GPU's Vulkan driver."
         )
-    # A GPU that has Vulkan stays on Vulkan (user decision 2026-11-19): the fix is
+    # A GPU that has Vulkan stays on Vulkan: the fix is
     # the driver, never OpenGL.
     found = f"Vulkan {info.api_version}" if info.api_version else "an unknown Vulkan version"
     return (
@@ -385,8 +385,8 @@ def renderer_choice(profile: Mapping[str, Any] | None) -> str:
 def effective_renderer(profile: Mapping[str, Any] | None) -> tuple[str, str | None]:
     """Resolve ``auto`` to ``vulkan``/``opengl`` and explain a fallback.
 
-    ``auto`` keeps every GPU that has Vulkan on Vulkan, whatever its version
-    (user decision 2026-11-19); OpenGL only when there is no Vulkan GPU at all.
+    ``auto`` keeps every GPU that has Vulkan on Vulkan, whatever its version;
+    OpenGL only when there is no Vulkan GPU at all.
     Returns ``(renderer, note)`` where the note is non-``None`` when ``auto`` fell
     back to OpenGL, or picked Vulkan on an old or only assumed version (#781).
     """

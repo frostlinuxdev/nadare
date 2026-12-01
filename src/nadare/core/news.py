@@ -30,6 +30,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -48,6 +49,9 @@ TIMEOUT = 12
 MAX_BODY = 2 * 1024 * 1024
 USER_AGENT = f"Nadare/{__version__}"
 MAX_NEWS_IMAGES = 8
+
+#: Longest summary kept for one news item; longer text is cut on a word boundary.
+SUMMARY_MAX = 200
 
 #: Overall budget for a background news load (feed + images), in seconds.
 NEWS_DEADLINE = 15
@@ -233,6 +237,138 @@ def _read_capped(resp: Any, cap: int, url: str) -> bytes:
 # ---------------------------------------------------------------------------
 # normalisation
 # ---------------------------------------------------------------------------
+#: Tags that start a new paragraph in a feed's HTML description.
+_BLOCK_TAGS = frozenset(
+    {
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "br",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "figcaption",
+        "figure",
+        "footer",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hr",
+        "li",
+        "main",
+        "nav",
+        "ol",
+        "p",
+        "pre",
+        "section",
+        "table",
+        "td",
+        "th",
+        "tr",
+        "ul",
+    }
+)
+
+
+class _TextExtractor(HTMLParser):
+    """Keep a fragment's visible text, one line per block, and drop scripts."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._parts: list[str] = []
+        self._hidden = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        name = tag.lower()
+        if name in {"script", "style"}:
+            self._hidden += 1
+        elif name in _BLOCK_TAGS:
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        name = tag.lower()
+        if name in {"script", "style"}:
+            self._hidden = max(0, self._hidden - 1)
+        elif name in _BLOCK_TAGS:
+            self._parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self._hidden:
+            self._parts.append(data)
+
+    @property
+    def text(self) -> str:
+        return "".join(self._parts)
+
+
+def _cut(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters on a word boundary, with an ellipsis."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    boundary = cut.rfind(" ")
+    if boundary > 0:
+        cut = cut[:boundary]
+    return cut + "…"
+
+
+def feed_summary(raw: Any, limit: int = SUMMARY_MAX) -> str:
+    """Turn a feed value into a short plain-text summary, or ``""``.
+
+    HTML is reduced to its visible text (script and style bodies are dropped),
+    entities are unescaped, whitespace is collapsed and only the first non-empty
+    paragraph is kept. Text longer than ``limit`` is cut on a word boundary with
+    an ellipsis. Anything that is not a string yields ``""``.
+    """
+    if not isinstance(raw, str):
+        return ""
+    parser = _TextExtractor()
+    try:
+        parser.feed(raw)
+        parser.close()
+    except Exception:  # noqa: BLE001 - a broken fragment must not fail the feed
+        return ""
+    for line in parser.text.splitlines():
+        text = " ".join(line.split())
+        if text:
+            return _cut(text, limit)
+    return ""
+
+
+#: Below this a timestamp is taken as seconds, not milliseconds (10**11 ms is 1973-03-03).
+_MS_FLOOR = 10**11
+#: Past this an expiry is nonsense (10**14 ms is the year 5138): treated as "never".
+_MS_CEIL = 10**14
+
+
+def expiry_ms(value: Any) -> int:
+    """A feed's end-of-life time as epoch ms; ``0`` (never) for anything unusable.
+
+    Accepts seconds or milliseconds; a bool, a negative or absurd value is "never".
+    """
+    if isinstance(value, bool):
+        return 0
+    try:
+        stamp = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if 0 < stamp < _MS_FLOOR:
+        stamp *= 1000
+    return stamp if 0 < stamp < _MS_CEIL else 0
+
+
+def is_expired(item: dict[str, Any], now_ms: int) -> bool:
+    """True once an item's ``expires_at`` (0 = never) is at or before ``now_ms``."""
+    end = item.get("expires_at") or 0
+    return 0 < end <= now_ms
+
+
 def normalize_item(raw: Any) -> dict[str, Any] | None:
     """Coerce one raw item into the stable feed shape, or ``None`` if unusable."""
     if not isinstance(raw, dict):
@@ -249,6 +385,8 @@ def normalize_item(raw: Any) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         published = 0
     return {
+        "pinned": raw.get("pinned") is True,
+        "expires_at": expiry_ms(raw.get("expires_at")),
         "id": item_id,
         "title": title[:300],
         "summary": str(raw.get("summary") or "")[:600],
@@ -318,12 +456,16 @@ def _is_fresh(entry: dict[str, Any], ttl: int, now_ms: int) -> bool:
     return 0 <= age < ttl * 1000  # a future timestamp is stale, not eternally fresh
 
 
-def _normalise(items: Any) -> list[dict[str, Any]]:
+def _normalise(items: Any, now_ms: int | None = None) -> list[dict[str, Any]]:
+    """Usable, unexpired items; pinned ones first, the feed's order otherwise kept."""
+    if now_ms is None:
+        now_ms = int(time.time() * 1000)
     out: list[dict[str, Any]] = []
     for raw in items or []:
         item = normalize_item(raw)
-        if item is not None:
+        if item is not None and not is_expired(item, now_ms):
             out.append(item)
+    out.sort(key=lambda item: not item["pinned"])  # stable: only lifts the pinned
     return out
 
 
@@ -339,7 +481,7 @@ def fetch(
     cached = read_cache(key)
     if cached is not None and _is_fresh(cached, ttl, now):
         return NewsResult(
-            items=_normalise(cached["items"]),
+            items=_normalise(cached["items"], now),
             partial=bool(cached.get("partial")),
         )
 
@@ -349,13 +491,13 @@ def fetch(
         if cached is not None:
             log.info("news %s offline; serving stale cache", key)
             return NewsResult(
-                items=_normalise(cached["items"]),
+                items=_normalise(cached["items"], now),
                 partial=bool(cached.get("partial")),
                 stale=True,
             )
         raise NewsError(str(exc)) from exc
 
-    items = _normalise(getattr(raw, "items", raw))
+    items = _normalise(getattr(raw, "items", raw), now)
     partial = bool(getattr(raw, "partial", False))
     result = NewsResult(items=items, partial=partial)
     write_cache(key, result)
@@ -503,13 +645,17 @@ def _hero_index(
         if ranked:
             return -max(ranked)[1]
         return None
+    # Pinned items sit first but are often old (#1973): they are the hero only as a last resort.
+    order = [i for i, item in enumerate(items) if not item.get("pinned")]
+    order += [i for i, item in enumerate(items) if item.get("pinned")]
     if categories:
         allowed = set(categories)
-        for index, item in enumerate(items):
+        for index in order:
+            item = items[index]
             if item.get("image") and str(item.get("category") or "") in allowed:
                 return index
-    for index, item in enumerate(items):
-        if item.get("image"):
+    for index in order:
+        if items[index].get("image"):
             return index
     return None
 
@@ -595,12 +741,16 @@ __all__ = [
     "MAX_BODY",
     "NewsError",
     "NewsResult",
+    "SUMMARY_MAX",
     "cache_path",
+    "feed_summary",
     "fetch",
     "http_get_json",
     "http_get_text",
+    "expiry_ms",
     "http_post_json",
     "https_on",
+    "is_expired",
     "load",
     "normalize_item",
     "read_cache",

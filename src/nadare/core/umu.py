@@ -515,7 +515,7 @@ def resolve(
 ) -> str | None:
     """Resolve a usable umu argv[0].
 
-    Order (user, 2026-11-16: one tested umu everywhere; a system umu-run is uncommon):
+    Order (one tested umu everywhere; a system umu-run is uncommon):
 
     1. a umu-run the profile names explicitly (anything but the default ``umu-run``);
     2. Nadare's own pinned copy: already installed, or unpacked from the AppImage's

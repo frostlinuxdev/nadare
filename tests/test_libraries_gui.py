@@ -737,7 +737,7 @@ def test_a_prefix_only_game_reuses_its_folder_already_in_the_library(env, qapp):
 
 
 # ---- a picked "Nadare" folder is the library's game folder, not a new library -----------------
-# Maintainer, 2026-11-11: picking /mnt/x/Games/Nadare (where the games are) planned
+# Picking /mnt/x/Games/Nadare (where the games are) planned
 # /mnt/x/Games/Nadare/Nadare/<Game>. The folder Nadare makes inside a library means that library.
 
 
@@ -796,7 +796,7 @@ def test_a_nadare_folder_in_home_stays_a_library_of_its_own(env):
 
 
 def test_picking_the_nadare_folder_for_nikke_uses_its_library(env, qapp):
-    """The maintainer's case: NIKKE from the Store into /mnt/x/Games/Nadare."""
+    """A real case: NIKKE from the Store into /mnt/x/Games/Nadare."""
     cfg, home, tmp = env
     d = _add_dialog(cfg, tmp, qapp, kind="launcher-nikke")
     try:

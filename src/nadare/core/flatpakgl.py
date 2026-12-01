@@ -55,6 +55,13 @@ def _graphics_result(summary: str, refs: tuple[str, ...]) -> GlCheck:
     return GlCheck(False, summary, fix, refs)
 
 
+# Most Nadare users are not terminal people: say what to press, never a command.
+_NVIDIA_FIX_WORDS = (
+    " Press Install, or install the updates in your software center. If neither finds "
+    "it yet, Flathub has not added this driver yet; it usually does soon."
+)
+
+
 def _nvidia_check(version: str, gl64: Path, gl32: Path) -> GlCheck:
     name = extension_name(version)
     has_64 = (gl64 / name).is_dir()
@@ -68,13 +75,10 @@ def _nvidia_check(version: str, gl64: Path, gl32: Path) -> GlCheck:
         refs.append(f"{base}GL.{name}")
     if not has_32:
         refs.append(f"{base}GL32.{name}")
-    # Most Nadare users are not terminal people (the user, 2026-11-15): say what to press,
+    # Most Nadare users are not terminal people: say what to press,
     # never a command, and never "use the AppImage" (not a fix). A brand-new driver only
     # waits for Flathub, which adds it soon; Flatpak's own update fetches it too.
-    fix_words = (
-        " Press Install, or install the updates in your software center. If neither finds "
-        "it yet, Flathub has not added this driver yet; it usually does soon."
-    )
+    fix_words = _NVIDIA_FIX_WORDS
     if not has_64 and not has_32:
         summary = (
             f"Your NVIDIA driver was updated to {version}, and the Flatpak does not have its "
@@ -134,6 +138,17 @@ def check(root: Path) -> GlCheck:
     )
     if result.ok:
         return _graphics_result(compat_summary, (compat_ref,))
+    if result.refs and all(".GL32." in ref for ref in result.refs):
+        # Only 32-bit pieces are missing: one sentence, not two that say the same thing.
+        both = "32-bit system libraries and 32-bit graphics package are missing"
+        if version is not None:
+            summary = (
+                f"Your NVIDIA driver is {version}, but the Flatpak's {both}, so 32-bit "
+                "games will not start." + _NVIDIA_FIX_WORDS
+            )
+        else:
+            summary = f"The Flatpak's {both}, so 32-bit games will not start."
+        return _graphics_result(summary, (compat_ref, *result.refs))
     return _graphics_result(
         compat_summary + " " + result.summary, (compat_ref, *result.refs)
     )

@@ -472,6 +472,8 @@ BADGE_STATES = {
     "login": ("info", "LOGIN"),
     "verifying": ("info", "CHECKING"),
     "cleaning": ("info", "CLEANING UP"),
+    "translating": ("info", "TRANSLATING"),
+    "restoring": ("info", "RESTORING"),
     "not_installed": ("muted", "NOT INSTALLED"),
     "checking": ("muted", "CHECKING…"),
     "error": ("bad", "ERROR"),

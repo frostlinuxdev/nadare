@@ -184,13 +184,12 @@ def test_a_guarded_multipart_archive_refuses_the_hop(server, tmp_path: Path) -> 
     assert not any(hit.startswith("/real/") for hit in hits)
 
 
-def test_a_guard_on_a_streamed_archive_is_refused() -> None:
+def test_a_guard_on_a_streamed_archive_is_accepted() -> None:
+    """#1798: ranged reads apply the guard (tests/test_1798_stream_redirect.py)."""
     source = directdl.RemoteFile("pack.zip", "https://cdn.yo-star.com/pack.zip", size=10)
     archive = directdl.Archive("pack", source, stream=True)
     plan = directdl.Plan("t", "1", archives=(archive,), redirect_allowed=_no_localhost)
-    with pytest.raises(directdl.DirectError, match="redirect"):
-        directdl._validate_plan(plan)
-    # Unguarded, the same plan is fine.
+    directdl._validate_plan(plan)
     directdl._validate_plan(directdl.Plan("t", "1", archives=(archive,)))
 
 

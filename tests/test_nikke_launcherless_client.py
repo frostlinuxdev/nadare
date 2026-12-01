@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A launcherless Play on a launcher-only install downloads the game client itself.
 
-Found by the maintainer on 2026-11-11: NIKKE installed by b22 has the launcher but no game client
+Found on 2026-11-11: NIKKE installed by b22 has the launcher but no game client
 (b22 left the client to the launcher). With "Start the game without the NIKKE launcher" on and a
 saved sign-in, b23 opened the launcher anyway ("the game is not installed yet; the launcher will
 download it"). Nadare already downloads the client itself at install time, so Play does the same:
@@ -130,7 +130,7 @@ def test_no_client_download_while_the_launcher_runs(env, downloads, runs, monkey
 
 
 def test_falling_back_to_the_launcher_says_why_where_the_user_sees_it(env, downloads, runs):
-    """The reason was only in the collapsed log; the maintainer saw the launcher and no why."""
+    """The reason was only in the collapsed log; the player saw the launcher and no why."""
     backend = _launcher_only(env, signed_in=False)
     events = []
     backend.ctx.emit = events.append

@@ -24,6 +24,30 @@ def update_available(status: Status | None) -> bool:
     return facts.state != "error" and facts.update_available and not facts.install.offers_resume()
 
 
+def update_size_line(extensions: Mapping[str, object]) -> str:
+    """What the pending update downloads and needs free, from a status's own figures (#1966).
+
+    ``""`` when the backend published neither (it has not checked yet, or its publisher
+    says nothing). Both sizes are ints in status data, never booleans.
+    """
+    from .diskspace import human_size
+
+    def size(key: str) -> int:
+        value = extensions.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            return 0
+        return value
+
+    download = size("update_download_bytes")
+    disk = size("update_disk_bytes")
+    if not download:
+        return ""
+    text = f"Update: about {human_size(download)} download"
+    if disk:
+        text += f", {human_size(disk)} free needed"
+    return text + "."
+
+
 def is_running(status: object | None) -> bool:
     """One running rule, including duck-typed worker results."""
     return CommonStatus.from_status(status).running
@@ -152,6 +176,7 @@ class CommonStatus:
     can_login: bool = True
     can_update: bool = True
     can_repair: bool = False
+    can_quick_check: bool = False
     retired: bool = False
     latest_version: str = ""
     account: str = ""
@@ -226,6 +251,7 @@ class CommonStatus:
             can_login=boolean("can_login", True),
             can_update=boolean("can_update", True),
             can_repair=boolean("can_repair"),
+            can_quick_check=boolean("can_quick_check"),
             retired=boolean("retired"),
             latest_version=text("latest_version"),
             account=text("account"),

@@ -43,7 +43,7 @@ RECENT_MAX = 4
 TILE_WIDTH = scaled(244)
 TILE_ART_H = round(TILE_WIDTH * 9 / 16)
 TILE_HEIGHT = TILE_ART_H
-# Every library card is a Continue playing tile: wide art with the name on it (user 11-21).
+# Every library card is a Continue playing tile: wide art with the name on it.
 CARD_WIDTH = TILE_WIDTH
 CARD_ART_H = TILE_ART_H
 CARD_HEIGHT = TILE_HEIGHT

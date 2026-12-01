@@ -17,12 +17,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...core import backends as core_backends
-from ...core import (
-    friendly,
-    gamefacts,
-    operation_policy,
-    process,
-)
+from ...core import friendly, gamefacts, operation_policy, playtime, process
 from ...core.backends import (
     Status,
 )
@@ -33,6 +28,8 @@ from ...core.news import NewsResult
 from ...core.verification import VerifyResult
 from .. import clickguard, notify
 from ..game_view import OPERATION_TITLES, can_pause_kind
+from ..game_view_parts.status import CHECK_UNCANCELLABLE, UNCANCELLABLE
+from ..nm_paste import NetmarblePasteDialog
 from ..operation_presentation import REPLAY_EVENTS
 from ..terms_dialog import TermsDialog
 from ..workers import CAPPED, QualityCleanupResult
@@ -73,6 +70,15 @@ UNCANCELLABLE_OPERATIONS = frozenset(operation_policy.POLICIES) - operation_poli
     "cancellable"
 )
 
+
+def uncancellable_tip(operation: str) -> str:
+    """The disabled button's tooltip while an operation that cannot be stopped runs.
+
+    Only a verify is a check; a patcher or a removal is not (b29 final review).
+    """
+    return CHECK_UNCANCELLABLE if operation.startswith("verify") else UNCANCELLABLE
+
+
 #: Failures after which the install state may have changed: probe it again.
 REPROBE_OPERATIONS = operation_policy.operations_with("reprobe")
 
@@ -81,12 +87,18 @@ REPROBE_OPERATIONS = operation_policy.operations_with("reprobe")
 _RESULT_TYPES: dict[str, type | tuple[type, ...]] = {
     "status": Status,
     "verify": (VerifyResult, dict),
+    "verify_quick": (VerifyResult, dict),
     "news": NewsResult,
     "media": dict,
     "remove_qualities": QualityCleanupResult,
 }
 
-_OPERATION_LABELS = {"set_remember": "Saving", "remove_qualities": "Removing old quality files"}
+_OPERATION_LABELS = {
+    "set_remember": "Saving",
+    "remove_qualities": "Removing old quality files",
+    "run_external_tool": "Running the third-party tool",
+    "restore_external_tool": "Restoring the Japanese text",
+}
 
 #: The Library card's badge while one of these runs; the status probe keeps saying "not installed"
 #: until an install ends (user sim r2 item 5). Other operations keep the probe's state.
@@ -96,6 +108,7 @@ LIBRARY_BUSY_STATES = {
     "repair": "repairing",
     "remake_prefix": "repairing",
     "verify": "verifying",
+    "verify_quick": "verifying",
 }
 
 
@@ -134,6 +147,8 @@ class OperationsMixin:
     def _on_busy(self, profile: str, operation: str, active: bool) -> None:
         if operation == "launch" and not active:
             self._finish_launch_sheet(profile)
+        if operation == "login" and not active:
+            self._close_nm_paste(profile)
         if operation in SILENT_OPERATIONS:
             # Background status/news/media refreshes never mark the game busy:
             # no CANCEL, no "CHECKING…" and no console expansion.
@@ -155,6 +170,7 @@ class OperationsMixin:
             self._apply_pending_remember(profile)
             if profile == self._current_profile:
                 self._sync_patch(profile)  # apply, remove, update and repair change the files
+                self._sync_external(profile)  # and so can a third-party tool
             if operation == "launch":
                 self.controller.launch_ended(profile)
             self._maybe_finish_background_close()
@@ -165,9 +181,7 @@ class OperationsMixin:
             if operation in UNCANCELLABLE_OPERATIONS:
                 # Verification cannot be stopped safely, so do not promise Cancel.
                 self.game.primary.setText(f"{label.upper()}…")
-                self.game.primary.setToolTip(
-                    "This check cannot be cancelled. Wait for it to finish."
-                )
+                self.game.primary.setToolTip(uncancellable_tip(operation))
                 self.game.primary.setEnabled(False)
 
     def _on_queued(self, profile: str, operation: str) -> None:
@@ -332,6 +346,13 @@ class OperationsMixin:
         runner_event = self._on_runner_download_event(profile, event)
         if not runner_event and self.controller.running_operation(profile) in CAPPED:
             self._track_download_progress(profile, event)
+        if (
+            event.kind == "status"
+            and data.get("netmarble_paste")
+            and self._busy.get(profile) == "login"
+            and not self._stale_worker_result(profile, "login")
+        ):
+            self._show_nm_paste(profile, str(data.get("login_url") or ""))
         if event.kind == "step" and data.get("png"):
             self._snapshot(profile)["qr"] = data["png"]
         elif event.kind in ("done", "error") or data.get("qr_state") == "expired":
@@ -350,6 +371,40 @@ class OperationsMixin:
         self._operations.event(profile, event)
         if profile == self._current_profile:
             self.game.append_event(event)
+
+    def _show_nm_paste(self, profile: str, url: str) -> None:
+        """Open the box for the address Mongil's browser sign-in ends on (once per login)."""
+        if profile in self._nm_paste or self._closing:
+            return
+        kind = str(self.config.profiles.get(profile, {}).get("backend") or "")
+        try:
+            submit = core_backends.get(kind).submit_login_paste
+        except (core_backends.BackendError, KeyError):
+            return  # the profile went away or its game is unknown: nothing to sign in to
+        dialog = NetmarblePasteDialog(url, lambda text: submit(profile, text), self)
+        self._nm_paste[profile] = dialog
+
+        def closed(code: int) -> None:
+            dialog.deleteLater()
+            if self._nm_paste.get(profile) is not dialog:
+                return  # the login already ended and closed the box
+            del self._nm_paste[profile]
+            if code != NetmarblePasteDialog.DialogCode.Accepted:
+                self.controller.cancel(profile)
+
+        dialog.finished.connect(closed)
+        dialog.show()
+
+    def _close_nm_paste(self, profile: str) -> None:
+        """Close the box because the login ended (no cancel: there is nothing to cancel)."""
+        dialog = self._nm_paste.pop(profile, None)
+        if dialog is not None:
+            dialog.close()
+            dialog.deleteLater()
+
+    def _close_all_nm_paste(self) -> None:
+        for profile in list(self._nm_paste):
+            self._close_nm_paste(profile)
 
     def _stale_worker_result(self, profile: str, operation: str | None = None) -> bool:
         """Whether a result belongs to a worker started before this profile changed."""
@@ -429,14 +484,13 @@ class OperationsMixin:
                     self._set_side_status(
                         f"{result.state.replace('_', ' ').title()} · {title}"
                     )
-        elif operation == "verify":
+        elif operation in ("verify", "verify_quick"):
             verified = VerifyResult.from_report(result)
             msg = verified.message
+            title = "Quick check" if operation == "verify_quick" else "Check game files"
             if verified.outcome == "passed":
                 self._verify_failures.pop(profile, None)
-                QMessageBox.information(
-                    self, "Check game files", str(msg or "All checks passed")
-                )
+                QMessageBox.information(self, title, str(msg or "All checks passed"))
             elif verified.outcome == "failed":
                 message = str(msg or "File check failed")
                 self._verify_failures[profile] = message
@@ -445,9 +499,7 @@ class OperationsMixin:
             elif verified.outcome == "nothing_to_verify":
                 # Nothing was checked, so nothing failed: do not outrank a later probe.
                 self._verify_failures.pop(profile, None)
-                QMessageBox.information(
-                    self, "Check game files", str(msg or "nothing to verify")
-                )
+                QMessageBox.information(self, title, str(msg or "nothing to verify"))
             else:
                 # "not installed" is not a file-check failure; the re-probe shows INSTALL.
                 self._verify_failures.pop(profile, None)
@@ -486,6 +538,7 @@ class OperationsMixin:
         A process is provisional evidence: keep its old stamp until the launch ends,
         so even a failure after a window appeared can restore the previous history.
         """
+        playtime.observe(profile, gamefacts.is_running(previous), gamefacts.is_running(status))
         snap = self._snapshot(profile)
         if snap.get("launch_failed"):
             if not gamefacts.is_running(status):

@@ -75,6 +75,14 @@ def test_held_back_kinds_are_not_reported_as_broken(held):
     assert not (held & unavailable)
 
 
+def test_a_held_back_kind_that_fails_to_load_is_not_reported_as_broken(held, monkeypatch):
+    """Held back on purpose is not a fault, even when this build cannot load it (b27-rc7 R02)."""
+    real = backends.unavailable
+    monkeypatch.setattr(backends, "unavailable", lambda: {*real(), *held})
+    unavailable = {kind for kind, _title in storecatalog.unavailable_games()}
+    assert not (held & unavailable)
+
+
 def test_held_back_kinds_are_not_in_the_add_game_dialog(held):
     shown = {g.kind for g in add_game.available_catalog()}
     assert not (held & shown)

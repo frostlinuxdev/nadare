@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nadare-launcher"
-version = "0.1.0b28"
+version = "0.1.0b29"
 description = "An open-source Linux launcher for anime gacha games (Fate/Grand Order, Chaos Zero Nightmare, and more)"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -38,6 +38,9 @@ build = ["pyinstaller>=6.6"]
 # setuptools: test_impl2_packaging builds the wheel in-process; the distro's copy can
 # predate PEP 639 (#1549).
 dev = ["pytest>=8", "pytest-qt>=4.4", "pytest-xdist>=3.5", "ruff>=0.6", "pyyaml>=6", "setuptools>=77"]
+# The one-click sign-in window (nadare.signin): built as its own download by
+# scripts/build_signin_helper.sh, never bundled into Nadare. Same Qt as PyQt6 above.
+signin = ["PyQt6-WebEngine==6.11.*"]
 # Enables "Remember me": stores CZN logins in the OS keyring (never plaintext).
 secure = ["keyring>=24"]
 

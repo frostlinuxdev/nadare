@@ -3,7 +3,7 @@
 
 The sidebar and the library learn "Playing" from the launch's ``game_running`` event. The
 launcher path gets it from the process watch; the Sail path used to start the game without
-that watch, so NIKKE played while the sidebar still showed it idle (maintainer, 2026-11-20).
+that watch, so NIKKE played while the sidebar still showed it idle.
 """
 
 from __future__ import annotations

@@ -7,8 +7,8 @@ default library) holding ``prefix/``, ``install/`` for games Nadare downloads it
 is: an import, marked "Outside your libraries" unless it happens to sit in one.
 
 This module only looks. It never moves, deletes or writes a file; :func:`reset_stray` changes
-the profile in memory (the caller saves). Existing games keep their folders (maintainer,
-2026-11-11): nothing is migrated on disk.
+the profile in memory (the caller saves). Existing games keep their folders:
+nothing is migrated on disk.
 
 Custom Wine games, scripts and Steam games are outside this model (:func:`placement` returns
 ``None``).

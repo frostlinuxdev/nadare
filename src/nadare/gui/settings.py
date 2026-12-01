@@ -40,7 +40,7 @@ from PyQt6.QtWidgets import (
 
 from ..core import app_uninstall as app_uninstall  # noqa: E402, F401
 from ..core import community as community  # noqa: E402, F401
-from ..core import flatpakmove, gamefolders, importmove
+from ..core import flatpakmove, gamefolders, importmove, steamdeck
 from ..core import libraries as core_libraries
 from ..core import relink as relink_core
 from ..core.backends import Option
@@ -155,6 +155,8 @@ class SettingsPage(
         self._prefix_lock_note: QLabel | None = None
         self._backup_label: QLabel | None = None
         self._backup_button: QPushButton | None = None
+        # The Prefix tools buttons of the current backend (#1944); rebuilt with the options.
+        self._prefix_tool_buttons: dict[str, QPushButton] = {}
         # Rebuilt with the options form (the old one is deleted with its page).
         self.relink_button = self._make_relink_button()
         self.move_button = self._make_move_button()
@@ -419,18 +421,35 @@ class SettingsPage(
                 "working. Leave this on."
             )
         )
+        self.inhibit_sleep = QCheckBox("Keep the screen awake while a game runs")
+        self.inhibit_sleep.setToolTip(
+            "Stops the screen from blanking and the computer from sleeping while you play, "
+            "for example with a controller. It ends when the game closes."
+        )
         self.notify_when_done = QCheckBox("Tell me when an install or update finishes")
         self.notify_when_done.setToolTip(
             "Shows a desktop notification when an install, update or repair ends while Nadare "
             "is in the background. It needs a desktop that shows notifications."
         )
         self.hide_uninstalled = QCheckBox("Hide games that are not installed in the sidebar")
+        self.steam_deck_mode = QCheckBox(i18n.tr("Steam Deck mode"))
+        self.steam_deck_mode.setToolTip(
+            i18n.tr(
+                "On a Steam Deck, Azur Promilia (JP) uses GE-Proton and native Wayland unless its "
+                "own Runner or Display setting says otherwise, so the controller gets the game's "
+                "layout and the picture fits the screen. Other games are not changed."
+            )
+        )
         launcher_form.addRow(self.language_label, self.language)
         launcher_form.addRow("", self.check_updates)
         launcher_form.addRow("", self.check_notices)
         launcher_form.addRow("", self.check_holds)
+        launcher_form.addRow("", self.inhibit_sleep)
         launcher_form.addRow("", self.notify_when_done)
         launcher_form.addRow("", self.hide_uninstalled)
+        launcher_form.addRow("", self.steam_deck_mode)
+        # Only a Deck sees it: everywhere else it would be clutter.
+        self.steam_deck_mode.setVisible(steamdeck.detected())
         self.default_monitor = QComboBox()
         self.default_monitor.setToolTip(
             "The monitor every game opens on, unless a game has its own choice. "

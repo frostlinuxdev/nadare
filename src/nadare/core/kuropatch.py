@@ -67,10 +67,65 @@ class PatchPlan:
     wholes: tuple[str, ...] = ()
     #: True only when every pack had a patch entry for its installed version.
     found: bool = False
+    #: Free space the publisher's own update needs (``ext.requiredDiskSpace``), 0 when none.
+    publisher_disk_bytes: int = 0
 
     @property
     def download_bytes(self) -> int:
         return sum(int(g.patch.size or 0) for g in self.groups)
+
+
+@dataclass(frozen=True)
+class PublisherSize:
+    """What the publisher's own update from one version downloads and needs free (#1966)."""
+
+    download_bytes: int = 0
+    disk_bytes: int = 0
+
+
+def _number(value: Any) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _patch_entry(
+    configs: Any, version: str
+) -> Mapping[str, Any] | None:
+    """The ``patchConfig`` entry for ``version`` in one pack's list, or ``None``."""
+    return next(
+        (
+            c
+            for c in configs or ()
+            if isinstance(c, Mapping) and str(c.get("version") or "") == version
+        ),
+        None,
+    )
+
+
+def published_size(plan: directdl.Plan, installed: str) -> PublisherSize:
+    """The size and free space of the publisher's own update from ``installed`` (#1966).
+
+    Read from the index alone (no patch list is fetched), so a background update check can
+    cache it cheaply; both numbers are 0 when the publisher says nothing.
+    """
+    info = plan.extra.get(EXTRA_KEY) if isinstance(plan.extra, Mapping) else None
+    packs = info.get("packs") if isinstance(info, Mapping) else None
+    if not isinstance(packs, Mapping) or not installed:
+        return PublisherSize()
+    versions = installed_versions(installed, list(packs))
+    download = 0
+    disk = 0
+    for name, configs in packs.items():
+        entry = _patch_entry(configs, versions.get(name, ""))
+        if entry is None:
+            continue
+        download += _number(entry.get("size"))
+        ext = entry.get("ext")
+        if isinstance(ext, Mapping):
+            disk += _number(ext.get("requiredDiskSpace"))
+    return PublisherSize(download, disk)
 
 
 @dataclass
@@ -133,20 +188,17 @@ def prepare(
     wholes: list[str] = []
     seen_wholes: set[str] = set()
     publisher = 0
+    publisher_disk = 0
     found = bool(packs)
     for name, configs in packs.items():
-        entry = next(
-            (c for c in configs or () if isinstance(c, Mapping)
-             and str(c.get("version") or "") == versions.get(name)),
-            None,
-        )
+        entry = _patch_entry(configs, versions.get(name, ""))
         if entry is None:
             found = False
             continue
-        try:
-            publisher += int(entry.get("size") or 0)
-        except (TypeError, ValueError):
-            pass
+        publisher += _number(entry.get("size"))
+        ext = entry.get("ext")
+        if isinstance(ext, Mapping):
+            publisher_disk += _number(ext.get("requiredDiskSpace"))
         try:
             index_file = str(entry["indexFile"])
             base_url = str(entry["baseUrl"]).rstrip("/") + "/"
@@ -187,7 +239,7 @@ def prepare(
                 deletes.append(path)
     return PatchPlan(
         tuple(groups), tuple(dict.fromkeys(deletes)), publisher,
-        tuple(wholes), found,
+        tuple(wholes), found, publisher_disk,
     )
 
 
@@ -457,7 +509,11 @@ def delete_retired(root: Path | str, deletes: tuple[str, ...]) -> int:
     root = Path(root)
     removed = 0
     for relative in deletes:
-        path = root / directdl.safe_relative_path(relative)
+        try:
+            path = root / directdl.safe_relative_path(relative)
+        except directdl.DirectError:
+            log.info("not removing an unsafe retired path: %r", relative)  # #1797
+            continue
         try:
             # Every folder on the way must be a real folder of the install, not a link out.
             if path.resolve().parent != root.resolve().joinpath(relative).parent:
@@ -476,12 +532,14 @@ __all__ = [
     "Group",
     "Outcome",
     "PatchPlan",
+    "PublisherSize",
     "RetiredScan",
     "apply",
     "delete_retired",
     "installed_versions",
     "predownload_files",
     "prepare",
+    "published_size",
     "retired_on_disk",
     "retired_scan",
 ]

@@ -2,7 +2,7 @@
 """#1352: every Move says it moved, and leaves a log.
 
 Moving Chaos Zero Nightmare into a library on the same drive was an instant rename: no visible
-feedback and no log, so the maintainer could not tell whether anything had happened.
+feedback and no log, so nobody could tell whether anything had happened.
 """
 
 from __future__ import annotations

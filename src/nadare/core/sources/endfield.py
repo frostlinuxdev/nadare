@@ -107,4 +107,7 @@ def resolve(fetch: Fetch | None = None) -> directdl.Plan:
             ),
         ),
         exe="Endfield.exe",
+        # patch.total_size sizes the publisher's delta, which needs #1936; until then an
+        # update streams every part again, and that is the size to show (#1966).
+        extra={directdl.FULL_UPDATE_KEY: True},
     )

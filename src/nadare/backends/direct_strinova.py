@@ -77,11 +77,32 @@ class StrinovaBackend(WebView2SignInMixin, DirectBackend):
         if self._launcher_running() or self._running_elsewhere():
             raise BackendError(f"Close the Strinova launcher before {what}", 8)
 
-    def _adopt_after_launcher_exit(self) -> None:
+    def _adopt_after_launcher_exit(self) -> str | None:
         try:
-            self._adopt_launcher_version()
+            return self._adopt_launcher_version()
         except Exception as exc:  # noqa: BLE001 - bookkeeping must never fail a launch
             log.debug("%s: could not read the launcher's version: %s", self.display_name, exc)
+            return None
+
+    def _refresh_published_version(self) -> None:
+        # The launcher may have patched the game since the last Play: record that first, or
+        # the page keeps offering the update it already applied (#1917). This runs even when
+        # the cached server check is still fresh.
+        self._adopt_after_launcher_exit()
+        super()._refresh_published_version()
+
+    def update(self) -> None:
+        adopted = self._adopt_after_launcher_exit()
+        if adopted is not None:
+            latest = self._read_latest()
+            published = strinova_launcher.version_key(latest["version"]) if latest else None
+            have = strinova_launcher.version_key(adopted)
+            if published is not None and have is not None and published <= have:
+                # The launcher already brought the published version: nothing to fetch, and
+                # hashing the whole tree again would take a long time. Verify still checks it.
+                self.info(f"Strinova is already at {adopted}; nothing to update")
+                return
+        super().update()
 
     def _adopt_launcher_version(self) -> str | None:
         """Record the version the publisher launcher updated the game to, if it did.

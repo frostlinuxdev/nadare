@@ -13,6 +13,7 @@ already say what to do.
 from __future__ import annotations
 
 import errno
+import ipaddress
 import os
 import re
 import socket
@@ -36,7 +37,15 @@ def _chain(exc: BaseException) -> list[BaseException]:
     current: BaseException | None = exc
     while current is not None and all(current is not s for s in seen) and len(seen) < 16:
         seen.append(current)
-        current = current.__cause__
+        reason = getattr(current, "reason", None)
+        if (
+            isinstance(current, urllib.error.URLError)
+            and current.__cause__ is None
+            and isinstance(reason, BaseException)
+        ):
+            current = reason  # urllib wraps the socket error instead of chaining it
+        else:
+            current = current.__cause__
     return seen
 
 
@@ -85,6 +94,17 @@ def _is_network(exc: BaseException) -> bool:
     )
 
 
+def _not_responding(host: str) -> str:
+    """A server that never answered the connection (#1919): the PC is online, that host is not."""
+    text = f"The download server {host} is not responding. Try again later"
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        # A name: the publisher's DNS may hand this resolver a dead address (Strinova, #1905).
+        return f"{text}, or try another DNS server."
+    return f"{text}."
+
+
 def _folder(filename: object) -> str:
     text = os.fsdecode(filename) if isinstance(filename, (str, bytes)) else ""
     return os.path.dirname(text) or text
@@ -99,6 +119,10 @@ def explain(exc: BaseException) -> str:
             text = _http(status)
             if text:
                 return text
+    for cause in chain:
+        host = getattr(cause, "host", None)
+        if type(cause).__name__ == "ServerNotResponding" and isinstance(host, str) and host:
+            return _not_responding(host)
     for cause in chain:
         if _is_network(cause):
             return (

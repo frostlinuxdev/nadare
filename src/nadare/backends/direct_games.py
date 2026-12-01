@@ -9,6 +9,8 @@ from typing import Any
 
 from ..core import (
     endfield_shim,
+    hoyoconfig,
+    launchargs,
     nte_launcher,
     psoguard,
 )
@@ -50,7 +52,7 @@ class BrownDust2Backend(DirectBackend):
     install_subdir = game_subdir("BrownDust2")
     direct_exe = "BrownDust II.exe"
     launcher_names = (direct_exe,)
-    install_size_hint = int(1.4 * GB)
+    install_size_hint = int(0.86 * GB)
     plan_factory = staticmethod(bd2.resolve)
 
 
@@ -149,8 +151,8 @@ class SnowbreakBackend(DirectBackend):
     #: What Seasun's own launcher passes (3.6.0: ``-FeatureLevelES31 -ChannelID=%s``). The PC
     #: client renders with UE's ES3.1 feature level and ships only those global shaders: without
     #: the flag it stops at "Game files required to initialize the global shader library are
-    #: missing" (seen on an AMD PC, 2026-11-16). The channel picks the account SDK. A profile
-    #: that sets its own launch_args keeps control.
+    #: missing" (seen on an AMD PC, 2026-11-16). The channel picks the account SDK. Both stay
+    #: when the player adds Launch arguments, unless they give the same switch (#2041).
     snowbreak_args: tuple[str, ...] = ("-FeatureLevelES31", "-ChannelID=seasun")
     page_notice = (
         f"Installs straight from Seasun's servers (about {human_size(SNOWBREAK_BYTES)}), file "
@@ -160,9 +162,7 @@ class SnowbreakBackend(DirectBackend):
     )
 
     def launch_extra_args(self) -> list[str]:
-        if self._extra_args("launch_args"):
-            return []
-        return list(self.snowbreak_args)
+        return launchargs.with_required(self.snowbreak_args, self._extra_args("launch_args"))
 
 
 class MongilBackend(NetmarbleLoginMixin, DirectBackend):
@@ -314,7 +314,7 @@ class EndfieldBackend(DirectBackend):
 
 
 #: The game files, then the launcher's smaller packs.
-NTE_GAME_BYTES = int(98.0 * GB)
+NTE_GAME_BYTES = int(85.9 * GB)
 NTE_PACKS_BYTES = int(2.3 * GB)
 
 
@@ -361,12 +361,13 @@ class NteDirectBackend(DirectBackend):
 
 class GenshinBackend(DirectBackend):
     kind = "direct-genshin"
+    imported_version_reader = staticmethod(hoyoconfig.read_game_version)
     game_tag = "genshin"
     display_name = "Genshin Impact"
     install_subdir = game_subdir("GenshinImpact")
     direct_exe = "GenshinImpact.exe"
     launcher_names = (direct_exe,)
-    install_size_hint = int(100.8 * GB)
+    install_size_hint = int(154.7 * GB)
     news_source = staticmethod(hoyo_news.fetch_genshin_news)
     official_image_hosts = hoyo_news.IMAGE_HOSTS
     art_source = staticmethod(hoyo_art.fetch_genshin_art)
@@ -424,12 +425,13 @@ class PgrBackend(DirectBackend):
 
 class StarRailBackend(DirectBackend):
     kind = "direct-hsr"
+    imported_version_reader = staticmethod(hoyoconfig.read_game_version)
     game_tag = "hsr"
     display_name = "Honkai: Star Rail"
     install_subdir = game_subdir("HonkaiStarRail")
     direct_exe = "StarRail.exe"
     launcher_names = (direct_exe,)
-    install_size_hint = int(107.6 * GB)
+    install_size_hint = int(121.3 * GB)
     news_source = staticmethod(hoyo_news.fetch_hsr_news)
     official_image_hosts = hoyo_news.IMAGE_HOSTS
     art_source = staticmethod(hoyo_art.fetch_hsr_art)
@@ -443,6 +445,7 @@ class StarRailBackend(DirectBackend):
 
 class Hi3Backend(DirectBackend):
     kind = "direct-hi3"
+    imported_version_reader = staticmethod(hoyoconfig.read_game_version)
     game_tag = "hi3"
     display_name = "Honkai Impact 3rd"
     install_subdir = game_subdir("HonkaiImpact3rd")
@@ -462,6 +465,7 @@ class Hi3Backend(DirectBackend):
 
 class ZenlessBackend(DirectBackend):
     kind = "direct-zzz"
+    imported_version_reader = staticmethod(hoyoconfig.read_game_version)
     game_tag = "zzz"
     display_name = "Zenless Zone Zero"
     install_subdir = game_subdir("ZenlessZoneZero")

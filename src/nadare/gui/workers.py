@@ -27,6 +27,7 @@ from PyQt6.QtCore import QObject, QRunnable, QThread, pyqtSignal
 from .. import __version__
 from ..core import (
     exitcode,
+    externalops,
     flatpakreport,
     friendly,
     launch_window,
@@ -323,20 +324,28 @@ class BackendWorker(QThread):
             self.result.emit(flatpakreport.status_of(backend))
         elif op == "verify":
             self.result.emit(backend.verify())
+        elif op == "verify_quick":
+            self.result.emit(backend.verify(quick=True))  # sizes only (#1951)
         elif op == "install":
             backend.install()
         elif op == "update":
             backend.update()
             patchops.warn_if_undone(backend)
+            externalops.warn_if_changed(backend)
         elif op == "repair":
             backend.repair()
             patchops.warn_if_undone(backend)
+            externalops.warn_if_changed(backend)
         elif op == "apply_patch":
             patchops.apply(backend, str(self._payload))
         elif op == "update_patch":
             patchops.update(backend, str(self._payload))
         elif op == "remove_patch":
             patchops.remove(backend, str(self._payload))
+        elif op == "run_external_tool":
+            externalops.run(backend, str(self._payload), consent=True)
+        elif op == "restore_external_tool":
+            externalops.restore(backend, str(self._payload))
         elif op == "remake_prefix":
             backend.remake_prefix()
         elif op == "login":

@@ -26,6 +26,8 @@ class Server:
         self.fail_next = 0
         self.fail_status = 503
         self.fail_retry_after: str | None = None
+        #: ``path -> Location``: answer 302 there (HEAD and GET) instead of the object.
+        self.redirects: dict[str, str] = {}
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -38,8 +40,20 @@ class Server:
             def log_message(self, *a):  # silence
                 pass
 
+            def _redirected(self) -> bool:
+                target = outer.redirects.get(self.path)
+                if target is None:
+                    return False
+                self.send_response(302)
+                self.send_header("Location", target)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return True
+
             def do_HEAD(self):
                 outer.requests.append("HEAD " + self.path)
+                if self._redirected():
+                    return
                 if outer.refuse_head:
                     self.send_response(405)
                     self.send_header("Content-Length", "0")
@@ -58,6 +72,8 @@ class Server:
             def do_GET(self):
                 outer.requests.append(self.path)
                 outer.headers.append({k.lower(): v for k, v in self.headers.items()})
+                if self._redirected():
+                    return
                 if outer.fail_next > 0:
                     outer.fail_next -= 1
                     self.send_response(outer.fail_status)

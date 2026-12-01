@@ -118,6 +118,13 @@ POLICIES = {
         announce_success=True,
         retryable=True,
     ),
+    "verify_quick": OperationPolicy(
+        cancellable=False,
+        wait_for_paused=True,
+        reprobe=True,
+        announce_success=True,
+        retryable=True,
+    ),
     "set_remember": OperationPolicy(mutating=True, wait_for_paused=True),
     "logout": OperationPolicy(mutating=True, wait_for_paused=True),
     "news": OperationPolicy(background=True, running="allowed"),
@@ -148,6 +155,24 @@ POLICIES = {
         reprobe=True,
     ),
     "remove_patch": OperationPolicy(
+        ("operation",),
+        mutating=True,
+        cancellable=False,
+        wait_for_paused=True,
+        reprobe=True,
+    ),
+    # A third-party tool the user chose to run: it rewrites game files itself, so Nadare
+    # holds the install lock and cannot stop it half way.
+    "run_external_tool": OperationPolicy(
+        ("operation",),
+        mutating=True,
+        cancellable=False,
+        wait_for_paused=True,
+        reprobe=True,
+        announce_success=True,  # "✓ Translated with CPDD. Press Launch in Nadare…" (rc3)
+    ),
+    # Its headless undo (torikushiii's ``--cli restore``, #2054): the same lock.
+    "restore_external_tool": OperationPolicy(
         ("operation",),
         mutating=True,
         cancellable=False,
@@ -194,6 +219,10 @@ def reserve_install_space(backend: object, name: str) -> diskspace.Reservation |
     size = getattr(backend, "install_space_hint", None) or getattr(
         backend, "install_size_hint", None
     )
+    # The plan the background check resolved, when one is cached (#1967).
+    live = diskspace.live_install_size(backend)
+    if live > 0:
+        size = max(live, int(getattr(backend, "install_space_hint", None) or 0))
     folder = getattr(backend, "install_dir", None)
     if not size or not callable(folder):
         return None

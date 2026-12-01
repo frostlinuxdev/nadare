@@ -391,3 +391,26 @@ def test_legacy_runner_and_prefix_show_and_save_under_canonical_keys(tmp_path, q
     finally:
         page.deleteLater()
         qapp.processEvents()
+
+
+@pytest.mark.parametrize(
+    "stored, shown, saved",
+    [
+        (["-start=x"], "-start=x", "-start=x"),
+        (["-a", "x y"], "-a 'x y'", "-a 'x y'"),
+        ("['-start=x']", "-start=x", "-start=x"),
+        ('-a "x y"', '-a "x y"', '-a "x y"'),
+    ],
+)
+def test_launch_args_round_trip_through_settings(tmp_path, qapp, stored, shown, saved):
+    """#2041: a list value showed as ['…'] and a save turned it into a broken argument."""
+    config = _config(tmp_path, "wine", launch_args=stored)
+    page = SettingsPage()
+    try:
+        page.load(config, "sample")
+        assert page.option_widget("launch_args").text() == shown
+        page.save()
+        assert config.profile("sample")["launch_args"] == saved
+    finally:
+        page.deleteLater()
+        qapp.processEvents()

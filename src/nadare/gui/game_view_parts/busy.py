@@ -24,6 +24,7 @@ OPERATION_TITLES = {
     "remake_prefix": "Rebuilding the Wine prefix",
     "launch": "Launching",
     "verify": "Checking game files",
+    "verify_quick": "Checking file sizes",
     "login": "Logging in",
     "status": "Checking",
     "remove": "Removing",
@@ -31,13 +32,15 @@ OPERATION_TITLES = {
     "apply_patch": "Applying the patch",
     "update_patch": "Updating the patch",
     "remove_patch": "Removing the patch",
+    "run_external_tool": "Running the third-party tool",
+    "restore_external_tool": "Restoring the Japanese text",
 }
 
 
 def start_label(operation: str) -> str:
     """The step text when ``operation`` starts: the patch operations get their title, the
     others keep the plain verb they always showed."""
-    if operation.endswith("_patch"):
+    if operation.endswith("_patch") or operation.endswith("_external_tool"):
         return operation_title(operation)
     return operation.capitalize()
 
@@ -55,6 +58,7 @@ _BUSY_STATES = {
     "launch": "launching",
     "login": "login",
     "verify": "verifying",
+    "verify_quick": "verifying",
     "stop": "stopping",
     "uninstall": "uninstalling",
     "remove": "uninstalling",
@@ -64,7 +68,13 @@ _BUSY_STATES = {
     "apply_patch": "updating",
     "update_patch": "updating",
     "remove_patch": "updating",
+    # Not "updating": with another game updating, that read as its update on this page (#2065).
+    "run_external_tool": "translating",
+    "restore_external_tool": "restoring",
 }
+
+#: Operations that report no progress: their bar is the busy animation from the start.
+_NO_PROGRESS = frozenset({"remove", "run_external_tool", "restore_external_tool"})
 
 #: A second click right after a button turns into CANCEL must not cancel the new job.
 _CANCEL_GRACE_S = 0.5
@@ -167,8 +177,9 @@ class BusyMixin:
         self._started_at = time.time()
         self._last_step_at = 0.0
         self._download_finished = False
-        # Remove sends no progress events: show the busy animation, not a dead 0%.
-        self.progress.setRange(0, 0 if operation == "remove" else 100)
+        # Remove and the third-party tools send no progress events: show the busy animation,
+        # not a dead 0% (#2065: CPDD's 0% bar read as another game's stalled update).
+        self.progress.setRange(0, 0 if operation in _NO_PROGRESS else 100)
         self.progress.setVisible(operation != "launch")
         self.progress.setValue(0)
         self.step_label.setText(

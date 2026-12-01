@@ -8,6 +8,7 @@ Sandbox is wanted, checks that bubblewrap can run here, and builds the wrapped c
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import tempfile
 import urllib.parse
@@ -42,12 +43,40 @@ SANDBOX_EXEMPTION_OPTIONS = (
     ),
 )
 
+#: Why a game whose own downloader checks free space starts with the Sandbox off (#2045):
+#: the hidden home folder is an in-memory disk, so the game sees RAM-sized free space.
+FREE_SPACE_SANDBOX_HELP = (
+    "Hides your home folder from the game (needs bubblewrap). The game can still use the "
+    "network. Off by default for this game: in the Sandbox, the game's own downloader sees "
+    "too little free space and stops. See docs/SECURE-MODE.md."
+)
 
-def _broad_message(exc: Exception) -> str:
+
+def sandbox_off_by_default(options: Iterable[Option], help_text: str) -> tuple[Option, ...]:
+    """``options`` with the Sandbox switch defaulting to off, so Settings shows what runs."""
+    out = tuple(
+        dataclasses.replace(o, help=help_text, default=False)
+        if o.key == "secure_mode"
+        else o
+        for o in options
+    )
+    if not any(o.key == "secure_mode" for o in out):
+        raise ValueError("no Sandbox option to turn off")
+    return out
+
+
+def _broad_message(exc: Exception, *, subject: str = "game", forced: bool = False) -> str:
     """A too-broad game folder stops the launch, on by default or switched on (2026-11-11).
 
     It used to run the game unprotected with only a log line when the Sandbox was on by default.
+    ``forced``: a patcher runs sandboxed whatever the game's switch says (#2054), so turning it
+    off is no way out there (b29 final review).
     """
+    if forced:
+        return (
+            f"Sandbox cannot hide your home folder from the {subject}: {exc}. Move the game "
+            "into a library (⋯ → Move to another folder…), then try again."
+        )
     return (
         f"Sandbox cannot hide your home folder from this game: {exc}. Move the game into a "
         "library (⋯ → Move to another folder…), or turn Sandbox off for this game on its page."
@@ -153,6 +182,8 @@ class SandboxMixin:
         subject: str = "game",
         read_only: Iterable[Path] = (),
         links: bool = True,
+        force: bool = False,
+        network: bool = True,
     ) -> tuple[list[str], dict[str, str]]:
         """Run the program inside bubblewrap with the home hidden, when the Sandbox is on.
 
@@ -161,10 +192,12 @@ class SandboxMixin:
         downloaded) are bound back so the program can run them; ``links=False`` skips the link
         relay for a program that opens no browser. An explicit Sandbox on means a missing
         bubblewrap or Flatpak is an error, not a fallback; on only by default, the program
-        still starts and says why it is not sandboxed.
+        still starts and says why it is not sandboxed. ``force`` wraps it whatever the game's
+        switch says (a third-party patcher, #2054), falling back as when on by default unless
+        the player switched the Sandbox on; ``network`` False cuts its network.
         """
         self._sandbox_inside = None
-        if not self.secure_mode_enabled():
+        if not force and not self.secure_mode_enabled():
             self._sandbox_wrapped = False
             return argv, env
         if not env.get(gamesandbox.GAME_DRIVE_ENV):
@@ -175,6 +208,9 @@ class SandboxMixin:
                 env = {**env, gamesandbox.GAME_DRIVE_ENV: drive}
         explicit = self._sandbox_insisted()
         thing = "this game" if subject == "game" else f"the {subject}"
+        # A patcher is sandboxed whatever the game's switch says (#2054): no "on by default".
+        lead = "Sandbox is on by default" if subject == "game" else f"Nadare runs {thing} sandboxed"
+        hide = ", or turn Sandbox off to hide this note." if subject == "game" else "."
         if sandbox.in_flatpak():
             if gamesandbox._flatpak_spawn() is None:
                 if explicit:
@@ -183,7 +219,7 @@ class SandboxMixin:
                         "Flatpak. Turn Sandbox off to play without it."
                     )
                 self.info(
-                    "Sandbox is on by default but needs flatpak-spawn, which Nadare could "
+                    f"{lead} but needs flatpak-spawn, which Nadare could "
                     f"not find; {thing} runs without it.",
                     sandbox=False,
                 )
@@ -212,14 +248,15 @@ class SandboxMixin:
                     read_only=read_only,
                     env_dir=env_dir,
                     link_pipe=pipe,
+                    network=network,
                 )
             except gamesandbox.BroadBindError as exc:
                 if links:
                     self._stop_link_relay()
                 # On by default or switched on: never run unsandboxed just because the game's
-                # folder is too broad (it used to play unprotected with a log line; maintainer,
-                # 2026-11-11). The user decides: move the game, or turn the Sandbox off for it.
-                raise BackendError(_broad_message(exc)) from exc
+                # folder is too broad (it used to play unprotected with a log line).
+                # The user decides: move the game, or turn the Sandbox off for it.
+                raise BackendError(_broad_message(exc, subject=subject, forced=force)) from exc
             except BaseException:
                 if links:
                     self._stop_link_relay()
@@ -233,16 +270,15 @@ class SandboxMixin:
             if not located.found:
                 command = gamesandbox.install_hint(hostlibs.distro_family())
                 self.info(
-                    "Sandbox is on by default but needs bubblewrap, which Nadare could not "
-                    f"find; {thing} runs without it. Install it with: {command}, or turn "
-                    "Sandbox off to hide this note.",
+                    f"{lead} but needs bubblewrap, which Nadare could not "
+                    f"find; {thing} runs without it. Install it with: {command}{hide}",
                     sandbox=False,
                 )
                 self._sandbox_wrapped = False
                 return argv, env
             if located.untrusted:
                 self.info(
-                    "Sandbox is on by default, but the game runtime was updated and Nadare has "
+                    f"{lead}, but the game runtime was updated and Nadare has "
                     f"not been told to trust its new bubblewrap yet; {thing} runs without the "
                     'Sandbox. Restart Nadare and answer "Trust the new copy".',
                     sandbox=False,
@@ -250,7 +286,7 @@ class SandboxMixin:
                 self._sandbox_wrapped = False
                 return argv, env
             self.info(
-                f"Sandbox is on by default but cannot start here ({located.why}); {thing} "
+                f"{lead} but cannot start here ({located.why}); {thing} "
                 "runs without it. `nadare doctor` shows the fix.",
                 sandbox=False,
             )
@@ -267,12 +303,13 @@ class SandboxMixin:
                 link_pipe=pipe,
                 read_only=read_only,
                 bwrap=located.binary,
+                network=network,
                 **self._sandbox_exemptions(),
             )
         except gamesandbox.BroadBindError as exc:
             if links:
                 self._stop_link_relay()
-            raise BackendError(_broad_message(exc)) from exc
+            raise BackendError(_broad_message(exc, subject=subject, forced=force)) from exc
         except BaseException:
             # Any other failure (a path loop, an OSError from a Path, ...) must not leave
             # the relay's thread, FIFO and temp dir behind for the life of the process.

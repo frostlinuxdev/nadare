@@ -82,6 +82,24 @@ datas = [
     # C sources the Endfield launch helper compiles at run time (core/endfield_shim.py).
     (os.path.join(SRC, "nadare", "core", "shim_src"), "nadare/core/shim_src"),
 ]
+# The sign-in window that runs on the desktop's own Python and WebKitGTK
+# (core/signin_helper.py system_window) imports these as plain files, so they ship as
+# source too. Keep in step with signin_helper.SYSTEM_WINDOW_SOURCES (a test checks).
+SIGNIN_WINDOW_SOURCES = (
+    "nadare/__init__.py",
+    "nadare/core/__init__.py",
+    "nadare/core/atomicfile.py",
+    "nadare/core/events.py",
+    "nadare/core/netmarble.py",
+    "nadare/signin/__init__.py",
+    "nadare/signin/bridge.py",
+    "nadare/signin/loopback.py",
+    "nadare/signin/webkit.py",
+)
+datas += [
+    (os.path.join(SRC, *rel.split("/")), os.path.join("signin-src", os.path.dirname(rel)))
+    for rel in SIGNIN_WINDOW_SOURCES
+]
 
 # Backends are imported lazily by the registry (core/backends.py _BUILTINS), and
 # the CZN backend spawns helpers as `sys.executable -m <module>`, so PyInstaller

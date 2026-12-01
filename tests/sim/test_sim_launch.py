@@ -117,7 +117,7 @@ LAYER_NOISE_LINES = (
 _INFO_PREFIX = re.compile(r"^\s*(?:(?:[0-9A-Fa-f]+|\d+\.\d+):)*info:")
 
 OWN_LINES = (
-    "runner: GE-Proton11-7",
+    "runner: GE-Proton11-14",
     "exec: umu-run game.exe --launch",
     "env: DXVK_LOG_LEVEL=info",
     "runner: Proton Experimental",

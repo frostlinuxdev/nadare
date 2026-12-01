@@ -495,7 +495,7 @@ def test_tiers_mark_only_the_launched_games_as_verified():
 
 
 def test_hoyo_wuwa_haoplay_direct_and_nikke_are_verified():
-    """Marked Verified on the maintainer's word, 2026-11-05."""
+    """Marked Verified after a real play-through."""
     from nadare.core import directkinds as dk
 
     for kind in (
@@ -747,7 +747,7 @@ def test_tof_registration_and_source(tmp_path):
     assert cls.game_tag == "tof" and cls.display_name == "Tower of Fantasy"
     assert cls.direct_exe == TOF_EXE and cls.launcher_names == (TOF_EXE,)
     assert cls.install_subdir == Path("drive_c/Games/TowerOfFantasy")
-    assert cls.install_size_hint == 129_327_413_971
+    assert cls.install_size_hint == int(131.0 * direct.GB)
     assert cls.download_size_hint == int(132.8 * direct.GB)
     assert dk.ART["direct-tof"] == 2064650
     assert dk.RETIRED_KINDS["launcher-tower-of-fantasy"] == ("Tower of Fantasy", "direct-tof")

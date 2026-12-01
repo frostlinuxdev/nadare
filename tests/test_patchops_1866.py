@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import shutil
 import zipfile
@@ -11,7 +12,15 @@ from pathlib import Path
 import pytest
 from _backend_helpers import make_context
 
-from nadare.core import backends, download, operation_policy, patches, patchops, patchspecs
+from nadare.core import (
+    backends,
+    download,
+    externalpatch,
+    operation_policy,
+    patches,
+    patchops,
+    patchspecs,
+)
 from nadare.gui.workers import BackendWorker
 
 BEFORE = b"japanese container\n" * 40
@@ -139,6 +148,21 @@ def test_apply_on_a_never_started_install_says_start_the_game_once(setup):
     assert not (backend.root / "Data/table.r").exists()
 
 
+def test_a_pinned_build_with_an_unreadable_install_build_still_says_launch_once(setup, monkeypatch):
+    # KIBOTL_EN pins game_build; a fresh Azur download has no readable build (probe -> None).
+    backend, spec, fetched, _ = setup
+    pinned = dataclasses.replace(spec, game_build="3273853")
+    monkeypatch.setitem(patchspecs.SPECS, KIND, (pinned,))
+    monkeypatch.setitem(patchspecs.BUILD_PROBES, KIND, lambda root: None)
+    (backend.root / "Data/table.r").unlink()
+    (backend.root / "Data").rmdir()
+    with pytest.raises(backends.BackendError) as caught:
+        patchops.apply(backend, spec.id)
+    assert "another build" not in str(caught.value)
+    assert "Launch" in str(caught.value)
+    assert fetched == []
+
+
 def test_apply_with_only_some_files_missing_still_says_another_build(setup, monkeypatch):
     backend, spec, fetched, _ = setup
     second = patches.PatchFile(
@@ -161,6 +185,38 @@ def test_apply_with_only_some_files_missing_still_says_another_build(setup, monk
     with pytest.raises(backends.BackendError, match="another build"):
         patchops.apply(backend, spec.id)
     assert fetched == []
+
+
+def _external_edit(root: Path) -> None:
+    """Pretend CPDD rewrote Data/table.r and Nadare recorded it."""
+    (root / "Data/table.r").write_bytes(b"cpdd english\n" * 30)
+    tool = externalpatch.CPDD_EN
+    record = externalpatch.make_record(
+        tool,
+        root,
+        tag="patcher-v1",
+        exe_sha256="ab" * 32,
+        changed=["Data/table.r"],
+        game_build=None,
+    )
+    externalpatch.save_record(root, record)
+
+
+def test_apply_refuses_over_an_external_tools_edits(setup):
+    backend, spec, fetched, _ = setup
+    _external_edit(backend.root)
+    with pytest.raises(backends.BackendError, match="Restore Japanese"):
+        patchops.apply(backend, spec.id)
+    assert fetched == []
+    assert (backend.root / "Data/table.r").read_bytes() == b"cpdd english\n" * 30
+
+
+def test_apply_works_again_after_the_external_edit_is_repaired(setup):
+    backend, spec, _, _ = setup
+    _external_edit(backend.root)
+    backend.repair()
+    patchops.apply(backend, spec.id)
+    assert patchops.state(backend, spec.id) == "applied"
 
 
 def test_apply_reuses_a_cached_archive(setup):

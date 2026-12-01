@@ -26,7 +26,7 @@ def test_the_notice_says_where_the_game_comes_from_and_how_the_install_ends():
 
 def test_the_notice_keeps_the_anti_cheat_warning_and_the_official_link():
     notice = backends.page_notice("launcher-nikke")
-    # NIKKE is Verified (decision 2026-11-08): the risk is said, without "experimental".
+    # NIKKE is Verified (2026-11-08): the risk is said, without "experimental".
     assert "ACE" in notice[0] and "anti-cheat" in notice[0]
     assert notice[1] == "https://nikke-en.com/"
 
@@ -68,7 +68,7 @@ def test_the_notice_says_what_to_do_when_the_captcha_window_is_blank():
 
 
 def test_the_notice_is_short_and_names_the_way_without_the_launcher():
-    """Maintainer, 2026-11-11: the page text was a wall of text and only told the launcher route."""
+    """The page text was a wall of text and only told the launcher route."""
     text = _notice()
     assert len(text) <= 820, len(text)  # was about 1100
     assert "Log in with Google" in text and "without the NIKKE launcher" in text

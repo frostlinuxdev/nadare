@@ -117,7 +117,7 @@ def test_a_chunk_with_a_good_compressed_md5_but_a_bad_plain_md5_is_refused() -> 
         csize=len(body),
         cmd5=hashlib.md5(body).hexdigest(),  # compressed digest is right
     )
-    pkg = type("P", (), {"chunk_url": "http://x"})()
+    pkg = type("P", (), {"chunk_url": "http://x", "chunk_suffix": ""})()
     real = sophon._fetch_bytes
     sophon._fetch_bytes = lambda *a, **k: body  # type: ignore[assignment]
     try:

@@ -409,6 +409,14 @@ class StorePage(QWidget):
         self.tier_filter.currentTextChanged.connect(self.refresh)
         self._report_unavailable_games()
 
+    def insert_section(self, widget: QWidget) -> None:
+        """Place a section (e.g. an account's store) above the catalog grid."""
+        root = self.layout()
+        if root is None:
+            return
+        index = root.indexOf(self.results)
+        root.insertWidget(index if index >= 0 else root.count() - 1, widget)
+
     def _open_logs(self) -> None:
         """Open the app log, where each unavailable backend was just named."""
         self._logs_dialog = LogsDialog([], parent=self)

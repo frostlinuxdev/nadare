@@ -284,6 +284,28 @@ def default_fetch(
     )
 
 
+class NoAnswer(Exception):
+    """A host did not answer; another host may serve the same tree (#1972)."""
+
+    def __init__(self, error: directdl.DirectError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
+def host_fetch(fetch: Fetch, url: str) -> bytes:
+    """``fetch(url)``, keeping a host's failure apart from a bad document.
+
+    A source that has more than one host tries the next one when the fetch itself fails
+    (down, 404): the same tree is served elsewhere. A document that does not parse stays a
+    plain :class:`~nadare.core.directdl.DirectError`, because every host serves the same
+    bytes and moving on would only hide the problem.
+    """
+    try:
+        return fetch(url, None)
+    except directdl.DirectError as exc:
+        raise NoAnswer(exc) from exc
+
+
 #: Kuro's patch lists for a game of many small files are big (PGR 4.8.0 -> 4.9.0: ~20 MB).
 MAX_PATCH_LIST_BYTES = 64 << 20
 

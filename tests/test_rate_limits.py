@@ -45,7 +45,7 @@ def _no_api(monkeypatch: pytest.MonkeyPatch) -> None:
         (
             "ge",
             "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/"
-            "GE-Proton11-7/GE-Proton11-7-x86_64.tar.gz",
+            "GE-Proton11-14/GE-Proton11-14-x86_64.tar.gz",
         ),
         (
             "cachyos",

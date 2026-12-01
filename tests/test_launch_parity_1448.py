@@ -40,6 +40,9 @@ PREFIX_KINDS = sorted(
     }
 )
 
+#: Kinds built on the generic WineBackend: runner from the profile, no caller env, no Display.
+GENERIC_KINDS = {"wine"}
+
 OWN_UMU = "/own/nadare/umu-run"
 SYSTEM_UMU = "/usr/bin/umu-run"
 
@@ -79,10 +82,11 @@ def _backend(kind: str, tmp_path: Path, monkeypatch, profile: dict | None = None
     runner.mkdir(exist_ok=True)
     (runner / "proton").write_text("#!/bin/sh\n")
     values = {"prefix": str(prefix), **(profile or {})}
-    if kind == "wine":
+    generic = kind in GENERIC_KINDS
+    if generic:
         values.setdefault("runner", "dwproton")
     backend = backends.get(kind)(make_context(tmp_path, kind, values))
-    if kind == "wine":
+    if generic:
         monkeypatch.setattr(backend, "_runner_for_build", lambda rid: runner)
     else:
         monkeypatch.setattr(backend, "resolve_runner", lambda: (str(runner), "proton"))
@@ -144,7 +148,7 @@ def test_the_profile_cannot_redirect_the_prefix(kind, tmp_path, monkeypatch, hos
     assert env["PARITY_OK"] == "1"
 
 
-@pytest.mark.parametrize("kind", [k for k in PREFIX_KINDS if k != "wine"])
+@pytest.mark.parametrize("kind", [k for k in PREFIX_KINDS if k not in GENERIC_KINDS])
 def test_a_caller_cannot_redirect_the_prefix(kind, tmp_path, monkeypatch, host):
     backend, prefix = _backend(kind, tmp_path, monkeypatch)
     _argv, env = _build(backend, {"WINEPREFIX": "/elsewhere", "PARITY_CALLER": "1"})
@@ -152,8 +156,8 @@ def test_a_caller_cannot_redirect_the_prefix(kind, tmp_path, monkeypatch, host):
     assert env["PARITY_CALLER"] == "1"
 
 
-#: The generic ``wine`` kind has no Display setting (its launchers want native Wayland).
-@pytest.mark.parametrize("kind", [k for k in PREFIX_KINDS if k != "wine"])
+#: The generic kinds have no Display setting (its launchers want native Wayland).
+@pytest.mark.parametrize("kind", [k for k in PREFIX_KINDS if k not in GENERIC_KINDS])
 def test_the_display_choice_wins_over_the_desktop(kind, tmp_path, monkeypatch, host):
     monkeypatch.setenv("PROTON_ENABLE_WAYLAND", "1")
     backend, _prefix = _backend(kind, tmp_path, monkeypatch, {"display": "x11"})

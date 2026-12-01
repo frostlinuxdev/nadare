@@ -25,7 +25,8 @@ _MANIFEST_FILES_LIMIT = 16 * 1024 * 1024
 DOWNLOAD_BYTES = 42_772_592_920
 #: The finished tree, summed from md5list.txt's 9,719 rows.
 INSTALLED_BYTES = 47_980_628_350
-#: Peak free space: the zip stays on disk while it unpacks to the tree above.
+#: Peak free space: the zip and the tree it unpacks to. A streamed install (#1798) keeps no
+#: zip, but a server that ignores Range falls back to downloading it whole, so reserve both.
 PEAK_BYTES = DOWNLOAD_BYTES + INSTALLED_BYTES
 
 

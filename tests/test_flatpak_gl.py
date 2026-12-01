@@ -85,7 +85,7 @@ def test_a_driver_newer_than_its_flatpak_package_is_reported_with_the_fix(tmp_pa
         "org.freedesktop.Platform.GL32.nvidia-615-78-08"
     )
     # Most users are not terminal people: the words say what to press, never "use the
-    # AppImage" (not a fix; the user, 2026-11-15) and never a command.
+    # AppImage" (not a fix) and never a command.
     assert "AppImage" not in result.summary
     assert "flatpak install" not in result.summary
     assert "Install" in result.summary and "software center" in result.summary
@@ -202,6 +202,37 @@ def test_everything_missing_is_listed_once(tmp_path):
         "org.freedesktop.Platform.GL32.nvidia-615-78-08",
     )
     assert result.fix == "flatpak install flathub " + " ".join(result.refs)
+
+
+def _sentences(summary: str) -> list[str]:
+    return [s for s in summary.split(". ") if "missing" in s]
+
+
+def test_mesa_missing_32_bit_libraries_and_package_is_said_once(tmp_path):
+    # A video take on Ubuntu 26.04 (11-28) showed the banner say the 32-bit problem twice:
+    # "32-bit system libraries are missing..." and then "32-bit graphics package is missing...".
+    root = _root(tmp_path, nvidia=None, gl64=["default"], gl32=[], compat=False)
+    result = flatpakgl.check(root)
+    assert not result.ok
+    assert len(_sentences(result.summary)) == 1, result.summary
+    assert "32-bit system libraries and 32-bit graphics package" in result.summary
+    assert result.refs == (
+        "org.freedesktop.Platform.Compat.i386//25.08",
+        "org.freedesktop.Platform.GL32.default//25.08",
+    )
+
+
+def test_nvidia_missing_32_bit_libraries_and_package_is_said_once(tmp_path):
+    root = _root(tmp_path, nvidia=OPEN, gl64=["nvidia-615-78-08"], gl32=[], compat=False)
+    result = flatpakgl.check(root)
+    assert not result.ok
+    assert len(_sentences(result.summary)) == 1, result.summary
+    assert "615.78.08" in result.summary
+    assert "Press Install" in result.summary
+    assert result.refs == (
+        "org.freedesktop.Platform.Compat.i386//25.08",
+        "org.freedesktop.Platform.GL32.nvidia-615-78-08",
+    )
 
 
 def test_nvidia_refs_match_the_fix_command(tmp_path):

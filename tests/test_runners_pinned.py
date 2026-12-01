@@ -33,8 +33,9 @@ def _make(root: Path, name: str) -> Path:
         ("dwproton-11.0-170-x86_64", False),
         ("dwproton-11.0-17.1-x86_64", False),
         ("proton-cachyos-11.0-20260703-slr-x86_64", True),
-        ("GE-Proton11-7-x86_64", True),
-        ("GE-Proton11-70-x86_64", False),
+        ("GE-Proton11-14-x86_64", True),
+        ("GE-Proton11-7-x86_64", False),
+        ("GE-Proton11-140-x86_64", False),
         ("UMU-Proton-10.0-4", False),
     ],
 )
@@ -78,8 +79,8 @@ def test_ensure_pinned_downloads_the_pin_once_when_only_other_builds_exist(root,
 
 
 def test_a_pin_already_in_steams_tool_dir_is_reused(root, tmp_path, monkeypatch):
-    steam = tmp_path / "steam" / "GE-Proton11-7-x86_64"
-    make_runner_layout(steam, version="1789520217 GE-Proton11-7")
+    steam = tmp_path / "steam" / "GE-Proton11-14-x86_64"
+    make_runner_layout(steam, version="1789520217 GE-Proton11-14")
     monkeypatch.setattr(runners, "steam_runners", lambda: [steam])
     monkeypatch.setattr(runners, "install", lambda *a, **k: pytest.fail("downloaded"))
     assert runners.ensure_pinned("ge") == steam

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Alternate list rows are dark too (maintainer's Flatpak, 2026-11-11: every other row of the
+"""Alternate list rows are dark too (in the Flatpak, every other row of the
 logs list was near-white with unreadable text until hovered).
 
 The logs list uses alternating row colours; the theme never set ``alternate-background-color``, so

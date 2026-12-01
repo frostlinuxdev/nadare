@@ -10,6 +10,10 @@ turned update checks off.
 
 from __future__ import annotations
 
+import contextlib
+import copy
+import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -124,6 +128,44 @@ class _Cfg:
         self.data = data
         self.profiles = profiles
         self.notice = notice
+        self.held = []
+        self.inside = False
+
+    @contextlib.contextmanager
+    def locked(self):
+        self.held.append(True)
+        self.inside = True
+        try:
+            yield
+        finally:
+            self.inside = False
+
+
+def test_the_settings_are_copied_under_the_config_lock(monkeypatch):
+    """A worker's Config.save() resizes data/profiles in place (final review 3)."""
+    data = {"check_updates": True, "steam_deck_mode": False, "nested": {"a": 1}}
+    cfg = _Cfg(data, {"g": {"backend": "wine"}})
+    win = _Win(cfg)
+    real_deepcopy = copy.deepcopy
+    copied_inside = []
+
+    def deepcopy(value, *a):
+        copied_inside.append(cfg.inside)
+        return real_deepcopy(value, *a)
+
+    monkeypatch.setattr(copy, "deepcopy", deepcopy)
+    started = []
+    monkeypatch.setattr(
+        threading, "Thread", lambda target, args, **_: types.SimpleNamespace(
+            start=lambda: started.append(args), is_alive=lambda: False
+        )
+    )
+    win._start_runner_prefetch()
+    assert cfg.held and started
+    assert copied_inside and all(copied_inside)  # both copies under the lock
+    cfg.data["steam_deck_mode"] = True  # changed after the snapshot
+    cfg.data["nested"]["a"] = 2
+    assert started[0][2] == {"check_updates": True, "steam_deck_mode": False, "nested": {"a": 1}}
 
 
 class _Win:
@@ -213,3 +255,49 @@ def test_a_window_s_own_timer_starts_no_runner_prefetch_in_unit_tests():
 
     assert MainWindow._start_runner_prefetch(object()) is None  # touches nothing
     assert MainWindow._real_start_runner_prefetch is CleanupMixin._start_runner_prefetch
+
+
+AZUR = {"backend": "azurpromilia-jp-yostar"}
+OLD_GE = "GE-Proton11-7"
+
+
+@pytest.fixture
+def deck(root, monkeypatch):
+    """A Steam Deck with Vulkan and an older GE-Proton installed (b29 final review 2)."""
+    from nadare.core import graphics, steamdeck
+
+    monkeypatch.setattr(steamdeck, "detected", lambda: True)
+    monkeypatch.setattr(graphics, "dxvk_ok", lambda: True)
+    _make(root, OLD)
+    _make(root, OLD_GE)
+    return root
+
+
+def test_deck_mode_fetches_the_ge_pin_it_will_launch_with(deck):
+    assert runners.prefetch_families({"g": AZUR}, settings={}) == ["ge"]
+
+
+def test_deck_mode_turned_off_keeps_the_default_family(deck):
+    settings = {"steam_deck_mode": False}
+    assert runners.prefetch_families({"g": AZUR}, settings=settings) == ["dwproton"]
+
+
+def test_off_a_deck_the_setting_changes_nothing(deck, monkeypatch):
+    from nadare.core import steamdeck
+
+    monkeypatch.setattr(steamdeck, "detected", lambda: False)
+    settings = {"steam_deck_mode": True}
+    assert runners.prefetch_families({"g": AZUR}, settings=settings) == ["dwproton"]
+
+
+def test_prefetch_downloads_the_deck_pin(deck, monkeypatch):
+    from nadare.core import runnerindex
+
+    monkeypatch.setattr(runnerindex, "refresh", lambda: [])
+    fetched = []
+    monkeypatch.setattr(
+        runners, "ensure_pinned", lambda family, **_: fetched.append(family) or Path(family)
+    )
+    runners.prefetch({"g": AZUR}, settings={})
+    runners.prefetch({"g": AZUR}, settings={"steam_deck_mode": False})
+    assert fetched == ["ge", "dwproton"]

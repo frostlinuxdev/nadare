@@ -46,6 +46,7 @@ from typing import Any
 from ..core import (
     download,
     graphics,
+    launchargs,
     legacywine,
     monitors,
     paths,
@@ -67,6 +68,7 @@ from ..core.backends import (
 )
 from ..core.config import as_bool, profile_value
 from ..core.events import Cancel, Cancelled, Event, mask
+from ..core.prefixtools import PrefixToolsMixin
 from ..core.sandboxed import SANDBOX_EXEMPTION_OPTIONS, SandboxMixin
 
 _SIGNAL_TERM = 15
@@ -643,7 +645,7 @@ def first_wine() -> Path:
 
 
 # --------------------------------------------------------------------------
-class WineBackend(GamePidsMixin, SandboxMixin, GameBackend):
+class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
     kind = "wine"
     supports_update = False  # the game or its own launcher updates itself
     supports_secure_mode = True
@@ -940,12 +942,8 @@ class WineBackend(GamePidsMixin, SandboxMixin, GameBackend):
 
     def build(self) -> tuple[list[str], dict[str, str], Path, Path]:
         """Return ``(argv, env, prefix, target)`` for the profile's launch."""
-        args: list[str] = []
-        extra_args = profile_setting(self.ctx.profile, "launch_args")
-        if isinstance(extra_args, str) and extra_args.strip():
-            args += shlex.split(extra_args)
-        elif isinstance(extra_args, (list, tuple)):
-            args += [str(a) for a in extra_args]
+        # Also reads the list text an older Settings saved (#2041; b29 final review).
+        args = launchargs.parse(profile_setting(self.ctx.profile, "launch_args"))
         target = self._target()
         argv, env = self._prefix_command(
             [str(target), *args], sandboxed=self.secure_mode_enabled()
@@ -963,6 +961,16 @@ class WineBackend(GamePidsMixin, SandboxMixin, GameBackend):
         """Run ``argv`` inside this profile's Wine/Proton prefix."""
         cmd, env = self._prefix_command(list(argv))
         return stream(cmd, env, on_line=lambda line: self.info(mask(line)), cancel=self.ctx.cancel)
+
+    def launch_secrets(self) -> tuple[str, ...]:
+        """Values that must never appear in a log line (default: none)."""
+        return ()
+
+    def _redacted(self, text: str) -> str:
+        for secret in self.launch_secrets():
+            if secret:
+                text = text.replace(secret, "<redacted>")
+        return text
 
     def _run_vcredist(self) -> None:
         """Best-effort VC++ runtime step on an existing prefix.
@@ -1042,6 +1050,10 @@ class WineBackend(GamePidsMixin, SandboxMixin, GameBackend):
     def update(self) -> None:
         raise BackendError("the wine backend does not update games")
 
+    def _game_running(self) -> bool:
+        """The game's processes run here, or another Flatpak window started it."""
+        return bool(scan_pids(self._patterns())) or self._running_elsewhere()
+
     def _running_elsewhere(self) -> bool:
         """Another Flatpak window launched this prefix's game (#1455 R4-3)."""
         return sandbox.in_flatpak() and runlock.running(self._prefix())
@@ -1073,7 +1085,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, GameBackend):
             tag = "Proton" if runner else "Wine"
             self.ctx.emit(Event("step", f"{tag}: launching {target.name}"))
             self.info(f"runner: {tag}", **self._runner_facts(runner))
-            self.info("exec: " + " ".join(shlex.quote(part) for part in argv))
+            self.info(self._redacted("exec: " + " ".join(shlex.quote(part) for part in argv)))
             _renderer, note = graphics.effective_renderer(self.ctx.profile)
             if note:
                 self.info(note)

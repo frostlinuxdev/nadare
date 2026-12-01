@@ -287,7 +287,7 @@ def _wait(qapp, condition, seconds=10.0):
 
 
 def test_a_cross_disk_move_removes_the_original_after_the_check(tmp_path, qapp, monkeypatch):
-    """Move moves (user, 2026-11-14): the verified copy replaces the original."""
+    """Move moves: the verified copy replaces the original."""
     from nadare.core import relocate
 
     monkeypatch.setattr(relocate, "_same_device", lambda a, b: False)

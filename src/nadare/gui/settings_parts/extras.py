@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
 )
 
-from ...core import app_uninstall, community, fgo_selinux, flatpakmove, i18n
+from ...core import app_uninstall, community, fgo_selinux, flatpakmove, i18n, steamdeck
 from ...core import runners as runners_core
 from ..library import count_text
 from ..workers import CallTask
@@ -36,7 +36,9 @@ def _runner_label(path: Path) -> str:
     return f"{path.name} · {standing}"
 
 
-def discover_runners(kind: str = "", *, include_default: bool = True) -> list[tuple[str, str]]:
+def discover_runners(
+    kind: str = "", *, include_default: bool = True, deck_mode: bool = False
+) -> list[tuple[str, str]]:
     """Return ``(label, value)`` pairs for the runner picker.
 
     Value is a filesystem path for an installed Proton build. The empty value is
@@ -45,12 +47,14 @@ def discover_runners(kind: str = "", *, include_default: bool = True) -> list[tu
     with the profile's ``wine_binary`` field, not from this picker.
 
     ``include_default=False`` is for a profile whose ``wine_binary`` is what will
-    actually run: then the pinned DW-Proton is not an option at all.
+    actually run: then the pinned DW-Proton is not an option at all. ``deck_mode``: Steam
+    Deck mode applies to this game, so the default is its Deck runner (b29 final review).
     """
     entries: list[tuple[str, str]] = []
     proton_default = kind in runners_core.PROTON_DEFAULT_BACKENDS
     if proton_default and include_default:
-        tag = runners_core.pinned_tag(runners_core.default_family(kind)) or "DW-Proton"
+        family = runners_core.default_family(kind, deck_mode=deck_mode)
+        tag = runners_core.pinned_tag(family) or "DW-Proton"
         entries.append((f"Default · recommended ({tag})", ""))
     seen: set[str] = set()
     for path in runners_core.all_runners():
@@ -343,7 +347,9 @@ class ExtrasMixin:
     def _reload_runners(self, selected: str) -> bool:
         """Refill the picker and select ``selected``; False when it is not a listed runner."""
         self.runner.clear()
-        entries = discover_runners(self._backend_kind)
+        data = getattr(getattr(self, "_config", None), "data", None)
+        deck = steamdeck.applies(data if isinstance(data, dict) else {}, self._backend_kind)
+        entries = discover_runners(self._backend_kind, deck_mode=deck)
         if not getattr(self, "_runner_default_applies", True):
             # An explicit wine_binary runs instead of the default pinned runner.
             entries = [

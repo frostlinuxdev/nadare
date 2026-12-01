@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Library section headers carry only their title (user 2026-11-21: the counts were useless).
+"""Library section headers carry only their title (the counts added nothing).
 
 No "N games", "N pinned" or "last played ..." text on the right of CONTINUE PLAYING, FAVOURITES,
 INSTALLED/LIBRARY or NOT INSTALLED.

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Put the pinned umu-launcher zipapp archive into the bundle (#1338).
 #
-# Every Proton launch goes through umu (user decision 2026-11-14). The AppImage carries this
+# Every Proton launch goes through umu. The AppImage carries this
 # archive so Nadare's managed umu is installed from it with no network (core/umu.py
 # BUNDLED_ARCHIVE). Version and sha256 must match core/umu.py UMU_VERSION / UMU_TAR_SHA256;
 # tests/test_umu_always.py checks that. NADARE_UMU_ARCHIVE uses a local copy (offline builds).

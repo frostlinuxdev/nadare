@@ -129,6 +129,23 @@ SPECS: dict[str, tuple[PatchSpec, ...]] = {
     "azurpromilia-jp-yostar": (KIBOTL_EN,),
 }
 
+#: Overlays Nadare no longer applies, whatever version the index offers (#2054). A copy already
+#: in the game is taken out when the player picks a language on the game page
+#: (externalops.run), or with ``nadare patch remove``.
+RETIRED: dict[str, str] = {
+    KIBOTL_EN.id: (
+        "Nadare no longer offers the KiboTL English overlay. Use the Language list on the game "
+        "page (CPDD or torikushiii) for English."
+    ),
+}
+#: Kept for callers of the #2054 name.
+PAUSED = RETIRED
+
+
+def paused(spec: PatchSpec) -> str:
+    """Why this overlay is not applied now, or ``""`` when it may be."""
+    return RETIRED.get(spec.id, "")
+
 
 def _valid_url(url: object, prefix: str) -> str | None:
     if not isinstance(url, str) or not url:
@@ -403,11 +420,14 @@ __all__ = [
     "KIBOTL_EN",
     "BUILD_PROBES",
     "KIBOTL_EN_RULE",
+    "PAUSED",
+    "RETIRED",
     "PatchIndexRule",
     "SPECS",
     "builtin_by_id",
     "installed_build",
     "is_builtin_fallback",
+    "paused",
     "refresh",
     "spec_by_id",
     "spec_from_index",

@@ -11,7 +11,7 @@ from ..core.sources import tof
 from .direct import GB, DirectBackend, game_subdir, publish_game_exports
 
 #: The finished install (the Store's figure).
-TOF_INSTALLED_BYTES = 129_327_413_971
+TOF_INSTALLED_BYTES = int(131.0 * GB)
 #: What a fresh install downloads.
 TOF_DOWNLOAD_BYTES = int(132.8 * GB)
 

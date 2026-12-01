@@ -26,6 +26,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFrame,
     QGraphicsDropShadowEffect,
     QGridLayout,
@@ -437,6 +438,7 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
     steam_setup_requested = pyqtSignal()
     patch_toggled = pyqtSignal(str, bool)  # profile, on: the English patch switch (#1866)
     patch_update_requested = pyqtSignal(str)  # profile: update an outdated English patch
+    language_requested = pyqtSignal(str, str)  # profile, Language choice ("ja", "tool:language")
     shortcut_requested = pyqtSignal(str, str)  # profile, shortcuts ACTIONS entry (#1759)
     remember_toggled = pyqtSignal(bool)  # the user ticked/unticked Remember me
     sandbox_toggled = pyqtSignal(bool)  # the user turned the Sandbox on or off
@@ -466,6 +468,10 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         self._sandbox_active: bool | None = None
         self._patch_applied = False  # what the install holds, as the window last read it
         self._patch_outdated = False  # applied archive hash differs from the current spec
+        self._external_tools: tuple[Any, ...] = ()  # third-party tools this game offers
+        self._external_state = "none"  # "none", "applied", "partial" or "undone"
+        self._external_active = ""  # the tool whose state that is
+        self._language_choice = ""  # the Language entry the user picked, until it applies
         self._paused_op: str | None = None
         self._failed_op: str | None = None  # what RETRY runs again after a failure
         self._found_copy: str | None = None  # a folder the start-up check found (#1293)
@@ -637,7 +643,7 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         self.detail_label = OneLineLabel("")
         self.detail_label.setObjectName("Hint")
         # A soft pill sized to its text: readable over white key art without reading as a
-        # second, empty progress bar across the page (2026-11-20, user).
+        # second, empty progress bar across the page.
         self.detail_label.setStyleSheet(
             "color: rgba(255, 255, 255, 235); background-color: rgba(10, 14, 22, 165); "
             "border: 1px solid rgba(255, 255, 255, 28); padding: 3px 10px; border-radius: 10px;"
@@ -751,9 +757,13 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         self.logout.setObjectName("GhostButton")
         self.logout.clicked.connect(lambda: self.action_requested.emit("logout"))
         self.logout.setVisible(False)
+        # While the primary says UPDATE this button plays the installed version instead, so
+        # the page never shows two Update buttons and a failing update check never locks
+        # the game (#1907). ``_refresh_actions`` sets its text and what it does.
         self.update_btn = QPushButton("Update")
         self.update_btn.setObjectName("GhostButton")
-        self.update_btn.clicked.connect(lambda: self.action_requested.emit("update"))
+        self._update_btn_op = "update"
+        self.update_btn.clicked.connect(lambda: self.action_requested.emit(self._update_btn_op))
         self.predownload_btn = QPushButton()
         self.predownload_btn.setObjectName("GhostButton")
         self.predownload_btn.clicked.connect(self._on_predownload_clicked)
@@ -766,6 +776,17 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         )
         self._verify_tip = self.verify.toolTip()
         self.verify.clicked.connect(lambda: self.action_requested.emit("verify"))
+        self.quick_check_btn = QPushButton(i18n.tr("Quick check"))
+        self.quick_check_btn.setObjectName("GhostButton")
+        self.quick_check_btn.setToolTip(
+            i18n.tr(
+                "Checks that every game file is there at its expected size, in seconds. "
+                "Does not compare contents: use Check game files for that."
+            )
+        )
+        self._quick_check_tip = self.quick_check_btn.toolTip()
+        self.quick_check_btn.clicked.connect(lambda: self.action_requested.emit("verify_quick"))
+        self.quick_check_btn.setVisible(False)
         self.repair_btn = QPushButton("Repair files")
         self.repair_btn.setObjectName("GhostButton")
         self.repair_btn.setToolTip(
@@ -802,6 +823,7 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
             self.update_btn,
             self.predownload_btn,
             self.verify,
+            self.quick_check_btn,
             self.repair_btn,
             self.steam_setup_btn,
             self.safety,
@@ -854,6 +876,44 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         self.patch_note.setVisible(False)
         copy.addWidget(self.patch_note)
 
+        # The Language row (#2054): translations from third-party patchers, each run after its
+        # own notice.
+        external_row = QHBoxLayout()
+        external_row.setContentsMargins(0, 0, 0, 0)
+        external_row.setSpacing(8)
+        self.language_label = QLabel(i18n.tr("Language"))
+        self.language_label.setVisible(False)
+        external_row.addWidget(self.language_label)
+        self.language_combo = QComboBox()
+        self.language_combo.setVisible(False)
+        self.language_combo.currentIndexChanged.connect(self._on_language_picked)
+        external_row.addWidget(self.language_combo)
+        self.external_btn = QPushButton("")
+        self.external_btn.setObjectName("GhostButton")
+        self.external_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.external_btn.setVisible(False)
+        self.external_btn.clicked.connect(self._on_external_clicked)
+        external_row.addWidget(self.external_btn)
+        external_row.addStretch(1)
+        copy.addLayout(external_row)
+        # Below the button and wrapped: the lines say what to do next and run long (rc3).
+        self.external_status = QLabel("")
+        self.external_status.setObjectName("Muted")
+        self.external_status.setWordWrap(True)
+        self.external_status.setVisible(False)
+        copy.addWidget(self.external_status)
+        # The site's guide to the flow: the tools' guide_url, set by
+        # _apply_external_row. Opened by _open_external (http(s) only), never by Qt itself.
+        self.language_guide = QLabel("")
+        self.language_guide.setObjectName("Muted")
+        self.language_guide.setTextFormat(Qt.TextFormat.RichText)
+        self.language_guide.setOpenExternalLinks(False)
+        self.language_guide.setWordWrap(True)
+        # Looked up at click time, like the notice's links, so a patched opener is honoured.
+        self.language_guide.linkActivated.connect(lambda url: self._open_external(url))
+        self.language_guide.setVisible(False)
+        copy.addWidget(self.language_guide)
+
         hero_layout.addLayout(copy, 1)
 
         self.art = QFrame()
@@ -867,7 +927,7 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         hero_layout.addWidget(self.art, 0, Qt.AlignmentFlag.AlignTop)
 
         # The header keeps its own height: without news (or console) to fill the page it used to
-        # take the spare room and push LAUNCH to the bottom (user 2026-11-21). The spare room goes
+        # take the spare room and push LAUNCH to the bottom. The spare room goes
         # to the spacer added last instead.
         hero.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         root.addWidget(hero)
@@ -1111,6 +1171,13 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         self._busy_elsewhere = False
         self._patch_applied = False
         self._patch_outdated = False
+        self._patch_note = ""  # a build note hides the switch; it never follows to the next game
+        self._patch_paused = ""  # a paused overlay (#2054) never follows to the next game either
+        self._external_tools = ()
+        self._external_state = "none"
+        self._external_active = ""
+        self._language_choice = ""
+        self._language_holdings = None
         # Until this game's status lands, the previous game's predownload button must not show.
         self._predownload_version = ""
         self._predownload_ready = False

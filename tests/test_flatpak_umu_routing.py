@@ -73,7 +73,7 @@ def test_prefix_setup_and_installs_use_umu_even_when_play_is_sandboxed(
 
 
 def test_outside_flatpak_every_launch_goes_through_umu(tmp_path, monkeypatch):
-    """#1338 (user): the AppImage no longer runs `proton run` when the host has the 32-bit
+    """#1338: the AppImage no longer runs `proton run` when the host has the 32-bit
     libraries; it sets up Nadare's own umu instead."""
     monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
     monkeypatch.setattr(umu, "system", lambda *_a, **_k: None)

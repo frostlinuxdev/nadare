@@ -94,7 +94,7 @@ def test_an_empty_sign_in_file_is_not_logged_in(tmp_path):
 
 
 def test_the_button_names_the_sign_in_the_backend_uses(qapp):
-    """Maintainer, 2026-11-11: NIKKE's Log in only does Google, so the button says so."""
+    """NIKKE's Log in only does Google, so the button says so."""
     view = _view()
     try:
         view.set_status(

@@ -7,7 +7,6 @@ import json
 import threading
 import time
 import urllib.parse
-import urllib.request
 
 import pytest
 from _backend_helpers import make_context, make_jwt, write_exe
@@ -17,6 +16,7 @@ from nadare.backends import direct, nmlogin
 from nadare.backends import winegame as wg
 from nadare.backends.winegame import WineGameBackend
 from nadare.core import netmarble as nm
+from nadare.core import signin_helper
 from nadare.core.backends import BackendError, supports_login, supports_remember_me
 from nadare.core.events import Cancel, Cancelled
 from nadare.core.secrets import SecretStoreError
@@ -45,8 +45,10 @@ class FakeStore:
 
 
 @pytest.fixture(autouse=True)
-def _fresh_state():
+def _fresh_state(monkeypatch):
     nmlogin.reset_process_state()
+    # No one-click helper unless a test provides one: these tests are about pasting.
+    monkeypatch.setattr(signin_helper, "command", lambda pin=None: None)
     yield
     nmlogin.reset_process_state()
 
@@ -69,20 +71,25 @@ def make_backend(tmp_path, profile=None, name="mongil", installed=True):
 
 
 def browser_that_signs_in(token, delay=0.1):
-    """A stand-in for opening the browser: the 'user' finishes sign-in on the redirect URL."""
+    """A stand-in for opening the browser: the 'user' signs in and pastes the address the
+    browser lands on (Netmarble appends accessToken to the redirect URL)."""
 
     def open_browser(self, url):
         q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
-        redirect = q["redirectUrl"]  # Netmarble's page appends accessToken to this URL
+        redirect = q["redirectUrl"]
         target = (
             redirect
             + ("&" if "?" in redirect else "?")
             + urllib.parse.urlencode({"accessToken": token})
         )
+        profile = self.ctx.name
 
         def go():
             time.sleep(delay)
-            urllib.request.urlopen(target, timeout=5).read()
+            for _ in range(50):  # the paste box opens once login() waits for it
+                if nmlogin.submit_paste(profile, target) is None:
+                    return
+                time.sleep(0.02)
 
         threading.Thread(target=go, daemon=True).start()
         return True
@@ -138,6 +145,139 @@ def test_login_url_is_shown_when_no_browser_opens(tmp_path, store, monkeypatch):
     shown = [e for e in b.events if e.data.get("login_url")]
     assert shown and shown[0].data["login_url"].startswith("https://members.netmarble.com/auth?")
     assert shown[0].data["login_url"] in shown[0].message
+
+
+def test_login_asks_the_gui_for_the_pasted_address(tmp_path, store, monkeypatch):
+    monkeypatch.setattr(direct.MongilBackend, "_open_browser", lambda self, url: True)
+    b = make_backend(tmp_path)
+    b.login_timeout = 0.3
+    with pytest.raises(BackendError):
+        b.login()
+    asks = [e for e in b.events if e.data.get("netmarble_paste")]
+    assert len(asks) == 1
+    assert asks[0].data["login_url"].startswith("https://members.netmarble.com/auth?")
+    assert "paste" in asks[0].message.lower()
+
+
+def test_a_wrong_paste_is_explained_and_the_login_keeps_waiting(tmp_path, store, monkeypatch):
+    token = make_jwt("P9")
+    seen = {}
+
+    def open_browser(self, url):
+        redirect = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))["redirectUrl"]
+        profile = self.ctx.name
+
+        def go():
+            time.sleep(0.05)
+            seen["junk"] = nmlogin.submit_paste(profile, "https://example.com/nope")
+            seen["stale"] = nmlogin.submit_paste(
+                profile, f"{nm.PASTE_LANDING}?state=otherSTATE123456&accessToken={token}"
+            )
+            seen["good"] = nmlogin.submit_paste(profile, f"{redirect}&accessToken={token}")
+            seen["late"] = nmlogin.submit_paste(profile, f"{redirect}&accessToken={token}")
+
+        seen["thread"] = threading.Thread(target=go, daemon=True)
+        seen["thread"].start()
+        return True
+
+    monkeypatch.setattr(direct.MongilBackend, "_open_browser", open_browser)
+    monkeypatch.setattr(nm, "fetch_user_name", lambda t, fetch=None: "Cat")
+    b = make_backend(tmp_path)
+    b.login()
+    seen["thread"].join(5)
+    assert "Netmarble" in seen["junk"] and "different sign-in" in seen["stale"]
+    assert seen["good"] is None
+    assert seen["late"] == nmlogin.NOTHING_WAITING
+    assert b.status().data["logged_in"] is True
+
+
+def test_submit_paste_without_a_waiting_login_is_refused():
+    assert nmlogin.submit_paste("nobody", f"{nm.PASTE_LANDING}?state=x&accessToken=y")
+
+
+def test_a_cancelled_login_stops_waiting_for_the_paste(tmp_path, store, monkeypatch):
+    monkeypatch.setattr(direct.MongilBackend, "_open_browser", lambda self, url: True)
+    b = make_backend(tmp_path)
+    cancel = Cancel()
+    b.ctx.cancel = cancel
+    threading.Timer(0.2, cancel.cancel).start()
+    with pytest.raises(Cancelled):
+        b.login()
+    assert nmlogin.submit_paste(b.ctx.name, "https://sgimage.netmarble.com/x?state=a") == (
+        nmlogin.NOTHING_WAITING
+    )
+
+
+def landing_of(url: str) -> str:
+    return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))["redirectUrl"]
+
+
+def test_a_paste_after_the_login_gave_up_is_not_accepted():
+    inbox = nmlogin._PasteInbox("STATEstate123456")
+    with pytest.raises(nm.NetmarbleError):
+        inbox.wait(0.01, Cancel())
+    good = f"{nm.PASTE_LANDING}?state=STATEstate123456&accessToken={make_jwt('Z')}"
+    assert inbox.offer(good) == nmlogin.NOTHING_WAITING
+
+
+def test_a_cancelled_wait_does_not_take_a_ready_token():
+    inbox = nmlogin._PasteInbox("STATEstate123456")
+    assert (
+        inbox.offer(f"{nm.PASTE_LANDING}?state=STATEstate123456&accessToken={make_jwt()}") is None
+    )
+    cancel = Cancel()
+    cancel.cancel()
+    with pytest.raises(Cancelled):
+        inbox.wait(5, cancel)
+
+
+def test_a_second_login_ends_the_first_one_waiting(tmp_path, store, monkeypatch):
+    urls: list[str] = []
+    monkeypatch.setattr(
+        direct.MongilBackend, "_open_browser", lambda self, url: urls.append(url) or True
+    )
+    first = make_backend(tmp_path)
+    first.login_timeout = 30
+    errors: list[BaseException] = []
+
+    def run_first():
+        try:
+            first.login()
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t = threading.Thread(target=run_first, daemon=True)
+    t.start()
+    deadline = time.monotonic() + 5
+    while not urls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    second = make_backend(tmp_path)
+    second.login_timeout = 0.3
+    with pytest.raises(BackendError):
+        second.login()
+    t.join(3)
+    assert not t.is_alive() and errors and isinstance(errors[0], BackendError)
+
+
+def test_reset_wakes_a_waiting_login(tmp_path, store, monkeypatch):
+    monkeypatch.setattr(direct.MongilBackend, "_open_browser", lambda self, url: True)
+    b = make_backend(tmp_path)
+    b.login_timeout = 30
+    reset_at: list[float] = []
+
+    def reset_once_waiting():
+        # Reset only once the login waits: a reset before that has nothing to wake, and a
+        # busy CI runner can take longer than a fixed 0.2 s to get there.
+        end = time.monotonic() + 10
+        while not nmlogin._INBOXES and time.monotonic() < end:
+            time.sleep(0.01)
+        reset_at.append(time.monotonic())
+        nmlogin.reset_process_state()
+
+    threading.Thread(target=reset_once_waiting, daemon=True).start()
+    with pytest.raises(BackendError):
+        b.login()
+    assert reset_at and time.monotonic() - reset_at[0] < 5
 
 
 def test_login_timeout_is_a_backend_error(tmp_path, store, monkeypatch):
@@ -409,22 +549,23 @@ def test_other_games_launch_unchanged(tmp_path, monkeypatch):
     assert len(seen["args"]) == 1 and seen["extra_env"] is None
 
 
-def test_a_drive_by_request_without_the_state_cannot_log_you_in(tmp_path, store, monkeypatch):
-    """A web page that guesses the port must not be able to plant its own token."""
+def test_a_paste_without_this_logins_state_cannot_log_you_in(tmp_path, store, monkeypatch):
+    """Only the address this sign-in lands on is taken: a planted token is refused."""
     attacker = make_jwt("ATTACKER")
+    answers: list[str | None] = []
 
     def open_browser(self, url):
-        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
-        base = q["redirectUrl"].split("?")[0]
+        base = landing_of(url).split("?")[0]
+        profile = self.ctx.name
 
         def go():
-            time.sleep(0.1)
-            try:
-                urllib.request.urlopen(
-                    base + "?" + urllib.parse.urlencode({"accessToken": attacker}), timeout=5
-                )
-            except Exception:
-                pass  # 403 is the expected answer
+            time.sleep(0.05)
+            for text in (
+                f"{base}?accessToken={attacker}",
+                f"{base}?state=&accessToken={attacker}",
+                f"{base}?state=guessedSTATE1234&accessToken={attacker}",
+            ):
+                answers.append(nmlogin.submit_paste(profile, text))
 
         threading.Thread(target=go, daemon=True).start()
         return True
@@ -434,6 +575,7 @@ def test_a_drive_by_request_without_the_state_cannot_log_you_in(tmp_path, store,
     b.login_timeout = 0.6
     with pytest.raises(BackendError):
         b.login()
+    assert len(answers) == 3 and all(a and "different sign-in" in a for a in answers)
     assert b.status().data["logged_in"] is False
 
 
@@ -491,3 +633,112 @@ def test_cancel_during_the_nickname_lookup_stops_the_login(tmp_path, store, monk
         b.login()
     assert store.data == {}
     assert b.status().data["logged_in"] is False
+
+
+# ------------------------------------------------------------------ one-click helper
+def helper_that(monkeypatch, outcome):
+    """Make the one-click helper available; ``outcome`` is a token or an exception to raise."""
+    seen: dict = {}
+
+    def run(cmd, url, state, *, cancel=None, timeout=0):
+        seen.update(cmd=cmd, url=url, state=state, timeout=timeout)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(signin_helper, "command", lambda pin=None: ["nadare-signin"])
+    monkeypatch.setattr(signin_helper, "run", run)
+    monkeypatch.setattr(nm, "fetch_user_name", lambda t, fetch=None: "Cat")
+    return seen
+
+
+def test_the_helper_signs_in_without_a_paste(tmp_path, store, monkeypatch):
+    seen = helper_that(monkeypatch, make_jwt("P1"))
+    opened = []
+    monkeypatch.setattr(direct.MongilBackend, "_open_browser", lambda self, url: opened.append(url))
+    b = make_backend(tmp_path)
+    b.login()
+    assert b.status().data["logged_in"] is True
+    assert opened == []  # no browser tab and no paste box
+    assert not any(e.data.get("netmarble_paste") for e in b.events if e.data)
+    assert "webViewType=launcher" in seen["url"] and seen["state"] in seen["url"]
+    assert b.ctx.profile["nm_device_key"] in seen["url"]
+
+
+def test_closing_the_helper_window_cancels_the_login(tmp_path, store, monkeypatch):
+    helper_that(monkeypatch, signin_helper.HelperClosed("closed"))
+    opened = []
+    monkeypatch.setattr(direct.MongilBackend, "_open_browser", lambda self, url: opened.append(url))
+    b = make_backend(tmp_path)
+    with pytest.raises(Cancelled):
+        b.login()
+    assert opened == [] and b.status().data["logged_in"] is False
+
+
+def test_a_broken_helper_falls_back_to_pasting(tmp_path, store, monkeypatch, sign_in):
+    helper_that(monkeypatch, signin_helper.HelperError("the web engine crashed"))
+    sign_in(make_jwt("P2"))
+    b = make_backend(tmp_path)
+    b.login()
+    assert b.status().data["logged_in"] is True
+    said = " ".join(e.message for e in b.events)
+    assert "did not work" in said and "browser" in said
+    assert any(e.data.get("netmarble_paste") for e in b.events if e.data)
+
+
+def test_a_sign_in_window_left_too_long_ends_like_a_paste_left_too_long(
+    tmp_path, store, monkeypatch
+):
+    helper_that(monkeypatch, signin_helper.HelperTimeout("the sign-in took too long"))
+    opened = []
+    monkeypatch.setattr(direct.MongilBackend, "_open_browser", lambda self, url: opened.append(url))
+    b = make_backend(tmp_path)
+    with pytest.raises(BackendError) as err:
+        b.login()
+    assert err.value.code == 3
+    assert opened == [] and not any(e.data.get("netmarble_paste") for e in b.events if e.data)
+
+
+def test_a_token_from_the_helper_is_checked_like_a_pasted_one(tmp_path, store, monkeypatch):
+    helper_that(monkeypatch, make_jwt("P3", exp=int(time.time()) - 60))
+    b = make_backend(tmp_path)
+    with pytest.raises(BackendError):
+        b.login()
+    assert b.status().data["logged_in"] is False
+
+
+def test_a_chosen_helper_is_downloaded_on_the_first_sign_in(tmp_path, store, monkeypatch):
+    seen = helper_that(monkeypatch, make_jwt("P4"))
+    installed = []
+    monkeypatch.setattr(signin_helper, "command", lambda pin=None: ["h"] if installed else None)
+    monkeypatch.setattr(signin_helper, "wanted", lambda data, pin=None: True)
+    monkeypatch.setattr(
+        signin_helper, "install", lambda pin=None, emit=None, cancel=None: installed.append(1)
+    )
+    b = make_backend(tmp_path)
+    b.login()
+    assert installed == [1] and seen["cmd"] == ["h"]
+    assert b.status().data["logged_in"] is True
+
+
+def test_a_failed_helper_download_falls_back_to_pasting(tmp_path, store, monkeypatch, sign_in):
+    monkeypatch.setattr(signin_helper, "wanted", lambda data, pin=None: True)
+
+    def broken(pin=None, emit=None, cancel=None):
+        raise signin_helper.HelperError("the sign-in helper could not be downloaded (offline)")
+
+    monkeypatch.setattr(signin_helper, "install", broken)
+    sign_in(make_jwt("P5"))
+    b = make_backend(tmp_path)
+    b.login()
+    assert b.status().data["logged_in"] is True
+    assert any("offline" in e.message for e in b.events)
+
+
+def test_without_a_yes_nothing_is_downloaded(tmp_path, store, monkeypatch, sign_in):
+    monkeypatch.setattr(signin_helper, "wanted", lambda data, pin=None: False)
+    monkeypatch.setattr(signin_helper, "install", lambda *a, **k: pytest.fail("downloaded unasked"))
+    sign_in(make_jwt("P6"))
+    b = make_backend(tmp_path)
+    b.login()
+    assert b.status().data["logged_in"] is True

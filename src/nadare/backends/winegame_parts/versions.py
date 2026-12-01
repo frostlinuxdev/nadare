@@ -13,6 +13,7 @@ import os
 import re
 import tempfile
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -119,12 +120,32 @@ class VersionsMixin:
         (installs from before this existed have no file).
         """
         payload = read_version_record(self.install_dir())
-        if payload is None:
-            return None
-        version = payload.get("version")
+        version = payload.get("version") if payload is not None else None
         if not isinstance(version, str) or not version:
-            return None
+            return self._imported_version_record()
         return payload
+
+    #: Reads the version a game keeps in its own files, for an install Nadare did not make
+    #: (``install_dir -> str | None``); ``None`` for games without one.
+    imported_version_reader = None
+
+    def _imported_version_record(self) -> dict[str, Any] | None:
+        """A read-only record from the game's own files when Nadare has none (#1975).
+
+        Never for a Nadare install that stopped half way (its marker says so): that one
+        must resume, not look finished.
+        """
+        reader = type(self).imported_version_reader
+        if reader is None or self._install_incomplete():
+            return None
+        try:
+            version = reader(self.install_dir())
+        except Exception:  # noqa: BLE001 - a game's own file must never break status
+            log.debug("%s: could not read the game's version", self.game_tag, exc_info=True)
+            return None
+        if not version:
+            return None
+        return {"version": version, "game_tag": str(self.game_tag), "imported": True}
 
     def _write_version_file(self, version: str, game_tag: str) -> None:
         _atomic_write_json(
@@ -161,17 +182,21 @@ class VersionsMixin:
             return None
         return payload
 
-    def _write_latest(self, version: str) -> None:
-        _atomic_write_json(
-            self._latest_path(),
-            {"version": str(version), "checked_at": int(time.time())},
-        )
+    def _write_latest(self, version: str, sizes: Mapping[str, Any] | None = None) -> None:
+        payload: dict[str, Any] = {"version": str(version), "checked_at": int(time.time())}
+        if sizes:
+            payload.update({str(key): value for key, value in sizes.items()})
+        _atomic_write_json(self._latest_path(), payload)
+
+    def _published_sizes(self, manifest: Any) -> dict[str, Any]:
+        """Numbers to cache beside the published version (a direct game: its plan's size)."""
+        return {}
 
     def _record_synced_version(self, manifest: Any) -> None:
         """Remember what a finished sync installed and publish it as latest."""
         try:
             self._write_version_file(manifest.version, manifest.game_tag)
-            self._write_latest(manifest.version)
+            self._write_latest(manifest.version, self._published_sizes(manifest))
         except OSError as exc:
             # A read-only install tree must not turn a finished update into a failure.
             log.debug("%s: could not record the synced version: %s", self.display_name, exc)
@@ -208,6 +233,6 @@ class VersionsMixin:
             log.debug("%s: update check failed: %s", self.display_name, exc)
             return
         try:
-            self._write_latest(manifest.version)
+            self._write_latest(manifest.version, self._published_sizes(manifest))
         except OSError as exc:
             log.debug("%s: could not cache the published version: %s", self.display_name, exc)

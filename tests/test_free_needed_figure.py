@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One free-space figure: what the check needs is what every keep-free text says (user 11-24)."""
+"""One free-space figure: what the check needs is what every keep-free text says."""
 
 from __future__ import annotations
 

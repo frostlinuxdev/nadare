@@ -203,17 +203,25 @@ def test_azupro_default_launch_args_and_user_override(tmp_path):
     assert game.launch_extra_args() == ["-start=azurpromilia_launcher"]
     assert game._direct_argv(target) == [str(target), "-start=azurpromilia_launcher"]
 
-    # A profile that sets its own launch_args keeps control: no default is added.
+    # The player's own launch_args come first; the required start arg still follows (#2041).
     own = backend(tmp_path, {"launch_args": "-windowed -nosplash"})
-    assert own.launch_extra_args() == []
-    assert own._direct_argv(target) == [str(target), "-windowed", "-nosplash"]
+    assert own.launch_extra_args() == ["-start=azurpromilia_launcher"]
+    assert own._direct_argv(target) == [
+        str(target), "-windowed", "-nosplash", "-start=azurpromilia_launcher"
+    ]
 
 
 @pytest.mark.parametrize(
     "profile, user_args",
     [
-        ({"launch_args": ["-windowed", "-nosplash"]}, ["-windowed", "-nosplash"]),
-        ({"extra": {"launch_args": "-windowed -nosplash"}}, ["-windowed", "-nosplash"]),
+        (
+            {"launch_args": ["-windowed", "-nosplash"]},
+            ["-windowed", "-nosplash", "-start=azurpromilia_launcher"],
+        ),
+        (
+            {"extra": {"launch_args": "-windowed -nosplash"}},
+            ["-windowed", "-nosplash", "-start=azurpromilia_launcher"],
+        ),
         ({"launch_args": "   "}, ["-start=azurpromilia_launcher"]),
         ({"extra": {"launch_args": []}}, ["-start=azurpromilia_launcher"]),
     ],

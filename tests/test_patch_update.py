@@ -29,6 +29,16 @@ from nadare.core.config import Config
 from nadare.gui.game_view_parts import busy
 from nadare.gui.workers import BackendWorker
 
+
+@pytest.fixture(autouse=True)
+def _kibotl_not_retired(monkeypatch):
+    """These tests use KiboTL's id for the generic overlay switch; KiboTL itself is retired
+    (12-01, #2054), so lift that here."""
+    from nadare.core import patchspecs
+
+    monkeypatch.setattr(patchspecs, "RETIRED", {})
+
+
 ORIGINAL = b"original japanese container\n" * 40
 UPLOAD_V1 = b"english upload one\n" * 45
 UPLOAD_V2 = b"english upload two (fixed typos)\n" * 52

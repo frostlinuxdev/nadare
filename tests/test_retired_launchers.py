@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The publisher-launcher duplicates of direct games are retired (user decision 2026-11-10).
+"""The publisher-launcher duplicates of direct games are retired.
 
 Nadare installs these games itself (``direct-nte``, ``direct-gfl2-haoplay``, both Verified).
 NIKKE keeps its launcher: its sign-in needs it. A profile made before keeps a plain way out.

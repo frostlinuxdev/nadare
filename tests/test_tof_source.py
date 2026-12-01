@@ -63,23 +63,31 @@ def encrypted(xml):
     return nte.MAGIC + struct.pack("<I", len(xml.encode())) + output
 
 
-def resolve(xml=XML, config=CFG, container=None):
+def reslist_zip(xml=XML, container=None) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         archive.writestr("ResList.bin", encrypted(xml) if container is None else container)
         archive.writestr("lastdiff.bin", b"unused")
+    return buf.getvalue()
+
+
+def routes(xml=XML, config=CFG, container=None) -> dict:
     version = (
         ET.fromstring(config).findtext("ResVersion") if config.startswith(b"<config>") else "?"
     )
-    routes = {
+    return {
         CONFIG: config,
-        ROOT + f"/Version/Windows/version/{version}/ResList.bin.zip": buf.getvalue(),
+        ROOT + f"/Version/Windows/version/{version}/ResList.bin.zip": reslist_zip(xml, container),
     }
+
+
+def resolve(xml=XML, config=CFG, container=None):
+    r = routes(xml, config, container)
     calls = []
 
     def fetch(url, headers=None):
         calls.append((url, headers))
-        return routes[url]
+        return r[url]
 
     return tof.resolve(fetch), calls
 
@@ -548,3 +556,73 @@ def test_cross_version_pak_reuse_requires_matching_content(tmp_path, monkeypatch
 def test_rejects_wrong_manifest_response_types(bad):
     with pytest.raises(dd.DirectError):
         tof.resolve(lambda url, headers: CFG if url == CONFIG else bad)
+
+
+# --- the mirror patch host (#1972) ----------------------------------------------------
+# The patcher host has a numbered twin (htkrydpatch1 -> htkrydpatch2) serving the same
+# config and objects; the mirror is built from the primary, never hardcoded twice.
+MIRROR = "https://htkrydpatch2.wmupd.com/clientRes/OBPC_2_5"
+MIRROR_CONFIG = MIRROR + "/Version/Windows/config.xml"
+MIRROR_RESLIST = MIRROR + "/Version/Windows/version/6.4.3/ResList.bin.zip"
+
+
+class HostsFetch:
+    """A fake fetch whose ``missing`` URLs answer like a 404 from the network stack."""
+
+    def __init__(self, table, missing=()):
+        self.routes, self.missing, self.calls = table, set(missing), []
+
+    def __call__(self, url, headers=None):
+        self.calls.append(url)
+        if url in self.missing:
+            raise dd.DirectError(f"HTTP 404 for {url}")
+        return self.routes[url]
+
+
+def mirror_routes() -> dict:
+    return {MIRROR_CONFIG: CFG, MIRROR_RESLIST: reslist_zip()}
+
+
+def test_the_mirror_is_tried_after_the_primary():
+    assert tof.roots() == (ROOT, MIRROR)
+    assert all(root.startswith("https://") for root in tof.roots())
+
+
+def test_a_config_that_does_not_answer_falls_through_to_the_mirror():
+    f = HostsFetch(mirror_routes(), missing={CONFIG})
+    plan = tof.resolve(f)
+    assert plan.version == "6.4.3"
+    assert plan.files and plan.archives
+    assert all(x.url.startswith(MIRROR + "/Res/") for x in plan.files)
+    assert all(a.source.url.startswith(MIRROR + "/Res/") for a in plan.archives)
+    assert f.calls[0] == CONFIG  # the primary is tried first
+
+
+def test_a_reslist_that_does_not_answer_falls_through_to_the_mirror():
+    f = HostsFetch(
+        {**routes(), **mirror_routes()},
+        missing={ROOT + "/Version/Windows/version/6.4.3/ResList.bin.zip"},
+    )
+    plan = tof.resolve(f)
+    assert plan.files[0].url.startswith(MIRROR + "/Res/")
+    assert MIRROR_RESLIST in f.calls
+
+
+def test_the_mirror_is_not_fetched_when_the_primary_answers():
+    f = HostsFetch(routes())
+    tof.resolve(f)
+    assert [url for url in f.calls if "htkrydpatch2" in url] == []
+
+
+def test_when_neither_host_answers_the_first_error_is_reported():
+    f = HostsFetch({}, missing={CONFIG, MIRROR_CONFIG})
+    with pytest.raises(dd.DirectError) as caught:
+        tof.resolve(f)
+    assert "htkrydpatch1" in str(caught.value)
+    assert "htkrydpatch2" not in str(caught.value)
+    assert f.calls == [CONFIG, MIRROR_CONFIG]
+
+
+def test_plan_from_xml_refuses_a_non_https_root():
+    with pytest.raises(dd.DirectError):
+        tof.plan_from_xml(XML, "6.4.3", 10, root="http://htkrydpatch2.wmupd.com/clientRes/OBPC_2_5")

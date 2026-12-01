@@ -160,5 +160,6 @@ is required for Install and Update. No end-to-end play has been verified yet.
 Azur Promilia (JP), kind `azurpromilia-jp-yostar`, is **Experimental**. It is the
 Japanese client (a Japanese account is needed) and downloads directly from the
 Yostar JP manifest feed (about 84.2 GB, 40,299 files). The game ships
-AntiCheatExpert, which has not been tested under Proton. A published manifest is
-required for Install and Update. No end-to-end play has been verified yet.
+AntiCheatExpert; it runs under Proton today, but a publisher update could break
+that. A published manifest is required for Install and Update. The game downloads
+more data on its first start, so the English patch can be turned on only after that.

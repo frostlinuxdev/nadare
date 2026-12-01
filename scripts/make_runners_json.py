@@ -6,7 +6,7 @@
 A maintainer points this at the downloaded x86_64 archive and the tested tag; it
 records the sha256 and size Nadare will check, then prints the one command that
 signs the result with the release key. It never signs or publishes anything: the
-signature and the index push stay manual and happen only on the user's go.
+signature and the index push stay manual and happen only on a maintainer's go.
 
 The body is what gets signed::
 
@@ -260,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
         f"--local-user {releasesig.RELEASE_KEY.fingerprint} "
         f"--output {shlex.quote(str(output) + '.asc')} {shlex.quote(str(output))}"
     )
-    print("Then copy both files to the index root and publish it on the user's go.")
+    print("Then copy both files to the index root and publish it when a maintainer approves.")
     return 0
 
 

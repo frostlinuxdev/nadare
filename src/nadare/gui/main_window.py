@@ -134,6 +134,7 @@ from .main_window_parts.window_state import (
     _window_minimum,
     _window_size,
 )
+from .nm_paste import NetmarblePasteDialog
 from .operation_presentation import OperationPresentation
 from .safety_check import SafetyCheckSignals, SafetyCheckTask, SafetyResultDialog
 from .selfupdate_flow import SelfUpdateFlow
@@ -263,6 +264,8 @@ class MainWindow(
         #: True once the window is really closing: callbacks must not start new work.
         self._closing = False
         self._terms_dialog: TermsDialog | None = None
+        #: Open Netmarble paste boxes, by profile (Mongil's sign-in).
+        self._nm_paste: dict[str, NetmarblePasteDialog] = {}
         #: Terms offers that came in while a terms dialog was open, shown in turn (#799).
         self._terms_waiting: list[tuple[str, str]] = []
         #: A SIGTERM/SIGINT close skips the "still installing" question.
@@ -302,6 +305,8 @@ class MainWindow(
         #: Backend kinds whose patch index is currently being refreshed in the background.
         self._patch_refreshing: set[str] = set()
         self._patch_refresh_tasks: dict[str, Any] = {}
+        #: The third-party tools the open game offers, as the page last read them.
+        self._external_tools: tuple = ()
         #: Startup status probes waiting for a free slot, and the ones running (#388 F-07).
         self._probe_queue: deque[str] = deque()
         self._probe_active: dict[str, float] = {}  # profile -> when its probe started
@@ -440,6 +445,9 @@ class MainWindow(
             # The same rule as removing a game here: no paused download or
             # running probe may survive the name for a later re-add.
             self.controller.forget(name)
+            paste = self._nm_paste.get(name)
+            if paste is not None:
+                paste.reject()  # cancels the login that was waiting for it
             # Already gone from disk: do not let a later save treat it as ours to
             # delete, nor block another process from re-adding the same name.
             self.config._removed.discard(name)
@@ -547,6 +555,7 @@ class MainWindow(
         self.game.steam_setup_requested.connect(self._open_steam_setup)
         self.game.patch_toggled.connect(self._on_patch_toggled)
         self.game.patch_update_requested.connect(self._on_patch_update_requested)
+        self.game.language_requested.connect(self._on_language_requested)
         self.game.safety_check_requested.connect(self._run_safety_check)
         self.game.safety_dismissed.connect(self._dismiss_safety)
         self.settings.saved.connect(self._on_settings_saved)
@@ -955,6 +964,7 @@ class MainWindow(
         )
         self._sync_sandbox(profile)
         self._sync_patch(profile)
+        self._sync_external(profile)
         self._start_patch_index_refresh(profile)
         self.stack.setCurrentIndex(PAGE_GAME)
         self._set_active_nav("library")
@@ -1045,9 +1055,164 @@ class MainWindow(
         except core_backends.BackendError:
             self.game.set_patch(False)
             return
+        from ..core import patchspecs
+
         applied = spec.id in patchops.recorded(backend)
+        if applied and patchspecs.paused(spec):
+            # Retired (KiboTL): only a copy whose files are still in the game counts; a record a
+            # game update made stale goes when the player next picks a language.
+            applied = spec.id in patchops.in_place_ids(backend)
         outdated = applied and patchops.is_outdated(backend, spec)
-        self.game.set_patch(applied, outdated=outdated, note=patchops.page_note(backend, spec))
+        self.game.set_patch(
+            applied,
+            outdated=outdated,
+            note=patchops.page_note(backend, spec),
+            paused=patchspecs.paused(spec),
+        )
+
+    def _sync_external(self, profile: str) -> None:
+        """Show the Language row (third-party patchers) and what the install holds (#2054)."""
+        from ..core import externalops
+
+        if profile != self._current_profile:
+            return
+        try:
+            backend = core_backends.create(profile, self.config)
+        except core_backends.BackendError:
+            self._external_tools = ()
+            self.game.set_external(())
+            return
+        tools = externalops.offered(backend)
+        states: dict[str, str] = {}
+        for tool in tools:
+            try:
+                states[tool.id] = externalops.status(backend, tool.id)
+            except core_backends.BackendError:
+                states[tool.id] = "none"
+        # One tool's edits at a time: the one in place, else one the game undid, else none.
+        active, state = "", "none"
+        for wanted in (("applied", "partial"), ("undone",)):
+            found = next((t.id for t in tools if states.get(t.id) in wanted), "")
+            if found:
+                active, state = found, states[found]
+                break
+        self._external_tools = tools
+        self.game.set_external(tools, state, active=active)
+
+    def _confirm_external(self, tool, hint: str = "") -> bool:
+        """The tool's own notice (its steps, then its risks), before anything is fetched or run."""
+        text = tool.notice + (f"\n\n{hint}" if hint else "")
+        box = QMessageBox(QMessageBox.Icon.Warning, tool.title, text, parent=self)
+        label = i18n.tr("Run it") if tool.headless else i18n.tr("Open {tool}", tool=tool.short)
+        go = box.addButton(label, QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return box.clickedButton() is go
+
+    def _confirm_restore(self, tool) -> bool:
+        """Ask before undoing a headless tool's patch."""
+        text = i18n.tr(
+            "Put the original Japanese text back? {tool}'s patcher runs again without a "
+            "window to undo its changes.",
+            tool=tool.short,
+        )
+        box = QMessageBox(QMessageBox.Icon.Question, tool.title, text, parent=self)
+        go = box.addButton(i18n.tr("Restore Japanese"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return box.clickedButton() is go
+
+    def _confirm_kibotl_removal(self) -> bool:
+        """Ask before taking the retired KiboTL overlay out (Japanese chosen)."""
+        text = i18n.tr(
+            "Remove the old KiboTL English patch? Nadare no longer offers it. The original "
+            "Japanese files are put back."
+        )
+        box = QMessageBox(QMessageBox.Icon.Question, i18n.tr("Japanese (original)"), text,
+                          parent=self)
+        go = box.addButton(i18n.tr("Restore Japanese"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return box.clickedButton() is go
+
+    def _tell(self, title: str, text: str) -> None:
+        QMessageBox.information(self, title, text)
+
+    def _on_language_requested(self, profile: str, choice: str) -> None:
+        """Apply the Language entry the user picked, after the tool's own notice (#2054)."""
+        from ..core import externalpatch
+
+        if profile != self._current_profile or not self._external_tools:
+            return
+        tools = {tool.id: tool for tool in self._external_tools}
+        holder = None
+        if self.game._external_state in externalpatch.IN_PLACE:
+            holder = tools.get(self.game._external_active)
+        kibotl = holder is None and self.game._patch_applied
+        if choice == "ja":
+            if kibotl:
+                if self._confirm_kibotl_removal():
+                    from ..core import patchspecs
+
+                    self._start(profile, "remove_patch", patchspecs.KIBOTL_EN.id)
+                return
+            if holder is None:
+                undone = tools.get(self.game._external_active)
+                if self.game._external_state == "undone" and undone is not None:
+                    # Japanese is back already: "Keep Japanese" only drops the old record.
+                    self._start(profile, "restore_external_tool", undone.id)
+                return
+            if holder.headless:
+                if self._confirm_restore(holder):
+                    self._start(profile, "restore_external_tool", holder.id)
+                return
+            hint = i18n.tr("In {tool}'s window, choose Restore Japanese.", tool=holder.short)
+            if self._confirm_external(holder, hint):
+                self._start(profile, "run_external_tool", holder.id)
+            return
+        tool_id, _, language = choice.partition(":")
+        tool = tools.get(tool_id)
+        if tool is None:
+            return
+        entry = next(
+            (t for t in externalpatch.TRANSLATIONS
+             if t.tool_id == tool.id and t.language == language),
+            None,
+        )
+        hints = []
+        if kibotl:
+            hints.append(i18n.tr("Nadare first removes the old KiboTL English patch."))
+        if holder is not None and holder.id != tool.id and not holder.headless:
+            hints.append(  # one press: its own window opens for the undo
+                i18n.tr(
+                    "Nadare first opens {other}: choose Restore Japanese there and close it. "
+                    "Nadare then puts in the English from {tool}.",
+                    other=holder.short,
+                    tool=tool.short,
+                )
+            )
+        elif holder is not None and holder.id != tool.id:
+            hints.append(
+                i18n.tr("Nadare first puts the Japanese text back from {other}.",
+                        other=holder.short)
+            )
+        if not tool.headless and entry is not None and entry.more_languages:
+            hints.append(
+                i18n.tr("In {tool}'s window, choose {language} or another language, then "
+                        "apply it.", tool=tool.short, language=language)
+            )
+        elif not tool.headless:
+            hints.append(
+                i18n.tr("In {tool}'s window, choose {language}, then apply it.",
+                        tool=tool.short, language=language)
+            )
+        if entry is not None and entry.more_languages:
+            hints.append(i18n.tr(externalpatch.COMMUNITY_NOTE))  # i18n: dynamic
+        if self._confirm_external(tool, " ".join(hints)):
+            self._start(profile, "run_external_tool", tool.id)
 
     def _start_patch_index_refresh(self, profile: str) -> None:
         """Refresh patch index pins once off the GUI thread when opening a patched game."""
@@ -1489,6 +1654,7 @@ class MainWindow(
             return
         self._save_geometry()
         self._remember_interrupted_downloads()
+        self._close_all_nm_paste()  # shutdown cancels the logins they were waiting for
         if self.controller.launching_profiles():
             # Never kill a running game by closing the launcher: drop the window
             # and everything else, and quit when the game exits.

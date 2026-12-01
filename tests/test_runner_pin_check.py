@@ -82,8 +82,8 @@ def test_a_name_with_more_after_the_tag_is_not_the_pin(own, steam, name):
         ("dwproton", "dwproton-11.0-17-x86_64"),
         ("dwproton", "dwproton-11.0-17"),
         ("dwproton", "DWProton-11.0-17-x86_64"),
-        ("ge", "GE-Proton11-7"),
-        ("ge", "GE-Proton11-7-x86_64"),
+        ("ge", "GE-Proton11-14"),
+        ("ge", "GE-Proton11-14-x86_64"),
         ("cachyos", "proton-cachyos-11.0-20260703-slr-x86_64"),
     ],
 )
@@ -105,7 +105,7 @@ def test_a_steam_copy_that_is_the_release_is_reused(own, steam):
 
 
 def test_a_steam_copy_with_lib64_is_reused(own, steam):
-    copy = _make(steam, "GE-Proton11-7", version="1789520217 GE-Proton11-7", lib="lib64")
+    copy = _make(steam, "GE-Proton11-14", version="1789520217 GE-Proton11-14", lib="lib64")
     assert runners.installed_pinned("ge") == copy
 
 

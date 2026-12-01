@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Nadare's windows carry the app id of the menu entry that started them (maintainer, 2026-11-11).
+"""Nadare's windows carry the app id of the menu entry that started them.
 
 KDE Plasma Wayland, Flatpak: a bouncing Nadare icon stayed on the cursor after clicks. Qt uses
 ``QGuiApplication.desktopFileName()`` as the Wayland app id; Nadare never set it, so every window

@@ -95,9 +95,11 @@ def test_the_test_default_is_off_unless_a_test_asks():
 
 
 @pytest.mark.parametrize("kind", SUPPORTED)
-def test_the_settings_option_defaults_to_on(kind):
+def test_the_settings_option_shows_the_kinds_own_default(kind):
+    # On for most kinds; off where the Sandbox breaks the game (#2045), so Settings shows
+    # what actually runs.
     option = next(o for o in backends.get(kind).options if o.key == "secure_mode")
-    assert option.default is True
+    assert option.default is backends.sandbox_default(kind)
 
 
 # ---- the launch ----------------------------------------------------------------------------
@@ -176,7 +178,7 @@ def test_an_explicit_on_in_the_flatpak_refuses_without_flatpak_spawn(
 def test_default_on_with_a_game_in_the_home_folder_stops_and_says_how(
     tmp_path, default_on, has_bwrap, monkeypatch
 ):
-    """Maintainer, 2026-11-11: never run a game unsandboxed just because its folder is too broad
+    """Never run a game unsandboxed just because its folder is too broad
     (it used to play unprotected with only a log line)."""
 
     def broad(*args, **kwargs):

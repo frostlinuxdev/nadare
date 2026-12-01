@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A Steam game in Nadare's Flatpak starts the host's Steam (maintainer, 2026-11-11).
+"""A Steam game in Nadare's Flatpak starts the host's Steam.
 
 Blue Archive (a Steam game) in the Flatpak showed "SET GAME FILE IN SETTINGS": the backend looked
 for ``steam`` on the sandbox's PATH, found nothing, and called the game not installed. Steam lives

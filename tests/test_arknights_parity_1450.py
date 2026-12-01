@@ -99,7 +99,7 @@ def test_arknights_with_the_sandbox_off_runs_unwrapped(tmp_path, monkeypatch):
 def test_a_b24_arknights_profile_plays_in_the_sandbox_after_the_update(
     tmp_path, monkeypatch, has_bwrap
 ):
-    """User, 2026-11-16: existing Arknights players get the Sandbox too, like every direct game
+    """Existing Arknights players get the Sandbox too, like every direct game
     did on 2026-11-08. b24 wrote no ``secure_mode`` for Arknights (it had no switch); the new
     code reads that profile with the Sandbox on, and Play runs wrapped."""
     import json

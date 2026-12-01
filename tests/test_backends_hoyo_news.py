@@ -12,6 +12,7 @@ from nadare.core.news import NewsError
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=UTC)
 IMG = "https://fastcdn.hoyoverse.com/static-resource-v2/2026/10/26/a.jpg"
+WEBSTATIC = "https://launcher-webstatic.hoyoverse.com/static-resource-v2/2026/10/26/b.jpg"
 
 
 def payload(posts=(), banners=()):
@@ -118,9 +119,33 @@ def test_a_post_with_an_untrusted_link_is_dropped(link):
     assert run(payload([post(link=link)])).items == []
 
 
-@pytest.mark.parametrize("host", ["hoyo.link", "www.hoyolab.com", "youtu.be"])
+@pytest.mark.parametrize(
+    "host", ["hoyo.link", "www.hoyolab.com", "youtu.be", "act.hoyolab.com"]
+)
 def test_the_publisher_link_hosts_are_accepted(host):
     assert len(run(payload([post(link=f"https://{host}/x")])).items) == 1
+
+
+def test_a_featured_banner_linking_to_act_hoyolab_is_kept():
+    items = run(payload([], [banner(url=WEBSTATIC, link="https://act.hoyolab.com/x")])).items
+    assert len(items) == 1
+    assert items[0]["title"] == "Featured"
+    assert items[0]["url"] == "https://act.hoyolab.com/x"
+    assert items[0]["image"] == WEBSTATIC
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://act.hoyolab.com.evil.example/x",
+        "https://act.hoyolab.com.example/x",
+        "https://evil-act.hoyolab.com/x",
+        "https://act.hoyolab.com:8443/x",
+        "http://act.hoyolab.com/x",
+    ],
+)
+def test_a_link_on_a_look_alike_or_plain_http_host_is_dropped(link):
+    assert run(payload([post(link=link)], [banner(link=link)])).items == []
 
 
 @pytest.mark.parametrize(
@@ -135,6 +160,30 @@ def test_the_publisher_link_hosts_are_accepted(host):
     ],
 )
 def test_a_banner_image_off_the_publisher_cdn_is_ignored(url):
+    items = run(payload([post()], [banner(url=url)])).items
+    assert [i["image"] for i in items] == [None]
+
+
+@pytest.mark.parametrize(
+    "host", ["fastcdn.hoyoverse.com", "launcher-webstatic.hoyoverse.com"]
+)
+def test_the_publisher_image_hosts_are_accepted(host):
+    url = f"https://{host}/a.jpg"
+    items = run(payload([post()], [banner(url=url)])).items
+    assert len(items) == 1 and items[0]["image"] == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://launcher-webstatic.hoyoverse.com.evil.example/a.jpg",
+        "https://evil-launcher-webstatic.hoyoverse.com/a.jpg",
+        "https://launcher-webstatic.hoyoverse.com@evil.example/a.jpg",
+        "https://launcher-webstatic.hoyoverse.com:444/a.jpg",
+        "http://launcher-webstatic.hoyoverse.com/a.jpg",
+    ],
+)
+def test_an_image_on_a_look_alike_or_plain_http_host_is_ignored(url):
     items = run(payload([post()], [banner(url=url)])).items
     assert [i["image"] for i in items] == [None]
 
@@ -177,7 +226,10 @@ def test_every_hoyo_backend_has_a_news_source_and_the_cdn_host():
         direct.Hi3Backend,
     ):
         assert cls.news_source is not None, cls
-        assert cls.official_image_hosts == ("fastcdn.hoyoverse.com",)
+        assert cls.official_image_hosts == (
+            "fastcdn.hoyoverse.com",
+            "launcher-webstatic.hoyoverse.com",
+        )
     assert direct.PgrBackend.news_source is not hoyo_news.fetch_hi3_news
 
 

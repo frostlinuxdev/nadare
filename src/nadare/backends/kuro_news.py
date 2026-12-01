@@ -20,7 +20,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ..core.news import NewsError, NewsResult, http_get_json, https_on
+from ..core.news import NewsError, NewsResult, feed_summary, http_get_json, https_on
 
 WUWA_LIST = (
     "https://hw-media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/json/G152/en/ArticleMenu.json"
@@ -89,6 +89,11 @@ def _main_menu(payload: Any) -> tuple[dict[str, str], str | None]:
     return labels, cover
 
 
+def _top(value: Any) -> bool:
+    """The CMS pins with the integer ``top: 1``; anything else is not pinned."""
+    return type(value) is int and value == 1
+
+
 def _fetch(
     list_url: str,
     main_url: str,
@@ -121,14 +126,16 @@ def _fetch(
             {
                 "id": article_id,
                 "title": title,
-                "summary": "",
+                "summary": feed_summary(raw.get("articleDesc")),
                 "category": labels.get(str(raw.get("articleType")), ""),
                 "published_at": _published_at(raw.get("startTime")),
                 "image": None,
                 "url": article_url.format(id=article_id),
+                "pinned": _top(raw.get("top")),
             }
         )
-    items.sort(key=lambda item: item["published_at"], reverse=True)
+    # Pinned (``top: 1``) first, then newest: the cap never drops a pinned article.
+    items.sort(key=lambda item: (item["pinned"], item["published_at"]), reverse=True)
     seen: set[str] = set()
     items = [item for item in items if not (item["id"] in seen or seen.add(item["id"]))]
     items = items[: MAX_ITEMS - 1 if cover else MAX_ITEMS]

@@ -210,6 +210,14 @@ class Archive:
     #: Leading folder stripped from every zip member (e.g. ``"game_mini/"``); members outside
     #: it are refused.
     strip_prefix: str = ""
+    #: The bytes the archive unpacks to, when the publisher says (0: read from the archive).
+    installed_size: int = 0
+
+
+#: ``Plan.extra`` flag: an update from any installed version downloads the whole plan again
+#: (no delta Nadare can apply yet, e.g. Endfield #1936), so the plan's download total is
+#: what the update downloads (#1966).
+FULL_UPDATE_KEY = "update_is_full_download"
 
 
 @dataclass(frozen=True)
@@ -226,13 +234,42 @@ class Plan:
     #: Per-hop redirect allow-list for every download of this plan's files and archives
     #: (Yostar keeps downloads on its own hosts, #1452). ``None``: redirects as
     #: :mod:`download` allows them. Not part of equality: two plans that install the same
-    #: files are the same plan. A plan with a guard and a streamed archive or Sophon
-    #: packages is refused, because those paths could not apply it.
+    #: files are the same plan. Streamed archives apply it to every ranged read (#1798). A plan
+    #: with a guard and Sophon packages is refused, because that path cannot apply it.
     redirect_allowed: Callable[[str], bool] | None = field(default=None, compare=False)
     #: Loose-file games (#1825): keep a ledger of :attr:`files` (path, size, md5) and, after a
     #: successful sync, remove a file the previous ledger listed that this plan no longer does
     #: (through the same guards as archive members). Off for plans whose file list is partial.
     prune_files: bool = False
+
+
+@dataclass(frozen=True)
+class PlanSize:
+    """What a plan moves over the network and what it leaves on disk (#1967).
+
+    Both are floors: an archive the plan does not describe the inside of counts as its own
+    download size, since its unpacked size is only known once the archive is read.
+    """
+
+    download: int
+    install: int
+
+
+def plan_size(plan: Plan) -> PlanSize:
+    """The plan's own size figures, from the plan alone (no network, no disk)."""
+    download = 0
+    install = 0
+    for rf in plan.files:
+        download += int(_transfer_size(rf) or 0)
+        install += int(rf.size or 0)
+    for archive in plan.archives:
+        size = _archive_size(archive)
+        download += size
+        install += int(archive.installed_size or 0) or size
+    for package in plan.sophon:
+        download += int(getattr(package, "compressed_size", 0) or 0)
+        install += int(package.size or 0)
+    return PlanSize(download=download, install=install)
 
 
 class SyncSummary(dict):
@@ -1651,6 +1688,7 @@ def _stream_reader(
     headers: Mapping[str, str],
     cancel: Cancel | None,
     pin: ArchivePin | None = None,
+    redirect_allowed: Callable[[str], bool] | None = None,
 ) -> RangeReader:
     ranges = [
         RangePart(rf.url, rf.size if rf.size is not None or pin is None else pin_part.size)
@@ -1663,6 +1701,7 @@ def _stream_reader(
         block_hashes=pin.block_hashes() if pin is not None else None,
         readahead=_STREAM_READAHEAD,
         cancel=cancel,
+        redirect_allowed=redirect_allowed,
     )
 
 
@@ -1893,7 +1932,13 @@ def _install_streamed_zip(
             try:
                 if own:
                     try:
-                        local_reader = _stream_reader(parts, headers, combined, pin=pin)
+                        local_reader = _stream_reader(
+                            parts,
+                            headers,
+                            combined,
+                            pin=pin,
+                            redirect_allowed=plan.redirect_allowed,
+                        )
                         local_zf = zipfile.ZipFile(local_reader)
                     except RangeError as exc:
                         raise DirectError(
@@ -1983,7 +2028,9 @@ def _stream_zip_archive(
     zf: zipfile.ZipFile | None = None
     try:
         try:
-            reader = _stream_reader(parts, headers, cancel, pin=pin)
+            reader = _stream_reader(
+                parts, headers, cancel, pin=pin, redirect_allowed=plan.redirect_allowed
+            )
         except RangeError as exc:
             if pin is not None:
                 raise _pin_needs_ranges(archive, exc) from exc
@@ -2061,7 +2108,9 @@ def _stream_7z_archive(
     say = emitter(emit)
     try:
         try:
-            reader = _stream_reader(parts, headers, cancel, pin=pin)
+            reader = _stream_reader(
+                parts, headers, cancel, pin=pin, redirect_allowed=plan.redirect_allowed
+            )
         except RangeError as exc:
             if pin is not None:
                 raise _pin_needs_ranges(archive, exc) from exc
@@ -2116,7 +2165,9 @@ def _stream_7z_archive(
                     cancel=cancel,
                     progress=progress,
                     workers=max(1, min(workers, _MAX_7Z_WORKERS)),
-                    open_reader=lambda: _stream_reader(parts, headers, cancel, pin=pin),
+                    open_reader=lambda: _stream_reader(
+                parts, headers, cancel, pin=pin, redirect_allowed=plan.redirect_allowed
+            ),
                 )
             except sevenz.SevenZipError as exc:
                 raise DirectError(f"cannot extract {archive.name}: {exc}") from exc
@@ -3028,11 +3079,6 @@ def _validate_plan(plan: Plan) -> None:
     if plan.redirect_allowed is not None:
         if plan.sophon:
             raise DirectError("a redirect allow-list cannot be applied to Sophon packages")
-        for archive in plan.archives:
-            if archive.stream:
-                raise DirectError(
-                    f"a redirect allow-list cannot be applied to streamed archive {archive.name!r}"
-                )
     for pkg in plan.sophon:
         safe_relative_path(pkg.name)
         for label, url in (("manifest", pkg.manifest_url), ("chunk", pkg.chunk_url)):

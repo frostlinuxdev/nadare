@@ -246,7 +246,7 @@ class TestBuildLaunch:
         return _backend(tmp_path, {"prefix": str(prefix), "runner": "MyProton"}), proton
 
     def test_proton_runner_without_umu_never_runs_proton_directly(self, tmp_path, monkeypatch):
-        """#1338 (user): with the 32-bit libraries and no umu this ran `proton run`, which
+        """#1338: with the 32-bit libraries and no umu this ran `proton run`, which
         skipped every per-game fix. Now Nadare's own umu is set up, or the launch explains."""
         backend, _proton = self._proton_without_umu(tmp_path, monkeypatch)
         monkeypatch.setattr(wg.hostlibs, "missing_32bit", lambda: [])

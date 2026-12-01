@@ -139,7 +139,7 @@ class RunnerMixin:
         rid = core_runners.profile_runner_value(self.ctx.profile)
         if not rid or rid.lower() in ("wine", "system", "none"):
             # One meaning in every Proton game: these words mean the default runner, never
-            # plain system Wine (maintainer decision 2026-11-13, #1310 W9-1).
+            # plain system Wine (#1310 W9-1).
             rid = DEFAULT_RUNNER
         if rid in core_runners.RUNNERS:
             return str(self._pinned_runner(rid)), "proton"

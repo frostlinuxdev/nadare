@@ -18,7 +18,7 @@ import hashlib
 import http.client
 import io
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from . import download
@@ -80,6 +80,7 @@ class RangeReader(io.RawIOBase):
         timeout: int = 60,
         cancel: Cancel | None = None,
         block_hashes: Sequence[Sequence[bytes]] | None = None,
+        redirect_allowed: Callable[[str], bool] | None = None,
     ) -> None:
         if block_size < 1:
             raise ValueError("block_size must be at least 1")
@@ -96,6 +97,8 @@ class RangeReader(io.RawIOBase):
         self._backoff = backoff
         self._timeout = timeout
         self._cancel = cancel
+        #: Checked on every hop of every request, the size probe included (#1798).
+        self._redirect_allowed = redirect_allowed
         self._block_hashes = (
             [tuple(blocks) for blocks in block_hashes] if block_hashes is not None else None
         )
@@ -117,7 +120,12 @@ class RangeReader(io.RawIOBase):
                 part = RangePart(*part)
             size = part.size
             if size is None:
-                size = download.remote_size(part.url, headers=self._headers, timeout=timeout)
+                size = download.remote_size(
+                    part.url,
+                    headers=self._headers,
+                    timeout=timeout,
+                    redirect_allowed=redirect_allowed,
+                )
             if not size or size < 0:
                 raise RangeError(f"cannot determine size of {part.url}")
             resolved.append(RangePart(part.url, size))
@@ -166,7 +174,12 @@ class RangeReader(io.RawIOBase):
         part = self._parts[part_index]
         length = end - start + 1
         headers = {**self._headers, "Range": f"bytes={start}-{end}"}
-        with self._pool.open(part.url, headers=headers, timeout=self._timeout) as resp:
+        with self._pool.open(
+            part.url,
+            headers=headers,
+            timeout=self._timeout,
+            redirect_allowed=self._redirect_allowed,
+        ) as resp:
             if isinstance(resp, download.transfer.Response):
                 resp.cancel = self._cancel
             status = resp.status
@@ -226,8 +239,8 @@ class RangeReader(io.RawIOBase):
                 self._cancel.raise_if_cancelled()
             try:
                 data = self._fetch_block(part_index, start, end)
-            except RangeError:
-                raise
+            except (RangeError, download.RedirectRefused):
+                raise  # a refused redirect is the guard working: never retried
             except download.HTTPStatusError as exc:
                 if not download.transient_status(exc.status):
                     raise RangeError(str(exc)) from exc

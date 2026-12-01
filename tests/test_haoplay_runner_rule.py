@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""GFL2 Haoplay is the one game on GE-Proton, and only where DXVK can run (user, 2026-11-19).
+"""GFL2 Haoplay is the one game on GE-Proton, and only where DXVK can run.
 
 GE-Proton draws the Haoplay sign-in window under native Wayland (DW-Proton froze on it), but
 it has no DXVK-Sarek: below Vulkan 1.3 the game stays on DW-Proton, which switches to Sarek

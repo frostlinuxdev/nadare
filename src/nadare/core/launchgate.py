@@ -10,10 +10,12 @@ anything outside the backends starts a game without this module.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
-from . import execmount, flatpakgl, holds, nvidiarestart
+from . import execmount, flatpakgl, holds, inhibit, nvidiarestart, playtime
 from .backends import BackendError
+from .config import as_bool
 
 #: ``nadare launch`` exit code when a maintainer's hold refuses the launch (#805).
 HOLD_EXIT = 13
@@ -49,10 +51,42 @@ def check(backend: Any, *, ignore_hold: bool = False) -> None:
             raise HoldBlocked(hold)
 
 
+def _inhibit_enabled(backend: Any) -> bool:
+    """Whether sleep/idle inhibition is enabled for this launch (default on)."""
+    context = getattr(backend, "ctx", None)
+    config = getattr(context, "config", None)
+    data = getattr(config, "data", None)
+    if isinstance(data, Mapping):
+        return bool(as_bool(data.get("inhibit_sleep"), True))
+    return True
+
+
+def _inhibit_reason(backend: Any) -> str:
+    """Plain reason shown by the desktop power manager while the game runs."""
+    context = getattr(backend, "ctx", None)
+    profile = getattr(context, "profile", None)
+    title = ""
+    if isinstance(profile, Mapping):
+        title = str(profile.get("title") or "").strip()
+    if not title:
+        title = str(getattr(backend, "display_name", "") or "").strip()
+    if not title and context is not None:
+        title = str(getattr(context, "name", "") or "").strip()
+    return f"Playing {title}" if title else "Playing a game"
+
+
 def play(backend: Any, *, ignore_hold: bool = False) -> int:
     """Run every pre-Play check, then the game; returns the game's exit code."""
     check(backend, ignore_hold=ignore_hold)
-    return int(backend.launch() or 0)
+    inhibitor = inhibit.hold(_inhibit_reason(backend)) if _inhibit_enabled(backend) else None
+    try:
+        with playtime.session(getattr(getattr(backend, "ctx", None), "name", None)) as play:
+            code = int(backend.launch() or 0)
+            play.finished(code)
+            return code
+    finally:
+        if inhibitor is not None:
+            inhibitor.release()
 
 
 __all__ = ["HOLD_EXIT", "HoldBlocked", "check", "play"]

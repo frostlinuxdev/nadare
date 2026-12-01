@@ -166,7 +166,7 @@ class DownloadRowWidget(QFrame):
         self.bar.setTextVisible(False)
         left.addWidget(self.bar)
         # The transfer text gets its own line: its changing width must not resize the bar
-        # from tick to tick (the user saw it jiggle, 11-24). It elides like the others.
+        # from tick to tick (it jiggled). It elides like the others.
         self.eta_label = OneLineLabel()
         self.eta_label.setObjectName("Muted")
         self.eta_label.setTextFormat(Qt.TextFormat.PlainText)

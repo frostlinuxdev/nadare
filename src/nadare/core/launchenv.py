@@ -5,12 +5,17 @@
 Profiles can opt in to individual host names with ``pass_env: ["http_proxy"]``;
 ``extra_env`` sets explicit values. Neither accepts patterns. The same keys work
 inside a profile's ``extra`` mapping. Loader variables are deliberately absent:
-only an explicit launch setting may supply them.
+only an explicit launch setting may supply them, with two exceptions in ``LD_PRELOAD``
+(#2046): Steam's overlay library, for a launch Steam started, and gamemode's library.
+
+A launch Steam started (a Steam shortcut to Nadare) also keeps Steam's own game variables:
+without them and the overlay, Steam Input does not apply the game's controller layout.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Mapping
 from typing import Any
 
@@ -69,6 +74,56 @@ PREFIXES = (
     "MANGOHUD",
 )
 
+#: Steam's variables for the game it starts (#2046). Not the account names (``SteamUser``,
+#: ``SteamAppUser``) nor the client pipe (``Steam3Master``).
+STEAM_GAME_NAMES = frozenset(
+    """
+SteamClientLaunch SteamEnv SteamOverlayGameId SteamVirtualGamepadInfo
+SteamVirtualGamepadInfo_Proton SteamGenericControllers SteamNoOverlayUI SteamNoOverlayUIDrawing
+SteamDisableOverlayDPIScaling
+""".split()
+)
+#: Remote Play's variables (``SteamStreaming``, ``SteamStreamingInput``, ...).
+STEAM_GAME_PREFIXES = ("SteamStreaming",)
+
+_OVERLAY = "gameoverlayrenderer.so"
+_GAMEMODE = ("libgamemodeauto.so", "libgamemodeauto.so.0")
+_SYSTEM_LIB_ROOTS = ("/usr/", "/lib/", "/lib64/", "/lib32/")
+
+
+def steam_started(base: Mapping[str, str]) -> bool:
+    """Whether Steam started this process tree (Steam's reaper sets these for a launch)."""
+    return base.get("SteamClientLaunch") == "1" or bool(base.get("SteamGameId", "").strip())
+
+
+def _is_steam_overlay(entry: str) -> bool:
+    """Steam's overlay library, in a Steam folder (one holding ``steamapps``)."""
+    if not entry.startswith("/") or os.path.normpath(entry) != entry:
+        return False
+    if os.path.basename(entry) != _OVERLAY:
+        return False
+    root = os.path.dirname(os.path.dirname(entry))
+    return os.path.isdir(os.path.join(root, "steamapps"))
+
+
+def _is_gamemode(entry: str) -> bool:
+    """gamemode's library, by bare name (as ``gamemoderun`` sets it) or from a system folder."""
+    if os.path.basename(entry) not in _GAMEMODE:
+        return False
+    if "/" not in entry:
+        return True
+    return os.path.normpath(entry) == entry and entry.startswith(_SYSTEM_LIB_ROOTS)
+
+
+def preload(value: str, *, steam: bool) -> str:
+    """The ``LD_PRELOAD`` entries a game may inherit, ``:``-joined; empty when none."""
+    kept = [
+        entry
+        for entry in value.replace(" ", ":").split(":")
+        if entry and (_is_gamemode(entry) or (steam and _is_steam_overlay(entry)))
+    ]
+    return ":".join(dict.fromkeys(kept))
+
 
 def pass_names(profile: Mapping[str, Any] | None) -> set[str]:
     """Only a list of exact host variable names opts in to inheritance."""
@@ -89,6 +144,7 @@ def explicit_names(profile: Mapping[str, Any], extra: Mapping[str, str] | None =
 def inherit(base: Mapping[str, str], profile: Mapping[str, Any] | None = None) -> dict[str, str]:
     """Copy allowed host variables and log dropped names, never their values."""
     passed = pass_names(profile)
+    steam = steam_started(base)
     env = {
         key: value
         for key, value in base.items()
@@ -96,7 +152,12 @@ def inherit(base: Mapping[str, str], profile: Mapping[str, Any] | None = None) -
         or key in passed
         or key.startswith(PREFIXES)
         or (key.startswith("XDG_") and key.endswith(("_HOME", "_DIRS")))
+        or (steam and (key in STEAM_GAME_NAMES or key.startswith(STEAM_GAME_PREFIXES)))
     }
+    if "LD_PRELOAD" not in env and base.get("LD_PRELOAD"):
+        kept = preload(base["LD_PRELOAD"], steam=steam)
+        if kept:
+            env["LD_PRELOAD"] = kept
     dropped = tuple(sorted(base.keys() - env.keys()))
     log.debug(
         "Launch environment dropped names: %s",

@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
 )
 
-from ...core import gamefacts, steamsetup
+from ...core import gamefacts, playtime, steamsetup
 from ...core.backends import (
     Status,
     supports_update,
@@ -35,6 +35,13 @@ PRIMARY_LABELS = {
     "use_found": "USE THE COPY ON DISK…",
 }
 
+#: The row button while the primary says UPDATE (#1907).
+PLAY_WITHOUT_UPDATING = "Play without updating"
+PLAY_WITHOUT_UPDATING_TIP = (
+    "Start the version that is installed now. Some games refuse an outdated version "
+    "and ask you to update first."
+)
+
 
 def _version_text(version: object, *, download: bool = False) -> str:
     """``v``-prefixed version for the pill row; some backends already include the ``v``.
@@ -50,6 +57,9 @@ def _version_text(version: object, *, download: bool = False) -> str:
     return f"{text} files" if download else text
 
 
+#: The disabled primary button's tooltip while an operation that cannot be stopped runs.
+CHECK_UNCANCELLABLE = "This check cannot be cancelled. Wait for it to finish."
+UNCANCELLABLE = "This cannot be cancelled. Wait for it to finish."
 #: Shown while another process holds this game's operation lock (r3b05/r3b07 F2).
 BUSY_ELSEWHERE = (
     "Another Nadare window or command is installing, updating or removing this game. "
@@ -105,6 +115,10 @@ class StatusMixin:
         latest = _version_text(facts.latest_version) if facts.update_available else ""
         if version and latest:
             version = f"{version} · {latest} available"
+        played = playtime.human(playtime.total(self._profile)) if self._profile else ""
+        if played:  # #1952
+            played = tr("{time} played", time=played)
+            version = f"{version} · {played}" if version else played
         self.version_label.setText(version)
         if download and version:
             self.version_label.setToolTip(
@@ -227,6 +241,9 @@ class StatusMixin:
                 "Press Repair files to remove them."
             )
             text = f"{text} {hint}" if text else hint
+        update = gamefacts.update_size_line(data)
+        if update:
+            text = f"{text} {update}" if text else update
         self.detail_label.setText(text)
         self.detail_label.setVisible(bool(text))
 
@@ -246,6 +263,10 @@ class StatusMixin:
         self._apply_sandbox_lock()
         self.queue_row.setVisible(self._busy_op is not None and self._queue_waiting)
         if self._busy_op is not None:
+            if self.primary.toolTip() == BUSY_ELSEWHERE:
+                # Play without updating stays on while busy elsewhere; what it starts must not
+                # keep this tip (final review 3). The uncancellable tips stay: _on_busy sets them.
+                self.primary.setToolTip("")
             self.pause_button.setVisible(self._can_pause())
             self.cancel_paused_button.setVisible(False)
             # An error event can arrive before the worker's final failure signal.
@@ -268,6 +289,7 @@ class StatusMixin:
                 self.logout,
                 self.update_btn,
                 self.verify,
+                self.quick_check_btn,
                 self.repair_btn,
             ):
                 button.setEnabled(False)
@@ -327,16 +349,25 @@ class StatusMixin:
         if not facts.can_update:
             can_update = False
         # Update starts its own download, which would drop the paused one's RESUME entry.
-        self.update_btn.setEnabled(
-            installed and not running and can_update and self._paused_op is None
-        )
-        self.update_btn.setToolTip(
-            "Resume or cancel the paused download first."
-            if can_update and self._paused_op
-            else ""
-            if can_update
-            else "Nadare cannot update this game; update it in Steam or its own launcher."
-        )
+        if op == "update" and self._paused_op is None:
+            # The primary already updates: this one plays the installed version (#1907).
+            self._update_btn_op = "launch"
+            self.update_btn.setText(tr(PLAY_WITHOUT_UPDATING))
+            self.update_btn.setEnabled(installed and not running)
+            self.update_btn.setToolTip(tr(PLAY_WITHOUT_UPDATING_TIP))
+        else:
+            self._update_btn_op = "update"
+            self.update_btn.setText(tr("Update"))
+            self.update_btn.setEnabled(
+                installed and not running and can_update and self._paused_op is None
+            )
+            self.update_btn.setToolTip(
+                "Resume or cancel the paused download first."
+                if can_update and self._paused_op
+                else ""
+                if can_update
+                else "Nadare cannot update this game; update it in Steam or its own launcher."
+            )
         self.verify.setEnabled(
             bool(status)
             and not running
@@ -350,21 +381,31 @@ class StatusMixin:
         can_repair = facts.can_repair
         self.repair_btn.setEnabled(self.verify.isEnabled() and can_repair)
         self.repair_btn.setToolTip(paused_tip if self._paused_op else self._repair_tip)
+        self.quick_check_btn.setVisible(facts.can_quick_check)
+        self.quick_check_btn.setEnabled(self.verify.isEnabled() and facts.can_quick_check)
+        self.quick_check_btn.setToolTip(paused_tip if self._paused_op else self._quick_check_tip)
+        if self.primary.toolTip() in (BUSY_ELSEWHERE, CHECK_UNCANCELLABLE, UNCANCELLABLE):
+            # Left from a finished operation (or another game's); set again below when it still
+            # applies. Play stays on while busy elsewhere, so clear it there too (b29 review 2).
+            self.primary.setToolTip("")
         if self._busy_elsewhere and self._paused_op is None:
             # Play stays: a predownload elsewhere allows it, and launch checks the lock itself.
             if op not in ("launch", "stop"):
                 self.primary.setEnabled(False)
                 self.primary.setToolTip(BUSY_ELSEWHERE)
-            for button in (self.update_btn, self.verify, self.repair_btn):
+            # Play without updating is a launch, which stays as well.
+            playing_row = self._update_btn_op == "launch"
+            for button in (self.update_btn, self.verify, self.quick_check_btn, self.repair_btn):
+                if button is self.update_btn and playing_row:
+                    continue
                 button.setEnabled(False)
                 button.setToolTip(BUSY_ELSEWHERE)
-        elif self.primary.toolTip() == BUSY_ELSEWHERE:
-            self.primary.setToolTip("")
 
     def _refresh_steam_setup(self) -> None:
         """Set up is offered only for a known Steam game with no operation running."""
         self.steam_setup_btn.setVisible(self._steam_setup_available())
         self._apply_patch_switch()
+        self._apply_external_row()
 
     def _steam_setup_available(self) -> bool:
         if self._busy_op is not None:

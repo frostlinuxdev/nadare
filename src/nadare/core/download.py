@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import contextvars
 import errno
 import hashlib
 import http.client
@@ -71,6 +72,18 @@ _FATAL_WRITE_ERRNOS = frozenset(
 
 #: Headers carrying credentials that must never follow a redirect off-origin.
 CREDENTIAL_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"})
+
+
+class ServerNotResponding(TimeoutError):
+    """A connect to ``host`` timed out: the server never answered (#1919).
+
+    Still a :class:`TimeoutError`, so it is retried like any timeout; the failure dialog
+    names the host instead of telling an online user to check their connection.
+    """
+
+    def __init__(self, host: str) -> None:
+        super().__init__(f"{host} did not answer the connection (timed out)")
+        self.host = host
 
 
 class DownloadError(RuntimeError):
@@ -258,6 +271,10 @@ def _make_tracked_connection(
     """Connection subclass that marks ``state['sent']`` only after connect/TLS completes."""
 
     class _TrackedConnection(base):  # type: ignore[valid-type, misc]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._create_connection = _dial  # Stop can end the connect (#1918)
+
         def send(self, data: Any) -> None:
             if self.sock is None:
                 if self.auto_open:
@@ -483,6 +500,119 @@ def _response_socket(response: Any) -> Any:
     return sock if hasattr(sock, "shutdown") else None
 
 
+def _cancellable_connect(cancel: Cancel) -> Callable[..., socket.socket]:
+    """A ``socket.create_connection`` that Stop can end while it is still connecting (#1918).
+
+    A host that never answers held ``connect()`` for the whole socket timeout: the socket
+    does not exist for the caller yet, so the read watcher cannot shut it. Here each address
+    is dialled non-blocking and the wait checks the token every :data:`_CANCEL_POLL` seconds.
+    The socket handed back is a normal one with the caller's timeout. (A name lookup itself
+    still runs to the resolver's own timeout.)
+    """
+
+    def connect(
+        address: tuple[str, int],
+        timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,  # type: ignore[attr-defined]
+        source_address: Any = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> socket.socket:
+        _check_cancel(cancel)
+        host, port = address
+        limit = None if timeout is socket._GLOBAL_DEFAULT_TIMEOUT else timeout  # type: ignore[attr-defined]
+        last: BaseException | None = None
+        for family, kind, proto, _name, target in socket.getaddrinfo(
+            host, port, 0, socket.SOCK_STREAM
+        ):
+            sock = socket.socket(family, kind, proto)
+            try:
+                if source_address:
+                    sock.bind(source_address)
+                sock.setblocking(False)
+                _wait_connected(sock, target, limit, cancel)
+                sock.settimeout(limit)
+                return sock
+            except BaseException as exc:
+                sock.close()
+                if not isinstance(exc, OSError):
+                    raise  # Stop
+                last = exc
+        if last is not None:
+            raise last
+        raise OSError(f"getaddrinfo returned nothing for {host}")
+
+    return connect
+
+
+def _wait_connected(
+    sock: socket.socket, target: Any, limit: float | None, cancel: Cancel
+) -> None:
+    """Finish a non-blocking connect, checking Stop between short waits."""
+    import select
+
+    code = sock.connect_ex(target)
+    if code == 0:
+        return
+    if code not in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY):
+        raise OSError(code, os.strerror(code))
+    deadline = None if limit is None else time.monotonic() + limit
+    while True:
+        if cancel.cancelled:
+            raise _cancelled()
+        wait = _CANCEL_POLL
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("timed out")
+            wait = min(wait, left)
+        _r, writable, failed = select.select([], [sock], [sock], wait)
+        if writable or failed:
+            break
+    code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+    if code:
+        raise OSError(code, os.strerror(code))
+
+
+#: The Stop token the current connect watches (#1918). Set by :func:`_watch_connect` around
+#: an open, read by :func:`_dial`; a context variable so no opener or pool signature (or test
+#: stand-in for one) has to carry it, and each range worker thread sets its own.
+_DIAL_CANCEL: contextvars.ContextVar[Cancel | None] = contextvars.ContextVar(
+    "nadare_dial_cancel", default=None
+)
+
+
+@contextlib.contextmanager
+def _watch_connect(cancel: Cancel | None) -> Iterator[None]:
+    """Let Stop end any connect made inside this block (#1918)."""
+    if cancel is None:
+        yield
+        return
+    mark = _DIAL_CANCEL.set(cancel)
+    try:
+        yield
+    finally:
+        _DIAL_CANCEL.reset(mark)
+
+
+def _dial(
+    address: tuple[str, int],
+    timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,  # type: ignore[attr-defined]
+    source_address: Any = None,
+    *args: Any,
+    **kwargs: Any,
+) -> socket.socket:
+    """The ``_create_connection`` of Nadare's connections: watched when a Stop token is set."""
+    cancel = _DIAL_CANCEL.get()
+    try:
+        if cancel is None:
+            return socket.create_connection(address, timeout, source_address, *args, **kwargs)
+        return _cancellable_connect(cancel)(address, timeout, source_address)
+    except ServerNotResponding:
+        raise
+    except TimeoutError as exc:  # the connect itself timed out: say which host (#1919)
+        raise ServerNotResponding(str(address[0])) from exc
+
+
 @contextlib.contextmanager
 def _stop_shuts_the_socket(sock: Any, cancel: Cancel | None) -> Iterator[None]:
     """Let Stop end a read that is blocked on the network.
@@ -581,7 +711,7 @@ def http_get(
     cancel: Cancel | None = None,
 ) -> bytes:
     _check_cancel(cancel)  # an already-stopped call opens no connection
-    with http_open(
+    with _watch_connect(cancel), http_open(
         url, headers=headers, timeout=timeout, redirect_allowed=redirect_allowed
     ) as resp:
         return _read_bounded(resp, url, max_bytes, cancel)
@@ -599,7 +729,7 @@ def http_post(
 ) -> bytes:
     """POST ``body`` and return the reply, with the same bounds and Stop as :func:`http_get`."""
     _check_cancel(cancel)  # an already-stopped call opens no connection
-    with http_open(
+    with _watch_connect(cancel), http_open(
         url,
         headers=headers,
         timeout=timeout,
@@ -784,7 +914,8 @@ def _download_once(
             return http_open(url, headers=req_headers, timeout=timeout, **extra)
 
     try:
-        resp_cm = open_url()
+        with _watch_connect(cancel):
+            resp_cm = open_url()
     except DownloadError as exc:
         if not (offset and "HTTP 416" in str(exc)):
             raise
@@ -866,6 +997,7 @@ def _download_once(
 
 
 RANGE_THRESHOLD = 256 << 20
+_MAX_RANGE_WORKERS = 32
 
 
 class _RangeUnsupported(DownloadError):
@@ -877,14 +1009,21 @@ def _range_paths(part: Path, workers: int) -> list[Path]:
     return [part.with_name(f"{part.name}-{i}") for i in range(workers)]
 
 
-def _clear_ranges(part: Path, workers: int) -> None:
-    # A resumed download may use a different worker count from the previous run.
-    prefix = part.name + "-"
-    for path in part.parent.iterdir():
-        suffix = path.name.removeprefix(prefix).removesuffix(".done")
-        if path.name.startswith(prefix) and suffix.isdecimal():
-            path.unlink(missing_ok=True)
-    part.with_name(part.name + ".ranges.json").unlink(missing_ok=True)
+def _clear_ranges(part: Path, *, force: bool = False) -> None:
+    metadata = part.with_name(part.name + ".ranges.json")
+    if not force:
+        # The identity is written before any spans and removed after them.
+        # A single lookup is enough for a download with no range state.
+        try:
+            metadata.lstat()
+        except FileNotFoundError:
+            return
+
+    # The previous layout may have used any supported worker count.
+    for path in _range_paths(part, _MAX_RANGE_WORKERS):
+        path.unlink(missing_ok=True)
+        path.with_name(path.name + ".done").unlink(missing_ok=True)
+    metadata.unlink(missing_ok=True)
 
 
 def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
@@ -916,8 +1055,9 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
         json.dumps([url, expected_size, workers, req_headers], sort_keys=True).encode()
     ).hexdigest()
     try:
-        with _open_pooled(clients, url, headers={**req_headers, "Range": "bytes=0-0"},
-                          timeout=timeout, redirect_allowed=redirect_allowed) as response:
+        with _watch_connect(combined), _open_pooled(
+                clients, url, headers={**req_headers, "Range": "bytes=0-0"},
+                timeout=timeout, redirect_allowed=redirect_allowed) as response:
             parsed = _parse_content_range(response.headers.get("Content-Range", ""))
             # A valid 206/Content-Range is the proof that Range is honoured. Some
             # origins send it without Accept-Ranges, so that header alone decides
@@ -938,7 +1078,8 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
         except UnicodeError:
             saved_identity = None
         if saved_identity != identity:
-            _clear_ranges(part, workers)
+            # An absent identity also invalidates any orphaned spans.
+            _clear_ranges(part, force=True)
             _run_before_write(before_write, metadata)
             metadata.parent.mkdir(parents=True, exist_ok=True)
             metadata.write_text(identity)
@@ -972,7 +1113,7 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
                     offset = 0
                 if offset < end - start + 1:
                     span_headers = {**req_headers, "Range": f"bytes={start + offset}-{end}"}
-                    with _open_pooled(
+                    with _watch_connect(combined), _open_pooled(
                         clients, url, headers=span_headers, timeout=timeout,
                         redirect_allowed=redirect_allowed,
                     ) as response:
@@ -1078,7 +1219,7 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
         # A redirect may reach a proxy the pool cannot use; urllib handles it.
         return None
     except _RangeUnsupported:
-        _clear_ranges(part, workers)
+        _clear_ranges(part)
         return None
     finally:
         if own_pool:
@@ -1177,6 +1318,7 @@ def _download_guarded(
         _run_before_write(before_write, destination)
         os.replace(part, destination)
         digests = hash_file(destination, ("sha256", "sha512", "md5"), cancel=cancel)
+        _clear_ranges(part)
         say(Event("log", f"reused verified download: {destination.name}"))
         return DownloadResult(
             destination,
@@ -1189,11 +1331,11 @@ def _download_guarded(
 
     measurement = transfer.current_transfer()
     count = range_workers if range_workers is not None else getattr(measurement, "range_workers", 4)
-    count = max(1, min(32, count))
+    count = max(1, min(_MAX_RANGE_WORKERS, count))
     use_ranges = (expected_size is not None and expected_size > RANGE_THRESHOLD
                   and count > 1 and _pool_can_serve(url))
     if not resume:
-        _clear_ranges(part, count)
+        _clear_ranges(part)
 
     last_error: Exception | None = None
     resumed = False
@@ -1252,7 +1394,7 @@ def _download_guarded(
             _run_before_write(before_write, destination)
             os.replace(part, destination)
             _fsync_dir(destination.parent)
-            _clear_ranges(part, count)
+            _clear_ranges(part)
             say(
                 Event(
                     "log",
@@ -1276,7 +1418,7 @@ def _download_guarded(
             # transfer (e.g. an oversized body) are not retried: the server
             # would just repeat them.
             _remove(part)
-            _clear_ranges(part, count)
+            _clear_ranges(part, force=True)
             if completed and not refetch_clean:
                 refetch_clean = True
                 say(
@@ -1630,6 +1772,7 @@ class HttpClientPool:
         redirects: int = 5,
         redirect_allowed: Callable[[str], bool] | None = None,
         strict_proxy: bool = True,
+        cancel: Cancel | None = None,
     ) -> HttpResponse:
         """Issue a GET, following redirects, and return a streaming response.
 
@@ -1637,8 +1780,29 @@ class HttpClientPool:
         an ``https``→``http`` downgrade is refused. ``redirect_allowed``, when
         supplied, is consulted with the absolute target of each hop and a
         ``False`` return aborts the request (used by callers with a host
-        allow-list).
+        allow-list). With ``cancel``, Stop also ends a connect still waiting (#1918); a
+        download's own token reaches it without this, through :func:`_watch_connect`.
         """
+        with _watch_connect(cancel):
+            return self._open(
+                url,
+                headers=headers,
+                timeout=timeout,
+                redirects=redirects,
+                redirect_allowed=redirect_allowed,
+                strict_proxy=strict_proxy,
+            )
+
+    def _open(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None,
+        timeout: int | None,
+        redirects: int,
+        redirect_allowed: Callable[[str], bool] | None,
+        strict_proxy: bool,
+    ) -> HttpResponse:
         request_headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
         if headers:
             request_headers.update({str(k): str(v) for k, v in headers.items()})
@@ -1652,6 +1816,7 @@ class HttpClientPool:
                 # Every hop is checked: a redirect can move to a scheme the proxy covers.
                 raise ProxyNotSupported(f"the proxy configured for {scheme} is not supported here")
             conn = self._connection(scheme, host, port, deadline)
+            conn._create_connection = _dial  # type: ignore[attr-defined]  # Stop (#1918)
             send_headers = request_headers
             if proxy is not None and scheme == "http":
                 # A plain-HTTP proxy wants the absolute URL and its own credentials.
@@ -1672,6 +1837,7 @@ class HttpClientPool:
                 # and retry once on a fresh connection.
                 self._forget(scheme, host, port)
                 conn = self._connection(scheme, host, port, deadline, False)
+                conn._create_connection = _dial  # type: ignore[attr-defined]
                 opened = getattr(conn, "sock", None) is None
                 conn.request("GET", path, headers=send_headers)
                 response = conn.getresponse()

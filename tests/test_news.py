@@ -171,6 +171,39 @@ def test_normalize_item_clamps_and_requires_fields() -> None:
 
 
 # ---------------------------------------------------------------------------
+# feed summaries
+# ---------------------------------------------------------------------------
+def test_feed_summary_keeps_plain_text() -> None:
+    assert news.feed_summary("  A new event\n  starts today  ") == "A new event"
+
+
+def test_feed_summary_strips_html_and_keeps_the_first_paragraph() -> None:
+    raw = "<p>Hello&nbsp;<b>Doctor</b></p><p>second</p>"
+    assert news.feed_summary(raw) == "Hello Doctor"
+
+
+def test_feed_summary_drops_script_and_style_bodies() -> None:
+    assert news.feed_summary("<p>Patch notes</p><script>alert('x')</script>") == "Patch notes"
+    assert news.feed_summary("<style>p{color:red}</style>Real text") == "Real text"
+    assert "alert" not in news.feed_summary("<script>alert('x')</script>Real text")
+
+
+def test_feed_summary_caps_long_text_on_a_word_boundary() -> None:
+    summary = news.feed_summary("word " * 200)
+    assert summary == "word " * 39 + "word…"
+    assert len(summary) == 200
+    # One unbroken word has no boundary to cut on, so it is cut hard.
+    assert news.feed_summary("x" * 250) == "x" * 200 + "…"
+
+
+def test_feed_summary_rejects_non_strings_and_blank_text() -> None:
+    for raw in (None, 5, 1.5, True, {"text": "hi"}, ["hi"], b"hi"):
+        assert news.feed_summary(raw) == ""
+    assert news.feed_summary("   ") == ""
+    assert news.feed_summary("<p></p>") == ""
+
+
+# ---------------------------------------------------------------------------
 # caching
 # ---------------------------------------------------------------------------
 def _source(items, partial=False):
@@ -555,3 +588,24 @@ def test_https_on_accepts_only_plain_https_on_listed_hosts() -> None:
         "https://a.example.evil/x",
     ):
         assert news.https_on(bad, hosts) is None
+
+
+def test_a_news_card_shows_its_summary_in_the_tooltip_as_text():
+    """#1973: the summary the feeds send reaches the card, never as markup."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+
+    from nadare.gui.game_view import NewsCard
+
+    assert (QApplication.instance() or QApplication([])) is not None
+    url = "https://example.com/a?x=1&y=2"
+    card = NewsCard({"title": "T", "summary": '<img src="/etc/hostname"> & more', "url": url})
+    tip = card.toolTip()
+    assert "&lt;img" in tip and "<img" not in tip
+    assert "&amp; more" in tip
+    assert "x=1&amp;y=2" in tip
+    assert tip.index("more") < tip.index("example.com")
+    plain = NewsCard({"title": "T", "summary": "", "url": url})
+    assert plain.toolTip() == url

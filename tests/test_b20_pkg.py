@@ -95,7 +95,7 @@ class TestPackagingDoc:
         doc = _text("docs/PACKAGING.md")
         for channel in ("AppImage", "Flatpak", "AUR"):
             assert channel in doc
-        # Only Flatpak, AppImage and AUR ship (user 2026-11-23): no .deb channel, no builder.
+        # Only Flatpak, AppImage and AUR ship: no .deb channel, no builder.
         assert "| `.deb` |" not in doc and "build_deb" not in doc
         assert not (_REPO_ROOT / "scripts/build_deb.sh").exists()
         assert "NADARE_MANAGED_UPDATES" in doc

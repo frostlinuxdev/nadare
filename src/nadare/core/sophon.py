@@ -52,6 +52,14 @@ class SophonError(RuntimeError):
     """A manifest, a chunk or the local install is invalid."""
 
 
+class _ProtobufDecodeError(SophonError):
+    """A protobuf wire or UTF-8 decode failure (retried when loading a manifest)."""
+
+
+class _ManifestDamaged(SophonError):
+    """A manifest failed integrity or decode checks in transit."""
+
+
 def _zstd() -> Any:
     """The ``zstandard`` module, imported on first use so only Sophon installs need it."""
     try:
@@ -92,6 +100,15 @@ class SophonPackage:
     #: packages after the version, so an update's ledger never met the old one: nothing was pruned
     #: and the old ledger kept its files forever (ZZZ 3.2.0 -> 3.3.0: 3.57 GiB).
     supersedes: str = ""
+    #: What the package downloads, when the publisher says (``stats.compressed_size``; 0 when
+    #: it does not). :attr:`size` is what it leaves on disk (#1966).
+    compressed_size: int = 0
+    #: MD5 hex digest of the unpacked manifest, when the publisher provides one.
+    manifest_md5: str = ""
+    #: Byte length of the compressed manifest, when the publisher provides one.
+    manifest_size: int | None = None
+    #: Appended to every chunk URL (the publisher's ``chunk_download.url_suffix``; empty today).
+    chunk_suffix: str = ""
 
 
 class _CombinedCancel:
@@ -118,7 +135,7 @@ def _read_varint(data: bytes, pos: int) -> tuple[int, int]:
     shift = 0
     while True:
         if pos >= len(data):
-            raise SophonError("truncated protobuf varint")
+            raise _ProtobufDecodeError("truncated protobuf varint")
         byte = data[pos]
         pos += 1
         value |= (byte & 0x7F) << shift
@@ -126,7 +143,7 @@ def _read_varint(data: bytes, pos: int) -> tuple[int, int]:
             return value, pos
         shift += 7
         if shift > 63:
-            raise SophonError("protobuf varint is too long")
+            raise _ProtobufDecodeError("protobuf varint is too long")
 
 
 def _read_fields(data: bytes) -> list[tuple[int, int, Any]]:
@@ -137,27 +154,27 @@ def _read_fields(data: bytes) -> list[tuple[int, int, Any]]:
         key, pos = _read_varint(data, pos)
         number, wire = key >> 3, key & 0x07
         if number == 0:
-            raise SophonError("protobuf field number 0")
+            raise _ProtobufDecodeError("protobuf field number 0")
         if wire == 0:
             value, pos = _read_varint(data, pos)
         elif wire == 1:
             if pos + 8 > len(data):
-                raise SophonError("truncated protobuf fixed64")
+                raise _ProtobufDecodeError("truncated protobuf fixed64")
             value = data[pos : pos + 8]
             pos += 8
         elif wire == 2:
             length, pos = _read_varint(data, pos)
             if pos + length > len(data):
-                raise SophonError("truncated protobuf field")
+                raise _ProtobufDecodeError("truncated protobuf field")
             value = data[pos : pos + length]
             pos += length
         elif wire == 5:
             if pos + 4 > len(data):
-                raise SophonError("truncated protobuf fixed32")
+                raise _ProtobufDecodeError("truncated protobuf fixed32")
             value = data[pos : pos + 4]
             pos += 4
         else:
-            raise SophonError(f"unsupported protobuf wire type {wire}")
+            raise _ProtobufDecodeError(f"unsupported protobuf wire type {wire}")
         fields.append((number, wire, value))
     return fields
 
@@ -166,7 +183,7 @@ def _string(value: bytes, label: str) -> str:
     try:
         return value.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise SophonError(f"invalid UTF-8 in {label}") from exc
+        raise _ProtobufDecodeError(f"invalid UTF-8 in {label}") from exc
 
 
 def _safe_relative_path(path: str) -> str:
@@ -590,6 +607,10 @@ def _cleanup_stale_files(
 
 #: Attempts per request before an error fails the install (the CDN drops a connection now and then).
 _ATTEMPTS = 4
+#: Attempts to fetch and decode a manifest when a CDN edge returns damaged bytes.
+_MANIFEST_ATTEMPTS = 3
+#: Base backoff in seconds between manifest refetch attempts.
+_MANIFEST_BACKOFF = 0.5
 #: Largest manifest body accepted (compressed); a real one is under ~30 MB.
 _MAX_MANIFEST_BYTES = 256 << 20
 #: Largest decompressed manifest accepted (a manifest is a few MB of paths).
@@ -644,21 +665,70 @@ def _unzstd(body: bytes, limit: int, what: str) -> bytes:
     return out
 
 
-def _load_manifest(
-    pool: download_module.HttpClientPool, pkg: SophonPackage, cancel: Any = None
-) -> list[FileEntry]:
-    body = _fetch_bytes(pool, pkg.manifest_url, _MAX_MANIFEST_BYTES, cancel)
+def _zstd_frame_complete(body: bytes) -> bool:
+    """True when ``body`` holds a complete zstd frame (``stream_reader`` ignores premature EOF).
+
+    Call only after :func:`_unzstd` has already proved the frame's output fits within the cap.
+    """
+    zstd = _zstd()
+    obj = zstd.ZstdDecompressor().decompressobj()
+    try:
+        obj.decompress(body)
+    except zstd.ZstdError:
+        return False
+    return bool(obj.eof)
+
+
+def _decode_manifest(pkg: SophonPackage, body: bytes) -> list[FileEntry]:
+    """Verify and decode one fetched manifest body.
+
+    Raises ``_ManifestDamaged`` for transit corruption (size/md5 mismatch, bad or truncated
+    zstd frame, protobuf decode error) so :func:`_load_manifest` can refetch, and plain
+    ``SophonError`` for policy rejections (size cap, unsafe path, empty manifest).
+    """
+    if pkg.manifest_size is not None and len(body) != pkg.manifest_size:
+        raise _ManifestDamaged(
+            f"size mismatch: got {len(body)} bytes, expected {pkg.manifest_size}"
+        )
+    zstd = _zstd()
     try:
         raw = _unzstd(body, _MAX_MANIFEST_UNPACKED, f"manifest for {pkg.name}")
-    except _zstd().ZstdError as exc:
-        raise SophonError(f"manifest for {pkg.name} is not a zstd frame: {exc}") from exc
-    files = parse_manifest(raw)
+    except zstd.ZstdError as exc:
+        raise _ManifestDamaged(f"not a valid zstd frame: {exc}") from exc
+    if not _zstd_frame_complete(body):
+        raise _ManifestDamaged("truncated zstd frame")
+    # HoYo's checksum is the MD5 of the unpacked manifest, not of the download (#1938).
+    if pkg.manifest_md5 and hashlib.md5(raw).hexdigest().lower() != pkg.manifest_md5.lower():
+        raise _ManifestDamaged("checksum mismatch")
+    try:
+        files = parse_manifest(raw)
+    except _ProtobufDecodeError as exc:
+        raise _ManifestDamaged(str(exc)) from exc
     if not files and pkg.size > 0:
         # The build says it has data, the manifest lists nothing: applied as the new build,
         # the empty list would prune every file of the install. A package declared empty
         # (size 0) may really be empty.
         raise SophonError(f"the manifest for {pkg.name} lists no files; nothing was changed")
     return files
+
+
+def _load_manifest(
+    pool: download_module.HttpClientPool, pkg: SophonPackage, cancel: Any = None
+) -> list[FileEntry]:
+    last: _ManifestDamaged | None = None
+    for attempt in range(_MANIFEST_ATTEMPTS):
+        if cancel is not None:
+            cancel.raise_if_cancelled()
+        if attempt:
+            download_module.wait(download_module.retry_delay(_MANIFEST_BACKOFF, attempt), cancel)
+            if cancel is not None:
+                cancel.raise_if_cancelled()
+        body = _fetch_bytes(pool, pkg.manifest_url, _MAX_MANIFEST_BYTES, cancel)
+        try:
+            return _decode_manifest(pkg, body)
+        except _ManifestDamaged as exc:
+            last = exc
+    raise SophonError(f"manifest for {pkg.name} was damaged in transit ({last})") from last
 
 
 def _chunk_matches(fh: Any, chunk: ChunkEntry) -> bool:
@@ -708,11 +778,16 @@ def _read_cached_chunk(path: Path, chunk: ChunkEntry) -> bytes | None:
         return None
 
 
+def chunk_url(pkg: SophonPackage, chunk: Any) -> str:
+    """Where one chunk of ``pkg`` is downloaded from."""
+    return f"{pkg.chunk_url}/{chunk.name}{pkg.chunk_suffix}"
+
+
 def _fetch_chunk(
     pool: download_module.HttpClientPool, pkg: SophonPackage, chunk: ChunkEntry, cancel: Any
 ) -> bytes:
     body = _fetch_bytes(
-        pool, f"{pkg.chunk_url}/{chunk.name}", max(chunk.csize, chunk.size) + (1 << 16), cancel
+        pool, chunk_url(pkg, chunk), max(chunk.csize, chunk.size) + (1 << 16), cancel
     )
     return _verify_chunk_body(chunk, body)
 
@@ -1133,7 +1208,7 @@ def predownload_package(
                 token.raise_if_cancelled()
                 body = _fetch_bytes(
                     pool,
-                    f"{pkg.chunk_url}/{chunk.name}",
+                    chunk_url(pkg, chunk),
                     max(chunk.csize, chunk.size) + (1 << 16),
                     token,
                 )

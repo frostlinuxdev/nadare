@@ -25,16 +25,24 @@ from ..core.sources import (
 from . import (
     kuro_news,
 )
-from .direct import GB, DirectBackend, game_subdir, log, publish_game_exports
+from .direct import DirectBackend, game_subdir, log, publish_game_exports
 from .wine import profile_setting
 from .winegame import atomic_write_json
+
+#: What each resource quality takes on disk, GiB, as Kuro's index reports it (#1967).
+WUWA_QUALITY_SIZES = {
+    "sd": int(59.3 * 2**30),
+    "hd": int(82.1 * 2**30),
+    "uhd": int(101.8 * 2**30),
+}
 
 
 class WutheringWavesBackend(DirectBackend):
     kind = "direct-wuwa"
-    #: The runner's WuWa fixes (gamefixes-umu/umu-3513350.py: fonts, no SteamOS/SteamDeck,
-    #: the bitmap flag that ends 3.8's white web pages, one ``-krqlv``) only run under this id;
-    #: with ``0`` they never did (#1334). A profile ``extra_env`` GAMEID still wins.
+    #: The runner's WuWa fixes (gamefixes-umu/umu-3513350.py: fonts, no SteamOS/SteamDeck, one
+    #: ``-krqlv``) only run under this id; with ``0`` they never did (#1334). A profile
+    #: ``extra_env`` GAMEID still wins. Its bitmap flag is Nadare's own now (#1939): the runner
+    #: cannot write it inside the Flatpak, where Proton runs without umu.
     umu_id = "umu-3513350"
     news_source = staticmethod(kuro_news.fetch_wuwa_news)
     official_image_hosts = kuro_news.IMAGE_HOSTS
@@ -50,21 +58,24 @@ class WutheringWavesBackend(DirectBackend):
     #: The game itself, for the launch sheet only: the stub above is never started by
     #: Nadare. Not ``game_process_names``, which also drives Flatpak running detection.
     first_frame_process_names = ("Client-Win64-Shipping.exe",)
-    install_size_hint = int(85.9 * GB)
+    install_size_hint = int(82.1 * 2**30)
     plan_factory = staticmethod(wuwa.resolve)
     supports_predownload = True
     predownload_factory = staticmethod(wuwa.resolve_predownload)
-    # Asked in the install confirm (#990), with the sizes from the option's help.
+    # Asked in the install confirm (#990), with the sizes from Kuro's index (GiB).
     install_choice = "wuwa_quality"
-    install_choice_sizes = {"sd": 58 * 2**30, "hd": 80 * 2**30, "uhd": 99 * 2**30}
+    install_choice_sizes = WUWA_QUALITY_SIZES
     options = DirectBackend.options + (
         Option(
             "wuwa_quality",
             "Resource quality",
             "choice",
-            "The size of the game's textures, as in Kuro's launcher: SD about 58 GiB, HD about "
-            "80 GiB, UHD about 99 GiB. Changing it downloads the missing files on the next "
-            "Update; the folder of the old quality stays until you delete it.",
+            "The size of the game's textures, as in Kuro's launcher: SD about "
+            f"{diskspace.human_size(WUWA_QUALITY_SIZES['sd'])}, HD about "
+            f"{diskspace.human_size(WUWA_QUALITY_SIZES['hd'])}, UHD about "
+            f"{diskspace.human_size(WUWA_QUALITY_SIZES['uhd'])}. Changing it downloads the "
+            "missing files on the next Update; the folder of the old quality stays until you "
+            "delete it.",
             default="hd",
             choices=(("SD", "sd"), ("HD", "hd"), ("UHD", "uhd")),
         ),
@@ -72,7 +83,8 @@ class WutheringWavesBackend(DirectBackend):
             "kuro_token",
             "Kuro download token",
             "text",
-            "Only needed if Kuro rotates the token Nadare ships (see core/sources/wuwa.py).",
+            "Used only when Kuro's current download index cannot be read and Nadare falls "
+            "back to the older one, and only if Kuro rotates the token Nadare ships there.",
             advanced=True,
         ),
     )
@@ -196,6 +208,32 @@ class WutheringWavesBackend(DirectBackend):
         ):
             return super().direct_target()
         return self.install_dir() / self.GAME_EXE
+
+    #: Where Kuro's WebView SDK lives; nothing is written when the game has no such folder.
+    THIRDPARTY = "Client/Binaries/Win64/ThirdParty/KrPcSdk_Global"
+    #: 3.8 and later draw their sign-in and captcha web pages white without this empty file.
+    WEBVIEW_FLAG = f"{THIRDPARTY}/KRSDKRes/KRSDKWebViewOSR/usebitmap.flag"
+
+    def _ensure_sign_in_runtime(self) -> None:
+        """Leave the WebView bitmap flag in place before a launch (#1939).
+
+        The runner's WuWa fix wrote it, but inside the Flatpak Proton runs without umu, and
+        the pages stayed white there. Never written over, and a write error (a read-only
+        folder) must not stop the launch.
+        """
+        super()._ensure_sign_in_runtime()
+        root = self.install_dir()
+        try:
+            if not (root / self.THIRDPARTY).is_dir():
+                return  # no Kuro SDK there: nothing to point the WebView at
+            flag = root / self.WEBVIEW_FLAG
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            with open(flag, "xb"):
+                pass
+        except FileExistsError:
+            pass  # the file is already there: its contents are left as they are
+        except OSError as exc:
+            log.debug("%s: could not write the WebView bitmap flag: %s", self.display_name, exc)
 
     launch_extra_args_before_user = True
 

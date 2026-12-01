@@ -259,16 +259,16 @@ def test_picking_a_smaller_quality_updates_the_space_figure(tmp_path, qapp, monk
 
     def pick_sd_then_accept(dialog):
         seen.append(dialog.summary_text)
-        dialog.choice_combo.setCurrentIndex(0)  # SD, 58 GiB
+        dialog.choice_combo.setCurrentIndex(0)  # SD, 59 GiB
         seen.append(dialog.summary_text)
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(QuickInstallDialog, "exec", pick_sd_then_accept)
     try:
         window._store_install("direct-wuwa")
-        assert "80 GiB" in seen[0]  # the default HD quality
-        assert "58 GiB" in seen[1]
-        assert "needs about 58 GiB free space" not in seen[1]
+        assert "82 GiB" in seen[0]  # the default HD quality
+        assert "59 GiB" in seen[1]
+        assert "needs about 59 GiB free space" not in seen[1]
         assert "needs about as much free space" in seen[1]
         assert started and started[0][1] == "install"
     finally:

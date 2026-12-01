@@ -38,7 +38,7 @@
  "backend.steam.default_display": null,
  "backend.steam.sandbox_default": false,
  "backend.stellasora-yostar.default_display": "x11",
- "backend.stellasora-yostar.sandbox_default": true,
+ "backend.stellasora-yostar.sandbox_default": false,
  "backend.stove-czn.default_display": null,
  "backend.stove-czn.sandbox_default": false,
  "backend.wine.default_display": null,

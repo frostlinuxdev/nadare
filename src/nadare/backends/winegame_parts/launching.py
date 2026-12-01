@@ -22,6 +22,7 @@ from ...core import (
     gamesandbox,
     graphics,
     launch_window,
+    launchargs,
     monitors,
     process,
     protoncmd,
@@ -432,12 +433,7 @@ class LaunchingMixin:
         return target
 
     def _extra_args(self, key: str) -> list[str]:
-        raw = profile_setting(self.ctx.profile, key)
-        if isinstance(raw, str) and raw.strip():
-            return shlex.split(raw)
-        if isinstance(raw, (list, tuple)):
-            return [str(item) for item in raw]
-        return []
+        return launchargs.parse(profile_setting(self.ctx.profile, key))
 
     def _wayland_default(self) -> str:
         """``1`` for native Wayland, ``0`` for XWayland.
@@ -452,7 +448,13 @@ class LaunchingMixin:
             return "0"
         if choice == "wayland":
             return "1"
+        if self._deck_mode():
+            return "1"  # Steam Input and the rotated panel need native Wayland on a Deck
         return "1" if self.default_display == "wayland" else "0"
+
+    def _deck_mode(self) -> bool:
+        deck = getattr(self, "_steam_deck_mode", None)
+        return bool(deck()) if callable(deck) else False
 
     def _display_in_use(self) -> str:
         """The display Proton will really use, as :meth:`_prefix_command` sets it up (#675).
@@ -488,6 +490,8 @@ class LaunchingMixin:
             return "the game's Display setting"
         if "PROTON_ENABLE_WAYLAND" in os.environ:
             return "PROTON_ENABLE_WAYLAND in Nadare's environment"
+        if self._deck_mode():
+            return "Steam Deck mode"
         return "this game's default"
 
     def _runner_facts(self) -> dict:

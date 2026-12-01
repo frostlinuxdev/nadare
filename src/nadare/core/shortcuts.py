@@ -22,9 +22,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from . import atomicfile, gameicons, process, sandbox, steamtools
+from . import artwork, atomicfile, gameicons, process, sandbox, steamgrid, steamtools
+from .logging import get_logger
 from .profilenames import profile_display, short_name
 from .steamtools import config_lock
+
+log = get_logger("shortcuts")
 
 #: Application id under which the Flatpak build is published.
 FLATPAK_ID = "io.github.frostlinuxdev.Nadare"
@@ -370,6 +373,26 @@ def _make_icon(profile: str, profiles: Mapping[str, Mapping[str, Any]] | None) -
         return gameicons.write(profile, data)
     except Exception:  # noqa: BLE001 - an icon is a nicety; the shortcut must still be made
         return None
+
+
+def _write_grid_art(
+    path: Path,
+    profile: str,
+    appid: int,
+    profiles: Mapping[str, Mapping[str, Any]] | None,
+) -> None:
+    """Copy ``profile``'s art into Steam's grid folder (#1953); never fails a shortcut."""
+    data = (profiles or {}).get(profile)
+    if not isinstance(data, Mapping):
+        return
+    try:
+        art = {
+            kind: artwork.resolve_kind(dict(data), kind)
+            for kind in ("cover", "hero", "logo", "header")
+        }
+        steamgrid.write_grid(path, appid, art)
+    except Exception as exc:  # noqa: BLE001 - art is a nicety; the shortcut must still be made
+        log.debug("no Steam grid art for %s: %s", profile, exc)
 
 
 def _entries_in(dirs: list[Path]) -> list[tuple[Path, str]]:
@@ -850,9 +873,13 @@ def add_steam_shortcut(
                 and entry.get("StartDir") == start_dir
                 and (not icon or entry.get("icon") == icon)
             ):
+                # A shortcut made before grid art (#1953) still gets it; ours is rewritten.
+                _write_grid_art(path, profile, _grid_appid(entry), profiles)
                 return False
             # Nadare moved, changed title or came from another install method: repair its own
             # entry instead of adding a duplicate (#899, #W10-F4).
+            # The id Steam knows it by stays, so a new title keeps its art and play time.
+            appid = _pin_appid(entry)
             entry["AppName"] = plain_title
             entry["LaunchOptions"] = launch_options
             entry["Exe"], entry["StartDir"] = exe, start_dir
@@ -862,8 +889,12 @@ def add_steam_shortcut(
             if not backup.exists():
                 backup.write_bytes(path.read_bytes())
             _atomic_write_bytes(path, vdf_dumps(existing), 0o644)
+            _write_grid_art(path, profile, appid, profiles)
             return True
+        appid = steamgrid.shortcut_appid(exe, plain_title)
         record: dict[str, Any] = {
+            # Stored, as Steam reads it: the grid art is named after this id (#1953).
+            "appid": _signed32(appid),
             "AppName": plain_title,
             "Exe": exe,
             "StartDir": start_dir,
@@ -884,6 +915,7 @@ def add_steam_shortcut(
         if path.exists() and not backup.exists():
             backup.write_bytes(path.read_bytes())
         _atomic_write_bytes(path, vdf_dumps(existing), 0o644)
+        _write_grid_art(path, profile, appid, profiles)
         return True
 
 
@@ -896,9 +928,10 @@ def remove_steam_shortcut(shortcuts_vdf: str | os.PathLike[str], profile: str) -
     _read_shortcuts_file(path)
     with config_lock(path):
         existing = _read_shortcuts_file(path)
-        kept = [e for e in existing if _steam_shortcut_profile(e) != profile]
-        if len(kept) == len(existing):
+        removed = [e for e in existing if _steam_shortcut_profile(e) == profile]
+        if not removed:
             return False
+        kept = [e for e in existing if _steam_shortcut_profile(e) != profile]
         if steam_running():
             raise ShortcutError(
                 f"Steam is running, so the Steam shortcut in {path} was not removed: close Steam "
@@ -908,6 +941,8 @@ def remove_steam_shortcut(shortcuts_vdf: str | os.PathLike[str], profile: str) -
         if not backup.exists():
             backup.write_bytes(path.read_bytes())
         _atomic_write_bytes(path, vdf_dumps(kept), 0o644)
+        for entry in removed:
+            steamgrid.remove_grid(path, _grid_appid(entry))
         return True
 
 
@@ -997,6 +1032,7 @@ def refresh_steam_shortcuts(
             kept: list[dict[str, Any]] = []
             changed = False
             gone: list[str] = []
+            old_ids: list[tuple[int, dict[str, Any], str | None]] = []  # grid art to move (#1953)
             for entry in existing:
                 profile = _steam_shortcut_profile(entry)
                 if profile is None:
@@ -1005,7 +1041,9 @@ def refresh_steam_shortcuts(
                 if profile not in profiles:
                     changed = True
                     gone.append(profile)
+                    old_ids.append((_grid_appid(entry), entry, None))
                     continue
+                old_ids.append((_pin_appid(entry), entry, profile))
                 if orphans_only:
                     if can_repair and _program_missing(_steam_exe(entry)):
                         _point_at(entry, profile, argv)
@@ -1044,7 +1082,45 @@ def refresh_steam_shortcuts(
                 continue
             updated.append(path)
             removed.extend(f"{profile} ({path})" for profile in gone)
+            _move_grid_art(path, old_ids, profiles)
     return {"updated": updated, "removed": removed, "warnings": warnings}
+
+
+def _grid_appid(entry: Mapping[str, Any]) -> int:
+    """The id Steam names this shortcut's art by: its stored ``appid`` (Steam writes one in,
+    and may pick its own), else the crc Steam computes from ``Exe`` and ``AppName``."""
+    stored = entry.get("appid")
+    if isinstance(stored, int) and not isinstance(stored, bool) and stored:
+        return stored & 0xFFFFFFFF
+    return steamgrid.shortcut_appid(str(entry.get("Exe") or ""), str(entry.get("AppName") or ""))
+
+
+def _pin_appid(entry: dict[str, Any]) -> int:
+    """Store the entry's current id before its title or program changes, and return it."""
+    appid = _grid_appid(entry)
+    entry["appid"] = _signed32(appid)
+    return appid
+
+
+def _signed32(value: int) -> int:
+    """``value`` as the signed 32-bit int binary VDF stores."""
+    value &= 0xFFFFFFFF
+    return value - (1 << 32) if value >= 1 << 31 else value
+
+
+def _move_grid_art(
+    path: Path,
+    old_ids: list[tuple[int, dict[str, Any], str | None]],
+    profiles: Mapping[str, Mapping[str, Any]],
+) -> None:
+    """Follow entries whose appid changed with their grid art; drop a removed entry's art."""
+    for old, entry, profile in old_ids:
+        new = _grid_appid(entry)
+        if profile is not None and new == old:
+            continue
+        steamgrid.remove_grid(path, old)
+        if profile is not None:
+            _write_grid_art(path, profile, new, profiles)
 
 
 def _steam_exe(entry: Mapping[str, Any]) -> str | None:

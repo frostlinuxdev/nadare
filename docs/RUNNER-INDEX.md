@@ -78,7 +78,7 @@ never falls back to GitHub's `.sha512sum` for a pin that came from this file.
    The script prints this command. Keep the body byte-for-byte as written: the signature covers
    those bytes, not a reformatted copy.
 4. Copy `runners.json` and `runners.json.asc` to the index root and publish the index only on
-   the user's go. There is no automatic publisher for this file.
+   a maintainer's go. There is no automatic publisher for this file.
 5. If the pin should only reach newer apps, pass `--min-nadare` with the first Nadare version
    whose built-in floor is not newer than the new tag. `min_nadare` is compared with the running
    app's version; older apps keep their own pin.

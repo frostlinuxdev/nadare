@@ -92,6 +92,33 @@ def versions_equal(recorded: object, current: str) -> bool:
     return bool(sep) and recorded == base
 
 
+def _dotted(version: object) -> tuple[int, ...] | None:
+    """The plain dotted number before any ``+suffix`` (``v3.8.0+hd-3.8.1`` -> ``(3, 8, 0)``)."""
+    if not isinstance(version, str):
+        return None
+    base = version.strip().partition("+")[0].strip()
+    if base[:1] in ("v", "V"):
+        base = base[1:]
+    parts = base.split(".")
+    if not base or not all(part.isdigit() for part in parts):
+        return None
+    numbers = [int(part) for part in parts]
+    while len(numbers) > 1 and numbers[-1] == 0:
+        numbers.pop()
+    return tuple(numbers)
+
+
+def version_older(candidate: object, installed: object) -> bool:
+    """Whether ``candidate`` is certainly an older version than ``installed`` (#1960).
+
+    Only plain dotted numbers are compared (a ``+suffix`` is ignored, so ``3.8.0+hd-3.8.1``
+    counts as 3.8.0). Anything else, or the same base, is ``False``: an unreadable version
+    is never taken for a downgrade.
+    """
+    old, new = _dotted(candidate), _dotted(installed)
+    return old is not None and new is not None and old < new
+
+
 __all__ = [
     "CZN_GAME_SUBDIR",
     "CZN_SERVICE",
@@ -101,5 +128,6 @@ __all__ = [
     "read_czn_version",
     "read_install_version",
     "read_version_record",
+    "version_older",
     "versions_equal",
 ]

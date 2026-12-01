@@ -58,7 +58,7 @@ def test_the_dialog_offers_the_choice_with_sizes_and_follows_it(qapp):
         assert dialog.choice_value == "hd"
         combo.setCurrentIndex(0)
         assert picked[-1] == "sd" and dialog.choice_value == "sd"
-        assert "about 58 GiB" in dialog.summary_label.text()
+        assert "about 59 GiB" in dialog.summary_label.text()
     finally:
         dialog.deleteLater()
 

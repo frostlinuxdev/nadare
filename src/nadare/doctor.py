@@ -15,7 +15,7 @@ import os
 import threading
 from typing import Any
 
-from .core import paths, tls
+from .core import fdlimit, paths, tls
 from .core.backends import BackendError
 from .core.config import Config
 
@@ -134,6 +134,24 @@ def _print_sandbox_status() -> None:
         print(f"Sandbox: unavailable, bubblewrap cannot start here ({located.why})")
     else:
         print("Sandbox: unavailable, bubblewrap is not installed and no game runtime yet")
+
+
+def _print_steam_runtime_info() -> None:
+    """Save the Steam Runtime's own report and name the file (#1944).
+
+    A missing runtime, a missing tool or a timeout is a skipped line, never a
+    doctor failure: the rest of the report is still what support needs.
+    """
+    from .core import steamrt
+
+    try:
+        saved = steamrt.save_report()
+    except steamrt.Skipped as exc:
+        print(f"Steam Runtime info: skipped ({exc})")
+    except Exception as exc:  # noqa: BLE001 - a diagnostic must never fail the command
+        print(f"Steam Runtime info: skipped ({exc or type(exc).__name__})")
+    else:
+        print(f"Steam Runtime info: {saved}")
 
 
 def _run_doctor(config: Config, args: argparse.Namespace | None = None) -> int:
@@ -396,6 +414,9 @@ def _doctor_report(
             for line in userns.install_command().splitlines():
                 print(f"    {line}")
     _print_sandbox_status()
+    _print_steam_runtime_info()
+    print(fdlimit.ntsync_line())
+    print(fdlimit.nofile_line())
     from .core import holds as _holds
 
     hold_line = _holds.system_check_line()

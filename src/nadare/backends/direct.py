@@ -130,8 +130,7 @@ class DirectBackend(WineGameBackend):
         """Hook run first in every Install/Update/Repair sync (WuWa records its tiers)."""
 
     def _direct_extra_plan(self, plan: directdl.Plan) -> directdl.Plan | None:
-        """A plan to sync once before the file plan (BPSR: the whole-game zip on a fresh
-        install). ``None`` means the file plan alone."""
+        """A plan synced before the file plan (BPSR: the zip on a fresh install), or ``None``."""
         return None
 
     def _direct_file_check_hashes(self, extra: directdl.Plan | None) -> bool:
@@ -386,7 +385,7 @@ class DirectBackend(WineGameBackend):
             log.debug("%s: could not remove leftover state: %s", self.display_name, exc)
 
     def _leftovers_on_disk(self, names: Iterable[str]) -> list[str]:
-        """The names still present; a link counts, since deleting one never follows it."""
+        """The names still present; a link counts (never followed), a real folder not (#1797)."""
         root = self.install_dir()
         found: list[str] = []
         for name in names:
@@ -394,7 +393,7 @@ class DirectBackend(WineGameBackend):
                 path = root / directdl.safe_relative_path(name)
             except directdl.DirectError:
                 continue
-            if os.path.lexists(path):
+            if os.path.lexists(path) and not (path.is_dir() and not path.is_symlink()):
                 found.append(name)
         return found
 
@@ -494,7 +493,7 @@ class DirectBackend(WineGameBackend):
 
     def _refresh_predownload_state(self) -> None:
         """Refresh the next-version notice; a background check only ever logs."""
-        if self.predownload_factory is None:
+        if self.predownload_factory is None or self._steam_managed():
             return
         record = self._read_version_file()
         target = self.direct_target()
@@ -524,7 +523,7 @@ class DirectBackend(WineGameBackend):
             log.debug("%s: predownload check failed: %s", self.display_name, exc)
             return
         try:
-            if plan is None:
+            if plan is None or self._plan_is_older(plan.version):  # a stale index (#1960)
                 self._write_predownload_state(None, False)
             else:
                 plan_id = _plan_identity(plan)
@@ -683,6 +682,7 @@ class DirectBackend(WineGameBackend):
     def predownload(self) -> dict[str, Any]:
         """Fetch the next version into its cache while the game stays playable."""
         self.ctx.cancel.raise_if_cancelled()
+        self._refuse_if_steam_managed()
         if self.predownload_factory is None:
             raise BackendError(f"{self.display_name} has no predownload")
         target = self.direct_target()
@@ -694,7 +694,7 @@ class DirectBackend(WineGameBackend):
                 plan = type(self).predownload_factory(None, **self.plan_kwargs())
         except directdl.DirectError as exc:
             raise BackendError(f"{self.display_name}: {exc}") from exc
-        if plan is None or str(plan.version) == str(record["version"]):
+        if plan is None or self._plan_not_newer(plan.version):
             raise BackendError(f"{self.display_name}: no predownload is offered right now")
         cache = self._predownload_cache(plan.version)
         self._remove_other_predownload_caches(cache)
@@ -753,9 +753,11 @@ class DirectBackend(WineGameBackend):
 
     def _sync_direct(self) -> dict[str, Any]:
         self._refuse_if_running("installing, updating or repairing it")
+        self._refuse_if_no_space()  # cached publisher figures (#1966)
         self._before_sync()
         self._pin_notes: list[str] = []
         plan = self._load_manifest()
+        self._refuse_downgrade(plan.version)  # before the marker: a refused plan changes nothing
         chunk_cache = self._predownload_cache_for(plan)
         from ..core.events import Event  # local: threading.Event is used below too
 
@@ -763,10 +765,9 @@ class DirectBackend(WineGameBackend):
             self.ctx.emit(Event("step", f"{self.display_name}: {note}"))
         workers = directdl.worker_cap(plan, profile_value(self.ctx.profile, "download_workers"))
         marker = self._install_marker_path()
-        # An install that finished before (a version is recorded, no marker) stays usable if an
-        # update fails before it replaced anything. Once a file was replaced, files may already have
-        # been replaced one by one (there is no rollback), so the marker stays and the page says
-        # RESUME instead of promising the old version still works (#856).
+        # An install that finished before (a version recorded, no marker) stays usable if an update
+        # fails before replacing anything. Once a file was replaced (there is no rollback), the
+        # marker stays and the page says RESUME, not that the old version still works (#856).
         record = self._read_version_file()
         was_complete = not marker.exists() and record is not None
         # Say what this sync is, so a restart after it stops can too (#831); resuming an
@@ -960,7 +961,7 @@ class DirectBackend(WineGameBackend):
         after WuWa 3.8.0). Only a complete install whose version is the published one is
         tidied, never while the game runs or another operation holds it.
         """
-        if not self.tidies_retired or not self._tidy_allowed():
+        if not self.tidies_retired or self._steam_managed() or not self._tidy_allowed():
             return
         record = self._read_version_file()
         if record is None or self._install_incomplete():
@@ -1027,8 +1028,9 @@ class DirectBackend(WineGameBackend):
     def _remove_retired(self, plan: directdl.Plan, retired: tuple[str, ...]) -> None:
         """Remove files the publisher retired: from this update's patch list, and any an
         earlier update left behind that Kuro's older lists name (#1252). Never fails the sync."""
-        names = set(retired)
+        names, installed = set(retired), self._installed_files()
         try:
+            names.update(installedfiles.dropped(self, installed, plan))  # no list names it (#1825)
             scan = kuropatch.retired_scan(plan, self.install_dir(), self._patch_fetch)
             names.update(scan.names)
             names = set(self._tidy_names(names))
@@ -1037,9 +1039,7 @@ class DirectBackend(WineGameBackend):
         except Exception as exc:  # noqa: BLE001 - a cleanup problem is only logged
             self.info(f"{self.display_name}: could not check for left-over files ({exc})")
         # A dropped file the player changed is not removed by name (#1837).
-        removable, kept = installedfiles.split_changed(
-            self.install_dir(), sorted(names), self._installed_files()
-        )
+        removable, kept = installedfiles.split_changed(self.install_dir(), sorted(names), installed)
         if kept:
             self.info(installedfiles.kept_note(self.display_name, kept))
         names = set(removable)

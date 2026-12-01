@@ -23,6 +23,16 @@ from nadare import app
 from nadare.core import backends, patches, patchops, patchspecs
 from nadare.core.config import Config
 
+
+@pytest.fixture(autouse=True)
+def _kibotl_not_retired(monkeypatch):
+    """These tests use KiboTL's id for the generic overlay switch; KiboTL itself is retired
+    (12-01, #2054), so lift that here."""
+    from nadare.core import patchspecs
+
+    monkeypatch.setattr(patchspecs, "RETIRED", {})
+
+
 OLD, NEW = "3219598", "3273853"
 
 
@@ -48,6 +58,19 @@ def test_azur_build_is_the_highest_manifest_number(tmp_path):
 def test_azur_build_reads_the_shipped_manifests_before_any_hot_update(tmp_path):
     _manifest(tmp_path, "default_package", OLD, base="AzurPromiliaJP_Data/StreamingAssets/.res")
     assert patchspecs.installed_build("azurpromilia-jp-yostar", tmp_path) == OLD
+
+
+def test_a_fresh_download_has_no_readable_build(tmp_path):
+    """The real 0.1.0b28 case: Yostar's fresh download (resource build 3075915) keeps its manifests
+    straight in ``StreamingAssets/.res/<pkg>/``, not in a ``ManifestFiles`` folder, and has no
+    ``AzurPromiliaJP_Data/.res`` yet. The build must stay unknown there: a build number would make
+    apply() say "made for another build" instead of "press Launch once" (#1933)."""
+    for pkg in ("default_package", "raw_base_package", "raw_nostreaming_package"):
+        folder = tmp_path / "AzurPromiliaJP_Data/StreamingAssets/.res" / pkg
+        folder.mkdir(parents=True)
+        for ext in ("bytes", "hash", "version"):
+            (folder / f"0release_{pkg}_3075915.{ext}").write_bytes(b"m")
+    assert patchspecs.installed_build("azurpromilia-jp-yostar", tmp_path) is None
 
 
 @pytest.mark.parametrize(
@@ -201,6 +224,7 @@ def test_update_after_the_game_updated_itself_names_both_builds(built):
 def test_state_is_undone_when_the_game_moved_to_another_build(built):
     backend = built["backend"]
     patchops.apply(backend, PATCH_ID)
+    backend.update()  # the update rewrote the patched file (left in place: "partial", #2039)
     built["build"]["now"] = NEW
     assert patchops.state(backend, PATCH_ID) == "undone"
     # A newer pin for the old build does not make it "outdated": updating cannot help.
@@ -253,6 +277,7 @@ def test_remove_after_the_game_moved_on_keeps_the_new_files(built):
 def test_cli_status_names_both_builds(built, tmp_path, monkeypatch, capsys):
     backend = built["backend"]
     patchops.apply(backend, PATCH_ID)
+    backend.update()
     built["build"]["now"] = NEW
     cfg_path = tmp_path / "config.json"
     config = Config.load(cfg_path)
@@ -332,6 +357,82 @@ def test_the_window_passes_the_build_note(tmp_path, monkeypatch):
         text = window.game.patch_note.text()
         assert not window.game.patch_note.isHidden()
         assert OLD in text and NEW in text
+    finally:
+        window.close()
+        window.deleteLater()
+        app_.processEvents()
+
+
+def test_the_switch_is_hidden_when_the_pin_is_for_another_build_and_nothing_is_applied(view):
+    # #2022 parked: a pin made for another build cannot be turned on, so the page does not
+    # offer a dead switch and its note.
+    from nadare.core.backends import Status
+
+    view.set_profile("azur", {"backend": "azurpromilia-jp-yostar"})
+    view.set_status(Status(state="installed"))
+    view.set_patch(False, note="The game updated itself.")
+    assert view.patch_switch.isHidden()
+    assert view.patch_note.isHidden()
+    assert view.patch_update_btn.isHidden()
+
+
+def test_the_switch_stays_while_the_old_patch_is_still_recorded(view):
+    # Still recorded: the switch stays so the patch can be turned off.
+    from nadare.core.backends import Status
+
+    view.set_profile("azur", {"backend": "azurpromilia-jp-yostar"})
+    view.set_status(Status(state="installed"))
+    view.set_patch(True, note="The game updated itself.")
+    assert not view.patch_switch.isHidden()
+    assert not view.patch_note.isHidden()
+
+
+def test_the_switch_shows_when_the_pin_matches_the_install(view):
+    from nadare.core.backends import Status
+
+    view.set_profile("azur", {"backend": "azurpromilia-jp-yostar"})
+    view.set_status(Status(state="installed"))
+    view.set_patch(False)
+    assert not view.patch_switch.isHidden()
+
+
+def test_another_games_note_does_not_hide_the_next_games_switch(view):
+    from nadare.core.backends import Status
+
+    view.set_profile("azur", {"backend": "azurpromilia-jp-yostar"})
+    view.set_status(Status(state="installed"))
+    view.set_patch(False, note="The game updated itself.")
+    view.set_profile("azur-2", {"backend": "azurpromilia-jp-yostar"})
+    view.set_status(Status(state="installed"))
+    assert not view.patch_switch.isHidden()
+    assert view.patch_note.isHidden()
+
+
+def test_the_window_hides_the_switch_for_another_build_without_a_record(tmp_path, monkeypatch):
+    pytest.importorskip("PyQt6")
+    from PyQt6.QtWidgets import QApplication
+
+    from nadare.core import holds
+    from nadare.core.backends import Status
+    from nadare.gui.main_window import MainWindow
+
+    app_ = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("NADARE_INDEX_BASE", "")
+    monkeypatch.setattr(holds, "load", lambda *a, **k: [])
+    install_dir = tmp_path / "game"
+    install_dir.mkdir()
+    (install_dir / "AzurPromiliaJP.exe").write_bytes(b"stub")
+    _manifest(install_dir, "default_package", OLD)  # the pin is for NEW
+    config = Config.load(tmp_path / "config.json")
+    config.profiles["azur"] = {"backend": "azurpromilia-jp-yostar", "install_dir": str(install_dir)}
+    window = MainWindow(config)
+    try:
+        window._current_profile = "azur"
+        window.game.set_profile("azur", config.profiles["azur"])
+        window.game.set_status(Status(state="installed"))
+        window._sync_patch("azur")
+        assert window.game.patch_switch.isHidden()
+        assert window.game.patch_note.isHidden()
     finally:
         window.close()
         window.deleteLater()

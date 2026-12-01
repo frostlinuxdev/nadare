@@ -111,6 +111,11 @@ class ConfirmMixin:
             return False
         if operation == "repair" and not self._confirm_repair(profile):
             return False
+        if operation == "login":
+            from ..signin_offer import confirm_signin
+
+            if not confirm_signin(self, self.config, profile):
+                return False
         return True
 
     def _confirm_hold(self, profile: str) -> bool:
@@ -274,7 +279,11 @@ class ConfirmMixin:
         if checked is not None:
             space, path = checked
             where = str(path)
-            if core_backends.install_choice(kind) is not None:
+            live = getattr(backend, "published_install_sizes", None)
+            sizes = live() if callable(live) else None
+            if sizes is not None and sizes[0] > 0:
+                size, space = sizes  # the resolved plan the background check weighed (#1967)
+            elif core_backends.install_choice(kind) is not None:
                 size = space  # the profile's quality, not the generic hint, is the download
         show_unofficial = core_backends.unofficial_notice(kind) and not self._unofficial_accepted()
         notice = (self._notice_for(profile) or "") if self._needs_notice(profile) else ""

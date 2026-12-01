@@ -12,11 +12,19 @@ returns plain items in the :mod:`nadare.core.news` shape.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
-from ..core.news import NewsError, NewsResult, http_get_json
+from ..core.news import (
+    NewsError,
+    NewsResult,
+    expiry_ms,
+    feed_summary,
+    http_get_json,
+    is_expired,
+)
 
 #: Public news list API (no auth, no browser impersonation).
 API = "https://arknights.global/api/resource/news/list"
@@ -130,14 +138,18 @@ def _item(
     # The site's own label ("Events") beats the raw type ("activity").
     category = str(raw.get("typeLabel") or "").strip()
     category = category or str(raw.get("type") or "").strip().title()
+    # Stella Sora sends plain text in ``description``; Arknights sends HTML in ``content``.
+    summary = feed_summary(raw.get("description")) or feed_summary(raw.get("content"))
     return {
         "id": news_id,
         "title": title,
-        "summary": "",
+        "summary": summary,
         "category": category,
         "published_at": published,
         "image": image_url(raw),
         "url": _article_url(raw, news_id, link_hosts, article_url),
+        # Arknights ends events with ``offlineTime`` (0 = never); Stella Sora has none.
+        "expires_at": expiry_ms(raw.get("offlineTime")),
     }
 
 
@@ -169,10 +181,11 @@ def _fetch(
     if not isinstance(rows, list):
         raise NewsError(f"missing {name} news rows")
 
+    now_ms = int(time.time() * 1000)
     collected: list[dict[str, Any]] = []
     for raw in rows:
         item = _item(raw, link_hosts, article_url)
-        if item is not None:
+        if item is not None and not is_expired(item, now_ms):  # ended events skip the cap
             collected.append(item)
 
     seen: set[str] = set()

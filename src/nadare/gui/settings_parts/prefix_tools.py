@@ -27,6 +27,7 @@ from ...core import process as process_core
 from ...core import relink as relink_core
 from ...core.backends import create as create_backend
 from ...core.config import Config
+from .. import i18n
 from ..found_copies import FoundCopiesDialog
 from ..library_picker import resolve_other_folder
 from ..workers import CallTask
@@ -129,6 +130,33 @@ class PrefixToolsMixin:
             if not self._game_idle
             else "Use this after moving the game's Wine prefix folder yourself. "
             "Nothing is copied or deleted."
+        )
+        # The Prefix tools start a program in the prefix, so they wait for the same answer.
+        for button in self._prefix_tool_buttons.values():
+            button.setEnabled(self._game_idle)
+
+    def _run_prefix_tool(self, tool: str) -> None:
+        """Run one fixed Windows tool in this game's prefix, off the GUI thread (#1944).
+
+        The backend repeats the running/operation checks itself; this is only the
+        place that starts the blocking call without freezing the window.
+        """
+        config, name = self._config, self._profile
+        if config is None or not name or name not in config.profiles:
+            return
+        task = CallTask(lambda: create_backend(name, config).run_prefix_tool(tool))
+        # A bound method, so Qt drops the connection if the page is destroyed meanwhile.
+        task.signals.failed.connect(self._prefix_tool_failed)
+        QThreadPool.globalInstance().start(task)
+
+    def _prefix_tool_failed(self, message: str) -> None:
+        """Say why the tool did not start; the worker reports a message, never a traceback."""
+        if sip.isdeleted(self):
+            return
+        QMessageBox.warning(
+            self,
+            i18n.tr("Prefix tools"),
+            str(message) or i18n.tr("The tool could not start."),
         )
 
     def _choose_found_copy(self, name: str, copies: list[gamefinder.Copy]):

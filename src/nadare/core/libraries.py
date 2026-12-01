@@ -126,7 +126,7 @@ def library_of(folder: str | os.PathLike[str]) -> Path:
 
     Usually the folder itself (games go in ``<folder>/Nadare/<Game>``). The ``Nadare`` folder
     of a library means that library: picking where the games already are must not give
-    ``<library>/Nadare/Nadare/<Game>`` (maintainer, 2026-11-11).
+    ``<library>/Nadare/Nadare/<Game>``.
     """
     path = Path(os.path.normpath(os.path.expanduser(str(folder))))
     # Only when the parent may be a library: ``~/Nadare`` stays a library of its own (home

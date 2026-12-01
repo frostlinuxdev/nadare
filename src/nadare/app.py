@@ -21,8 +21,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import __version__, launchnotice
-from .core import channel, flatpakreport, i18n, operation_policy, paths, tls, vkprobe
+from . import __version__, external_cli, launchnotice, login_paste
+from .core import channel, fdlimit, flatpakreport, i18n, operation_policy, paths, tls, vkprobe
 from .core import logging as nadare_logging
 from .core.backends import BackendError, BackendNotInstalled, BackendUnsupported
 from .core.backends import create as create_backend
@@ -171,6 +171,7 @@ def _make_printer(quiet: bool = False):
         }.get(event.kind, event.kind)
         print(f"[{prefix}] {line}", flush=True)
         _print_qr(event)
+        login_paste.print_ask(event)
 
     return printer
 
@@ -271,6 +272,8 @@ def build_parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="start even when the maintainers marked this game dangerous",
             )
+        if command == "verify":
+            sp.add_argument("--quick", action="store_true", help="compare file sizes only")
         if command == "remake-prefix":
             sp.add_argument(
                 "--yes",
@@ -278,8 +281,7 @@ def build_parser() -> argparse.ArgumentParser:
                 help="confirm rebuilding the prefix (game files are kept)",
             )
         if command == "patch":
-            sp.add_argument("action", choices=("status", "apply", "update", "remove"))
-            sp.add_argument("--id", default=None, help="the patch id (default: the only one)")
+            external_cli.add_patch_arguments(sp)
         if command == "list":
             sp.add_argument("--json", action="store_true", help="machine-readable output")
         if command == "doctor":
@@ -301,6 +303,7 @@ def build_parser() -> argparse.ArgumentParser:
                 "-o", "--output", type=Path, default=None, help="write report to this file"
             )
             sp.add_argument("--stdout", action="store_true", help="print only the report")
+
 
     art = sub.add_parser(
         "fetch-art", description="download cached cover art for a profile"
@@ -510,13 +513,17 @@ def _operation_lock(command: str, name: str, action: str | None = None):
             "apply": "apply_patch",
             "update": "update_patch",
             "remove": "remove_patch",
+            **external_cli.LOCK_OPERATIONS,
         }.get(action or "", "status")
     return operation_policy.operation_lock(command, name)
 
 
 def _run_patch(args: argparse.Namespace, backend: Any, name: str, printer: Any) -> int:
-    """``nadare patch status|apply|update|remove`` (#1866)."""
+    """``nadare patch status|apply|update|remove`` (#1866), plus ``external-*``."""
     from .core import patchops
+
+    if args.action.startswith("external-"):
+        return external_cli.run(args, backend, name, printer)
 
     specs = patchops.offered(backend)
     if not specs:
@@ -644,6 +651,7 @@ def _run_backend_command(
         return 0
     if command == "update":
         backend.update()
+        external_cli.warn_if_undone(backend)
         return 0
     if command == "predownload":
         if callable(getattr(backend, "predownload", None)):
@@ -653,11 +661,13 @@ def _run_backend_command(
     if command == "repair":
         with operation_policy.preflight("repair", backend, name=name, adapter="cli"):
             backend.repair()
+        external_cli.warn_if_undone(backend)
         return 0
     if command == "remake-prefix":
         backend.remake_prefix()
         return 0
     if command == "login":
+        login_paste.start_reader(backend, name)
         backend.login()
         return 0
     if command == "stop":
@@ -677,8 +687,11 @@ def _run_backend_command(
             # Mid-install files are missing by design; "integrity check failed ... Run: nadare
             # install" would send the user into the busy error (r3b07 F2).
             raise BackendError(process.OPERATION_BUSY.format(name=name))
+        quick = bool(getattr(args, "quick", False))
+        if quick and not getattr(backend, "quick_check", False):
+            raise BackendError(f"{name} has no quick check; run: nadare verify -p {name}")
         try:
-            report = backend.verify()
+            report = backend.verify(quick=True) if quick else backend.verify()
         except BackendError as exc:
             if isinstance(exc, BackendNotInstalled):
                 raise BackendError(
@@ -1030,6 +1043,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     nadare_logging.setup(level=logging.DEBUG if args.verbose else logging.INFO)
     warn_if_root()
     tls.setup()
+    fdlimit.raise_nofile()  # the games inherit it (#1945)
     try:
         paths.ensure_dirs()
     except OSError as exc:
@@ -1083,6 +1097,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             return 2
         return run_gui(config, profile=profile)
 
+
     if args.command == "list":
         try:
             return _run_list(args, config)
@@ -1100,7 +1115,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             return 1
 
     if args.command == "report":
-        from .core.report import build_report
+        from .core.report import build_report, print_to_stdout
 
         report = build_report(
             config.data,
@@ -1109,23 +1124,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             config_path=config.path,
         )
         if args.stdout:
-            try:
-                print(report)
-                sys.stdout.flush()
-            except BrokenPipeError:
-                # A reader such as `| head` closed the pipe. Redirect stdout to /dev/null so the
-                # interpreter's final flush does not print an "Exception ignored" either.
-                try:
-                    devnull = os.open(os.devnull, os.O_WRONLY)
-                    try:
-                        os.dup2(devnull, sys.stdout.fileno())
-                    finally:
-                        os.close(devnull)
-                except (OSError, ValueError, AttributeError):
-                    try:
-                        sys.stdout = open(os.devnull, "w", encoding="utf-8")
-                    except OSError:
-                        pass
+            print_to_stdout(report)
             return 0
         target = args.output or Path.cwd() / (
             f"nadare-report-{args.profile or config.active or 'system'}-"

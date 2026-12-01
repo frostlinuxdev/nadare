@@ -719,8 +719,8 @@ class NikkeBackend(LauncherBackend):
         self._update_client_direct()
         return {}
 
-    def verify(self) -> dict[str, Any]:
-        report = super().verify()
+    def verify(self, quick: bool = False) -> dict[str, Any]:
+        report = super().verify(quick=quick)
         if not self._launcherless_wanted():
             return report
         ok = self._managed_client_ok()
@@ -1275,7 +1275,7 @@ class NikkeBackend(LauncherBackend):
         # Log in runs the game's own INTL service: it needs the launcher installed.
         result.data["can_login"] = result.state != "not_installed"
         # Log in is the Google sign-in only (a Level Infinite account signs in once in the
-        # launcher), so the button says which one it is (maintainer, 2026-11-11).
+        # launcher), so the button says which one it is.
         result.data["login_label"] = "Log in with Google"
         self._client_update_status(result)
         self._tray_hint(result)

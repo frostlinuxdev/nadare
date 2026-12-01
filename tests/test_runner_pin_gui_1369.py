@@ -7,6 +7,8 @@ pin lands the line in the window. Nothing here changes a profile or a running ga
 """
 from __future__ import annotations
 
+import contextlib
+
 from _gui_smoke_helpers import (  # noqa: F401 - helpers and pytest fixtures, found by name
     _collect_garbage_between_tests,
     _empty_config,
@@ -26,6 +28,10 @@ class _Config:
         self.data = {"check_updates": True}
         self.profiles = profiles or {}
         self.notice = None
+
+    @contextlib.contextmanager
+    def locked(self):
+        yield
 
 
 class _Signal:
@@ -223,3 +229,17 @@ def test_startup_refreshes_recommendations_before_the_first_game(monkeypatch):
     window = _Window(_Config())
     CleanupMixin._start_runner_prefetch(window)
     assert calls == [{}]
+
+
+def test_the_start_up_prefetch_is_told_the_settings(monkeypatch):
+    """Steam Deck mode is a setting: prefetch needs it to pick the runner (b29 final review 2)."""
+    seen = {}
+
+    def fake_prefetch(profiles, *, settings=None, **_kw):
+        seen["settings"] = settings
+        return []
+
+    monkeypatch.setattr(runners, "prefetch", fake_prefetch)
+    window = _Window(_Config())
+    window._run_runner_prefetch({"g": {"backend": "wine"}}, settings={"steam_deck_mode": False})
+    assert seen["settings"] == {"steam_deck_mode": False}

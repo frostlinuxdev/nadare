@@ -12,6 +12,7 @@ import logging
 from ...core import (
     download,
     runners,
+    steamdeck,
 )
 from ...core.backends import (
     BackendError,
@@ -51,8 +52,17 @@ class RunnerMixin:
         if rid in runners.RUNNERS:
             return rid
         if not rid and self._default_runner_applies():
-            return runners.default_family(getattr(self, "kind", None))
+            return runners.default_family(
+                getattr(self, "kind", None), deck_mode=self._steam_deck_mode()
+            )
         return None
+
+    def _steam_deck_mode(self) -> bool:
+        """Steam Deck mode applies to this game (a Deck, the setting on, not a kept kind)."""
+        config = getattr(getattr(self, "ctx", None), "config", None)
+        data = getattr(config, "data", None)
+        kind = getattr(self, "kind", None)
+        return steamdeck.applies(data if isinstance(data, dict) else {}, kind)
 
     def _ensure_default_runner(self, *, strict: bool) -> None:
         """Reuse the pinned build of the wanted family, or download it once.

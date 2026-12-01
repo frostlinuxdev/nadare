@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Report a problem carries what helps fix a game, not a description of the whole machine.
 
-Maintainer, 2026-11-11: "way too much info, mainly the system specs". The GPU line was the full
+The report said far too much, mainly about the system. The GPU line was the full
 ``lspci`` (every PCI device: chipset, USB, Wi-Fi, SSD models, network card); the report named every
 other game with logs and when they ran; free space to the byte; the timezone; the AppImage path.
 """

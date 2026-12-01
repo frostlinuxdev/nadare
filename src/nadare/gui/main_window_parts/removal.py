@@ -252,6 +252,7 @@ class RemovalMixin:
             if warnings:
                 QMessageBox.warning(self, "Remove game", "\n".join(warnings))
             return
+        removed_kind = str((self.config.profiles.get(profile) or {}).get("backend") or "")
         self.controller.forget(profile)
         self._forget_found_copy(profile)
         self._snapshots.pop(profile, None)
@@ -289,6 +290,10 @@ class RemovalMixin:
             )
         if warnings:
             QMessageBox.warning(self, "Remove game", "\n".join(warnings))
+        if not kept and not save_error:
+            from ..signin_offer import after_removal
+
+            after_removal(self, self.config, removed_kind)
 
     def _on_remove_failed(self, profile: str, message: str) -> None:
         self._busy.pop(profile, None)

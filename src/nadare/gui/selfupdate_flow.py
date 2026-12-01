@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import weakref
 from pathlib import Path
 from typing import Any
 
-from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
+from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal, pyqtSlot
 
 from ..core import selfupdate
 from ..core.events import Cancel, Cancelled, Event
@@ -23,13 +24,29 @@ log = logging.getLogger(__name__)
 
 
 class _Signals(QObject):
-    """Owned by the flow, never by a task: Qt destroys a finished runnable on a pool thread."""
+    """Owned by the flow, kept out of its parent/child tree.
+
+    It must outlive the flow's C++ object: a task may be between the signal lookup and the
+    emit when the window closes, and that emit must not run on freed memory (#1980).
+    """
 
     progress = pyqtSignal(object, object)  # bytes done, bytes total (0 when unknown); not 32-bit
     installed = pyqtSignal(object)  # Path of the new AppImage
     failed = pyqtSignal(str)
     cancelled = pyqtSignal()
     finished = pyqtSignal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        #: The token of the update in progress, cancelled when the flow is destroyed.
+        self.live: list[Cancel] = []
+
+    @pyqtSlot()
+    def cancel_live(self) -> None:
+        """Connected to the flow's ``destroyed``: a decorated slot of a live QObject, not a
+        lambda, since PyQt can crash calling a Python proxy while the flow is collected."""
+        for token in self.live:
+            token.cancel()
 
 
 class _Task(QRunnable):
@@ -38,7 +55,9 @@ class _Task(QRunnable):
         self._info = info
         self._steps = steps
         self._token = token
-        self._signals = signals
+        # Only a reference: the flow owns the signals, so the last drop (and Qt's delete)
+        # happens on the GUI thread, never on this pool thread.
+        self._signals = weakref.ref(signals)
 
     def _on_event(self, event: Event) -> None:
         data = event.data or {}
@@ -46,10 +65,14 @@ class _Task(QRunnable):
             self._emit("progress", int(data["done"]), int(data.get("total") or 0))
 
     def _emit(self, name: str, *args: object) -> None:
-        # The receiver may be gone when the app quits during an update. The signal is looked up
-        # inside the guard: reading ``self._signals.<name>`` itself raises once it is deleted.
+        # The flow may be gone when the window closes during an update. Keep a local reference
+        # while emitting, so the signals object cannot be deleted under us; a signal whose
+        # receiver died delivers to nobody.
+        signals = self._signals()
+        if signals is None:
+            return
         with contextlib.suppress(RuntimeError):
-            getattr(self._signals, name).emit(*args)
+            getattr(signals, name).emit(*args)
 
     def run(self) -> None:  # noqa: D102 - QRunnable entry point
         steps = self._steps
@@ -109,12 +132,16 @@ class SelfUpdateFlow(QObject):
         self._steps = steps
         self._token: Cancel | None = None
         self._running = False
-        self._signals = _Signals(self)
+        # Not a child: closing the window deletes this flow, and the task may still emit.
+        self._signals = _Signals()
         self._signals.progress.connect(self.progress)
         self._signals.installed.connect(self.installed)
         self._signals.failed.connect(self.failed)
         self._signals.cancelled.connect(self.cancelled)
         self._signals.finished.connect(self._on_finished)
+        # A download still running when the flow goes is cancelled, never waited for: closing
+        # the window must not freeze the GUI.
+        self.destroyed.connect(self._signals.cancel_live)
 
     @property
     def running(self) -> bool:
@@ -138,6 +165,7 @@ class SelfUpdateFlow(QObject):
             return False
         self._running = True
         self._token = Cancel()
+        self._signals.live[:] = [self._token]
         QThreadPool.globalInstance().start(_Task(info, self._steps, self._token, self._signals))
         return True
 
@@ -148,3 +176,4 @@ class SelfUpdateFlow(QObject):
     def _on_finished(self) -> None:
         self._running = False
         self._token = None
+        self._signals.live.clear()

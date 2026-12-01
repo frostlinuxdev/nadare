@@ -3,7 +3,8 @@
 """Netmarble sign-in for Nadare games (see :mod:`nadare.core.netmarble`).
 
 ``login()`` opens Netmarble's own sign-in page in the user's browser and waits for the
-redirect on a one-shot loopback server; no password passes through Nadare. The launcher
+user to paste the address the browser ends on (the GUI shows a paste box, see
+:func:`submit_paste`); no password passes through Nadare. The launcher
 token it yields is kept in memory for the session and, with "Remember me", in the OS
 keyring only (never in a plaintext file). ``launch()`` hands it to the game as
 ``NMAUTH_TOKEN`` and syncs the matching device key into the Wine prefix.
@@ -12,16 +13,20 @@ keyring only (never in a plaintext file). ``launch()`` hands it to the game as
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import threading
+import time
 import webbrowser
 from typing import Any
 
-from ..core import netmarble
+from ..core import netmarble, signin_helper
 from ..core.backends import BackendError
-from ..core.events import Event
+from ..core.events import Cancelled, Event
 from ..core.netmarble import Session
 from ..core.secrets import SecretStore, SecretStoreError
+
+log = logging.getLogger(__name__)
 
 #: Why a launch has no usable login. Exit code 3 matches the other login-gated games.
 LOGIN_REQUIRED = "Log in to Netmarble first (the Log in button), then launch again."
@@ -74,12 +79,85 @@ def _decode(raw: str | None) -> Session | None:
         return None
 
 
+class _PasteInbox:
+    """Where the GUI hands a running ``login()`` the address the user pasted.
+
+    Once the login stops waiting (signed in, timed out, cancelled or replaced) the inbox
+    is closed under ``_LOCK``, so a late paste is refused instead of "accepted" and lost."""
+
+    def __init__(self, state: str) -> None:
+        self.state = state
+        self._token: str | None = None
+        self._closed = False
+        self._ready = threading.Event()
+
+    def offer(self, text: str) -> str | None:
+        with _LOCK:
+            if self._closed or self._token is not None:
+                return NOTHING_WAITING
+        try:
+            token = netmarble.token_from_paste(text, self.state)
+        except netmarble.NetmarbleError as exc:
+            return str(exc)
+        with _LOCK:
+            if self._closed or self._token is not None:
+                return NOTHING_WAITING
+            self._token = token
+            self._ready.set()
+        return None
+
+    def _close_locked(self) -> None:
+        self._closed = True
+        self._ready.set()
+
+    def close(self) -> None:
+        with _LOCK:
+            self._close_locked()
+
+    def wait(self, timeout: float, cancel) -> str:  # type: ignore[no-untyped-def]
+        deadline = time.monotonic() + timeout
+        while True:
+            with _LOCK:
+                if cancel.cancelled:
+                    self._close_locked()
+                    raise Cancelled()
+                if self._token is not None and not self._closed:
+                    self._close_locked()
+                    return self._token
+                if self._closed:
+                    raise netmarble.NetmarbleError("a newer sign-in took over from this one")
+                if time.monotonic() >= deadline:
+                    self._close_locked()
+                    raise netmarble.NetmarbleError("timed out waiting for the pasted address")
+            self._ready.wait(0.05)
+
+
+#: Paste boxes of the logins waiting right now, by profile name.
+_INBOXES: dict[str, _PasteInbox] = {}
+
+NOTHING_WAITING = "This sign-in is no longer waiting. Press Log in to start a new one."
+
+
+def submit_paste(profile: str, text: str) -> str | None:
+    """Hand the address the user pasted to the profile's running ``login()``.
+
+    Returns ``None`` when it was accepted, else a message to show next to the paste box."""
+    with _LOCK:
+        inbox = _INBOXES.get(profile)
+    if inbox is None:
+        return NOTHING_WAITING
+    return inbox.offer(text)
+
+
 def reset_process_state() -> None:
     """Forget the in-memory sessions and cached keyring reads (tests, logout everywhere)."""
     with _LOCK:
         _LIVE.clear()
         _CACHE.clear()
         _WIPES.clear()
+        for inbox in _INBOXES.values():
+            inbox._close_locked()
+        _INBOXES.clear()
 
 
 def _note_wipe(name: str) -> None:
@@ -92,11 +170,18 @@ class NetmarbleLoginMixin:
 
     supports_login = True
     supports_remember_me = True
+    #: Signs in through Netmarble's window (the GUI offers the one-click helper for it).
+    signin_window = True
     #: Seconds the sign-in page is waited for.
-    login_timeout = 300.0
+    login_timeout = 900.0
 
     # Provided by the backend this is mixed into.
     ctx: Any
+
+    @staticmethod
+    def submit_login_paste(profile: str, text: str) -> str | None:
+        """Hand the waiting sign-in the address its browser page ended on."""
+        return submit_paste(profile, text)
 
     @staticmethod
     def forget_persisted_login(profile: str) -> None:
@@ -196,22 +281,9 @@ class NetmarbleLoginMixin:
     def login(self) -> None:
         device_key = self._device_key()
         language = str(getattr(self.ctx.config, "data", {}).get("language") or "en")
-        state = secrets.token_urlsafe(16)
-        with netmarble.CallbackServer(state=state) as server:
-            url = netmarble.auth_url(server.port, device_key, language, state=state)
-            self.ctx.emit(Event("step", "Opening the Netmarble sign-in in your browser…"))
-            if not self._open_browser(url):
-                self.ctx.emit(
-                    Event(
-                        "status",
-                        f"Open this link in your browser to sign in: {url}",
-                        data={"login_url": url},
-                    )
-                )
-            try:
-                token = server.wait(self.login_timeout, self.ctx.cancel)
-            except netmarble.NetmarbleError as exc:
-                raise BackendError(f"Netmarble sign-in failed: {exc}", 3) from exc
+        token = self._login_in_window(device_key, language)
+        if token is None:
+            token = self._login_by_paste(device_key, language)
         name = netmarble.fetch_user_name(token)
         self.ctx.cancel.raise_if_cancelled()  # a Cancel during the lookup must not still sign in
         try:
@@ -221,6 +293,79 @@ class NetmarbleLoginMixin:
         self._keep(session)
         who = f" as {session.name}" if session.name else ""
         self.ctx.emit(Event("done", f"Logged in to Netmarble{who}"))
+
+    def _login_in_window(self, device_key: str, language: str) -> str | None:
+        """Sign in through the one-click helper; ``None`` when it is missing or failed."""
+        cmd = signin_helper.command()
+        settings = getattr(self.ctx.config, "data", None) or {}
+        if cmd is None and signin_helper.wanted(settings):
+            self.ctx.emit(Event("step", "Downloading the Netmarble sign-in window…"))
+            try:
+                signin_helper.install(emit=self.ctx.emit, cancel=self.ctx.cancel)
+            except (signin_helper.HelperError, OSError) as exc:
+                log.warning("could not install the sign-in window: %s", exc)
+                why = str(exc)
+                why = why[:1].upper() + why[1:]
+                self.ctx.emit(Event("status", f"{why}. Signing in through your browser instead."))
+                return None
+            cmd = signin_helper.command()
+        if cmd is None:
+            return None
+        state = secrets.token_urlsafe(16)
+        url = netmarble.launcher_auth_url(device_key, language, state=state)
+        self.ctx.emit(Event("step", "Opening the Netmarble sign-in window…"))
+        try:
+            return signin_helper.run(
+                cmd, url, state, cancel=self.ctx.cancel, timeout=self.login_timeout
+            )
+        except signin_helper.HelperClosed as exc:
+            raise Cancelled() from exc
+        except signin_helper.HelperTimeout as exc:
+            # 15 minutes is long enough; starting a paste sign-in on top would only confuse.
+            raise BackendError(f"Netmarble sign-in failed: {exc}", 3) from exc
+        except (signin_helper.HelperError, OSError) as exc:
+            log.warning("one-click sign-in failed: %s", exc)
+            self.ctx.emit(
+                Event(
+                    "status",
+                    f"The sign-in window did not work ({exc}). "
+                    "Signing in through your browser instead.",
+                )
+            )
+            return None
+
+    def _login_by_paste(self, device_key: str, language: str) -> str:
+        state = secrets.token_urlsafe(16)
+        url = netmarble.paste_auth_url(device_key, language, state=state)
+        inbox = _PasteInbox(state)
+        profile = self.ctx.name
+        with _LOCK:
+            older = _INBOXES.get(profile)
+            if older is not None:
+                older._close_locked()  # its login stops waiting instead of hanging
+            _INBOXES[profile] = inbox
+        try:
+            self.ctx.emit(Event("step", "Opening the Netmarble sign-in in your browser…"))
+            opened = self._open_browser(url)
+            ask = (
+                "After you sign in, copy the address of the page you end on "
+                "and paste it into Nadare."
+            )
+            if not opened:
+                ask = f"Open this link in your browser to sign in: {url} . {ask}"
+            self.ctx.emit(
+                Event("status", ask, data={"login_url": url, "netmarble_paste": True})
+            )
+            try:
+                token = inbox.wait(self.login_timeout, self.ctx.cancel)
+            except netmarble.NetmarbleError as exc:
+                raise BackendError(f"Netmarble sign-in failed: {exc}", 3) from exc
+        finally:
+            with _LOCK:
+                inbox._close_locked()
+                if _INBOXES.get(profile) is inbox:
+                    del _INBOXES[profile]
+        return token
 
     def logout(self) -> None:
         name = self.ctx.name

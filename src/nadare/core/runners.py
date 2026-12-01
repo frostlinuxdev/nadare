@@ -93,8 +93,8 @@ RUNNERS: dict[str, RunnerSpec] = {
         "GE-Proton",
         "GloriousEggroll/proton-ge-custom",
         r"GE-Proton[A-Za-z0-9._-]+-x86_64\.tar\.gz",
-        ("GE-Proton11-7", "c5448b76a230384e2d7bc6beb5ccb97bafb7e2c3b6c527cb03a1a546bbcb00a0"),
-        ("GE-Proton11-7-x86_64.tar.gz", 563784602),
+        ("GE-Proton11-14", "26bcea3324b68dee68bf6b9b005f4425cdb9c29872e126d790df5abfebe332a8"),
+        ("GE-Proton11-14-x86_64.tar.gz", 598620532),
     ),
 }
 
@@ -553,13 +553,20 @@ DEFAULT_FAMILY = "dwproton"
 #: Games that default to GE-Proton instead: GFL2 Haoplay's sign-in window only works under
 #: native Wayland on GE-Proton (DW-Proton froze on it). Only where DXVK can run: GE-Proton has
 #: no DXVK-Sarek, so below Vulkan 1.3 these stay on DW-Proton, which switches to Sarek by
-#: itself (user, 2026-11-19).
+#: itself.
 GE_DEFAULT_KINDS = frozenset({"direct-gfl2-haoplay"})
 
 
-def default_family(kind: str | None) -> str:
-    """The runner family a game of backend ``kind`` uses when its profile names none."""
-    if kind in GE_DEFAULT_KINDS:
+def default_family(kind: str | None, *, deck_mode: bool = False) -> str:
+    """The runner family a game of backend ``kind`` uses when its profile names none.
+
+    ``deck_mode``: Steam Deck mode is on for this game (see :mod:`steamdeck`). DW-Proton turns
+    Steam Input off under native Wayland; GE-Proton keeps it on, so the Deck takes GE-Proton
+    (only for :data:`steamdeck.KINDS`).
+    """
+    from . import steamdeck
+
+    if kind in GE_DEFAULT_KINDS or (deck_mode and kind in steamdeck.KINDS):
         from . import graphics  # lazy: the Vulkan probe is only needed for these games
 
         if graphics.dxvk_ok():
@@ -1189,8 +1196,13 @@ def runner_usage(profiles: Mapping[str, Mapping[str, Any]]) -> dict[str, list[st
             value = ""  # these words mean the default runner (#1324): that runner is in use
         targets: list[Path | None] = []
         if not value:
-            if profile.get("backend") in PROTON_DEFAULT_BACKENDS:
-                targets.append(installed_pinned(default_family(profile.get("backend"))))
+            backend = profile.get("backend")
+            if backend in PROTON_DEFAULT_BACKENDS:
+                targets.append(installed_pinned(default_family(backend)))
+                # Steam Deck mode may run it on GE-Proton; the setting is not known here, so
+                # the GE pin counts too and never looks free while this game could need it.
+                if backend in _deck_kinds() and _on_a_deck():
+                    targets.append(installed_pinned(default_family(backend, deck_mode=True)))
         elif value in RUNNERS:
             # When the pin is not installed, CZN launches with the newest installed
             # build of that family instead: keep that fallback as well.
@@ -1223,6 +1235,18 @@ def runner_usage(profiles: Mapping[str, Mapping[str, Any]]) -> dict[str, list[st
     return usage
 
 
+def _deck_kinds() -> frozenset[str]:
+    from . import steamdeck
+
+    return steamdeck.KINDS
+
+
+def _on_a_deck() -> bool:
+    from . import steamdeck
+
+    return steamdeck.detected()
+
+
 def unused_old_runners(profiles: Mapping[str, Mapping[str, Any]]) -> list[Path]:
     """Nadare-installed runners no profile uses, leaving the recommended builds alone.
 
@@ -1235,12 +1259,15 @@ def unused_old_runners(profiles: Mapping[str, Mapping[str, Any]]) -> list[Path]:
     )
 
 
-def _wanted_family(profile: Mapping[str, Any]) -> str | None:
+def _wanted_family(
+    profile: Mapping[str, Any], settings: Mapping[str, Any] | None = None
+) -> str | None:
     """The runner family a profile's next launch takes from Nadare, or ``None``.
 
     Mirrors the launch: a family id names that family; no runner (or ``wine``/``system``/
     ``none``, #1324) on a backend that defaults to the pinned DW-Proton means the default
-    family, unless the profile names its own ``wine_binary``.
+    family, unless the profile names its own ``wine_binary``. ``settings`` (the global
+    config) says whether Steam Deck mode applies, which can make that default GE-Proton.
     """
     value = profile_runner_value(profile)
     if value.lower() in ("wine", "system", "none"):
@@ -1252,10 +1279,16 @@ def _wanted_family(profile: Mapping[str, Any]) -> str | None:
     if str(profile_value(profile, "wine_binary") or "").strip():
         return None
     backend = profile.get("backend")
-    return default_family(backend) if backend in PROTON_DEFAULT_BACKENDS else None
+    if backend not in PROTON_DEFAULT_BACKENDS:
+        return None
+    from . import steamdeck
+
+    return default_family(backend, deck_mode=steamdeck.applies(settings or {}, backend))
 
 
-def prefetch_families(profiles: Mapping[str, Mapping[str, Any]]) -> list[str]:
+def prefetch_families(
+    profiles: Mapping[str, Mapping[str, Any]], *, settings: Mapping[str, Any] | None = None
+) -> list[str]:
     """Families whose tested pin a game will need at its next Play but is not installed (#1425).
 
     Only after a pin bump (an older build of the family is installed): a fresh setup still
@@ -1263,7 +1296,7 @@ def prefetch_families(profiles: Mapping[str, Mapping[str, Any]]) -> list[str]:
     """
     wanted: list[str] = []
     for profile in profiles.values():
-        family = _wanted_family(profile)
+        family = _wanted_family(profile, settings)
         if family and family not in wanted:
             wanted.append(family)
     return [
@@ -1281,6 +1314,7 @@ def prefetch(
     emit: Emitter | None = None,
     cancel: Cancel | None = None,
     on_change: Callable[[list[Any]], None] | None = None,
+    settings: Mapping[str, Any] | None = None,
 ) -> list[Path]:
     """Download the pins :func:`prefetch_families` names; return the new runner folders.
 
@@ -1294,7 +1328,7 @@ def prefetch(
     if on_change is not None:
         on_change(changes)
     got: list[Path] = []
-    for family in prefetch_families(profiles):
+    for family in prefetch_families(profiles, settings=settings):
         try:
             got.append(ensure_pinned(family, emit=emit, cancel=cancel))
         except (RunnerError, download.DownloadError, OSError) as exc:

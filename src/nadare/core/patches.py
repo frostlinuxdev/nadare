@@ -974,6 +974,12 @@ def applied_patches(install_dir: str | os.PathLike[str]) -> tuple[PatchRecord, .
     return tuple(sorted(_load_state(root).values(), key=lambda r: r.applied_at, reverse=True))
 
 
+def in_place(install_dir: str | os.PathLike[str], record: PatchRecord) -> bool:
+    """Whether any file of ``record`` still carries the patch's bytes (hashes those files)."""
+    root = _require_install_dir(install_dir)
+    return any(_still_patched(root, entry) for entry in record.files)
+
+
 def stale(
     install_dir: str | os.PathLike[str], specs: Iterable[PatchSpec]
 ) -> tuple[PatchSpec, ...]:

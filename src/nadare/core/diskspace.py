@@ -117,7 +117,7 @@ def free_needed(needed_bytes: int, margin: float = DEFAULT_MARGIN) -> int:
     """The free space :func:`check_space` asks for ``needed_bytes``: the need plus the margin.
 
     Every "keep about X free" text uses this figure, so the page, the install sheet and the
-    "Not enough disk space" error name one number (user 11-24: 85 vs 89 GiB).
+    "Not enough disk space" error name one number (they had shown 85 and 89 GiB).
     """
     if needed_bytes <= 0:
         return 0
@@ -173,6 +173,23 @@ def tree_bytes(path: str | os.PathLike[str], *, limit: int = 500_000) -> int:
     return total
 
 
+def live_install_size(backend: object) -> int:
+    """Install bytes the backend last resolved and cached, or 0 when it has none (#1967).
+
+    A backend whose download source knows its own size answers from the plan its background
+    update check resolved. Read-only and cheap; a failure is 0, never an exception, because a
+    size estimate must not block an install.
+    """
+    reader = getattr(backend, "published_install_sizes", None)
+    if not callable(reader):
+        return 0
+    try:
+        found = reader()
+        return max(0, int(found[1])) if found else 0
+    except Exception:  # noqa: BLE001 - a size estimate must never block an install
+        return 0
+
+
 def install_space(
     backend: object, margin: float = DEFAULT_MARGIN
 ) -> tuple[int, Path] | None:
@@ -189,29 +206,35 @@ def install_space(
     kind = str(getattr(backend, "kind", "") or "")
     folder = getattr(backend, "install_dir", None)
     # The peak: a fresh install may keep its archive while the tree unpacks (#1809).
-    size = getattr(backend, "install_space_hint", None) or getattr(
-        backend, "install_size_hint", None
-    )
+    peak = getattr(backend, "install_space_hint", None)
+    size = peak or getattr(backend, "install_size_hint", None)
     if not size or not callable(folder):
         return None
-    asked = core_backends.install_choice(kind) if kind else None
-    if asked is not None:
-        option, sizes = asked
-        profile = getattr(getattr(backend, "ctx", None), "profile", None)
-        if isinstance(profile, dict):
-            # Top level, else ``extra`` (the backends' rule; core must not import backends).
-            chosen = profile.get(option.key)
-            extra = profile.get("extra")
-            if chosen in (None, "") and isinstance(extra, dict):
-                chosen = extra.get(option.key)
-            if chosen in (None, ""):
-                chosen = option.default
-            # Trimmed and case-blind, as the backends read it ("UHD" is uhd; stress s3 F4).
-            choice_size = sizes.get(str(chosen).strip().lower()) or sizes.get(
-                str(option.default).strip().lower()
-            )
-            if choice_size:
-                size = choice_size
+    # What the background check last saw the resolved plan weigh beats the offline constant
+    # (#1967); the plan already reflects the profile's install choice. A declared peak (an
+    # archive kept alongside the tree) still wins when it is larger.
+    live = live_install_size(backend)
+    if live > 0:
+        size = max(live, int(peak or 0))
+    else:
+        asked = core_backends.install_choice(kind) if kind else None
+        if asked is not None:
+            option, sizes = asked
+            profile = getattr(getattr(backend, "ctx", None), "profile", None)
+            if isinstance(profile, dict):
+                # Top level, else ``extra`` (the backends' rule; core must not import backends).
+                chosen = profile.get(option.key)
+                extra = profile.get("extra")
+                if chosen in (None, "") and isinstance(extra, dict):
+                    chosen = extra.get(option.key)
+                if chosen in (None, ""):
+                    chosen = option.default
+                # Trimmed and case-blind, as the backends read it ("UHD" is uhd; stress s3 F4).
+                choice_size = sizes.get(str(chosen).strip().lower()) or sizes.get(
+                    str(option.default).strip().lower()
+                )
+                if choice_size:
+                    size = choice_size
     path = Path(folder())
     needed = max(0, int(size) - tree_bytes(path))
     check_space(path, needed, margin=margin)
@@ -552,6 +575,7 @@ __all__ = [
     "free_needed",
     "Reservation",
     "check_space",
+    "live_install_size",
     "reserve",
     "tree_bytes",
     "free_bytes",

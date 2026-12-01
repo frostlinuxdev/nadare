@@ -18,6 +18,16 @@ from nadare.core.backends import Status
 from nadare.gui import patch_choice
 from nadare.gui.game_view import GameView
 
+
+@pytest.fixture(autouse=True)
+def _kibotl_not_retired(monkeypatch):
+    """These tests use KiboTL's id for the generic overlay switch; KiboTL itself is retired
+    (12-01, #2054), so lift that here."""
+    from nadare.core import patchspecs
+
+    monkeypatch.setattr(patchspecs, "RETIRED", {})
+
+
 AZUR = {"backend": "azurpromilia-jp-yostar"}
 
 

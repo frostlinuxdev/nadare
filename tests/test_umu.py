@@ -266,7 +266,7 @@ def _installed_managed(monkeypatch) -> Path:
 
 
 def test_resolve_prefers_nadares_own_copy_over_a_system_one(monkeypatch) -> None:
-    """One tested umu everywhere (user, 2026-11-16): a system umu-run is uncommon and untested."""
+    """One tested umu everywhere: a system umu-run is uncommon and untested."""
     dest = _installed_managed(monkeypatch)
     _system_umu(monkeypatch)
     monkeypatch.setattr(umu, "ensure_managed", lambda **k: pytest.fail("downloaded"))
@@ -380,7 +380,7 @@ def test_system_umu_is_used_without_downloading(tmp_path, monkeypatch) -> None:
 
 
 def test_working_32bit_libs_still_go_through_the_managed_umu(tmp_path, monkeypatch) -> None:
-    """#1338 (user): this ran `proton run`, which skipped every per-game fix."""
+    """#1338: this ran `proton run`, which skipped every per-game fix."""
     backend, _proton, exe = _ak_backend(tmp_path, monkeypatch, [])
     calls: list = []
     _fake_download(monkeypatch, _payload(), calls)

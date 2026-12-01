@@ -7,6 +7,7 @@ Split out of :mod:`nadare.gui.game_view`; the code is unchanged.
 
 from __future__ import annotations
 
+import html
 from datetime import datetime
 from typing import Any
 
@@ -242,7 +243,10 @@ class NewsCard(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self._url = str(item.get("url") or "")
         self._title = str(item.get("title") or "")
-        self.setToolTip(self._url)
+        summary = str(item.get("summary") or "").strip()
+        # Qt reads a tooltip as rich text when it looks like markup: escape the feed's text (#1973).
+        tip = f"<p>{html.escape(summary)}</p><p>{html.escape(self._url)}</p>"
+        self.setToolTip(tip if summary else self._url)
         if self._url:
             _make_keyboard_link(
                 self, "QFrame#NewsCard", self._title or "Open the article in your browser"
@@ -330,6 +334,15 @@ _PATCH_TIP = (
 )
 
 _PATCH_UPDATE_TIP = "A newer copy of the English patch is available."
+
+_LANGUAGE_TIP = (
+    "Translations come from third-party patchers that rewrite the game's text files: CPDD "
+    "(Lani27/azur-promilia-english-patch) and torikushiii (torikushiii/AzurPromiliaEnglish). "
+    "Nadare does not make them. Play from Nadare afterwards."
+)
+_EXTERNAL_LOCK_TIP = (
+    "The third-party tool's edits are in place. Undo them with that tool first."
+)
 
 
 class _QrPanel(QFrame):

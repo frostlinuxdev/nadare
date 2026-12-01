@@ -23,7 +23,7 @@ from ...core import artwork as artwork_core
 from ...core import flatpakfs, gamefolders, paths, runlog
 from ...core import runners as runners_core
 from ...core.backends import kinds, supports_remake_prefix, supports_remember_me
-from ...core.config import Config, ProfileRemovedElsewhere
+from ...core.config import Config, ProfileRemovedElsewhere, as_bool
 from .. import i18n
 from ..library import profile_title
 from .shared import (
@@ -49,7 +49,9 @@ class PersistenceMixin:
             "check_updates": self.check_updates.isChecked(),
             "check_notices": self.check_notices.isChecked(),
             "check_holds": self.check_holds.isChecked(),
+            "inhibit_sleep": self.inhibit_sleep.isChecked(),
             "notify_when_done": self.notify_when_done.isChecked(),
+            "steam_deck_mode": self.steam_deck_mode.isChecked(),
             "hide_uninstalled": self.hide_uninstalled.isChecked(),
             "default_monitor": self.default_monitor.currentData(),
         }
@@ -141,7 +143,9 @@ class PersistenceMixin:
         self.check_updates.setChecked(bool(config.data.get("check_updates", True)))
         self.check_notices.setChecked(bool(config.data.get("check_notices", True)))
         self.check_holds.setChecked(bool(config.data.get("check_holds", True)))
+        self.inhibit_sleep.setChecked(bool(config.data.get("inhibit_sleep", True)))
         self.notify_when_done.setChecked(bool(config.data.get("notify_when_done", True)))
+        self.steam_deck_mode.setChecked(bool(as_bool(config.data.get("steam_deck_mode"), True)))
         self.hide_uninstalled.setChecked(bool(config.data.get("sidebar_hide_uninstalled", False)))
         saved_monitor = config.data.get("default_monitor")
         _fill_monitor_combo(self.default_monitor, saved_monitor)
@@ -187,7 +191,7 @@ class PersistenceMixin:
     def _store_app_settings(self, settings: dict[str, Any]) -> None:
         """Copy the application controls into a detached settings draft."""
         state = self._form_state()
-        for key in ("download_speed_limit", "check_holds"):
+        for key in ("download_speed_limit", "check_holds", "inhibit_sleep", "steam_deck_mode"):
             if self._loaded_state is not None and state[key] != self._loaded_state[key]:
                 settings[key] = state[key]
         chosen = self.language.currentData() or i18n.DEFAULT_LANGUAGE

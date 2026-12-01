@@ -27,6 +27,7 @@ from ..core import (
     runners,
     runtimewatch,
     sandbox,
+    steamowned,
     umunoise,
 )
 
@@ -46,7 +47,8 @@ from ..core.backends import (
     wine_prefix,
 )
 from ..core.events import Event, mask
-from ..core.gameversion import versions_equal
+from ..core.gameversion import version_older, versions_equal
+from ..core.prefixtools import PrefixToolsMixin
 from ..core.sandboxed import SandboxMixin
 from .arknights_news import IMAGE_HOSTS
 from .wine import (
@@ -71,6 +73,9 @@ from .winegame_parts.runner import (
 )
 from .winegame_parts.shared import (
     _atomic_write_json,
+)
+from .winegame_parts.sizes import (
+    PublishedSizesMixin,
 )
 from .winegame_parts.versions import (
     _UPDATE_LINE,
@@ -134,8 +139,10 @@ class WineGameBackend(
     InstallerMixin,
     LaunchingMixin,
     RunnerMixin,
+    PublishedSizesMixin,
     VersionsMixin,
     SandboxMixin,
+    PrefixToolsMixin,
     GameBackend,
 ):
     unofficial_notice = True
@@ -272,6 +279,42 @@ class WineGameBackend(
         """Stop before replacing game files under a running game (#933)."""
         if self._game_running():
             raise BackendError(f"Stop the game before {what}", 8)
+        self._refuse_if_steam_managed()
+
+    def _steam_managed(self) -> bool:
+        """A direct install in a folder Steam installed and keeps up to date (#1943)."""
+        return self.direct_mode() and steamowned.steam_folder(self.install_dir()) is not None
+
+    def _refuse_if_steam_managed(self) -> None:
+        """Never write to Steam's copy of the game: Steam would download it again (#1943)."""
+        if self._steam_managed():
+            raise BackendError(f"{self.display_name}: {steamowned.MESSAGE}. Nothing was changed.")
+
+    def _installed_version(self) -> str | None:
+        record = self._read_version_file()
+        return str(record["version"]) if record else None
+
+    def _plan_is_older(self, plan_version: object) -> bool:
+        """A plan older than the recorded install: a stale index, never an update (#1960)."""
+        return version_older(plan_version, self._installed_version())
+
+    def _plan_not_newer(self, plan_version: object) -> bool:
+        """The recorded version itself, or an older one (nothing to predownload)."""
+        return str(plan_version) == self._installed_version() or self._plan_is_older(plan_version)
+
+    def _refuse_downgrade(self, plan_version: object) -> None:
+        """Stop before a sync would take the recorded install back to an older version (#1960).
+
+        A stale index (WuWa's older single-list index said 3.7.1 while 3.8.0 was out) would
+        otherwise re-download the whole game and remove the newer files.
+        """
+        installed = self._installed_version()
+        if version_older(plan_version, installed):
+            raise BackendError(
+                f"{self.display_name}: the download information offers {plan_version}, which is "
+                f"older than the installed {installed}. Nothing was changed. The publisher's "
+                "index may be out of date; try again later or update Nadare."
+            )
 
     def _sync_direct(self) -> dict[str, Any]:
         """Only the Yostar backend has a manifest; direct mode never reaches this."""
@@ -324,10 +367,12 @@ class WineGameBackend(
             "pids": pids,
             "mode": "direct" if direct else "official",
             "can_repair": direct and self.install_dir().is_dir(),
+            "can_quick_check": direct and self.install_dir().is_dir(),  # #1951
             "renderer": getattr(self, "_renderer", None) or "",
         }
         if elsewhere:
             data["running_elsewhere"] = True
+        steam_managed = direct and self._steam_managed()
         version: str | None = None
         if direct:
             additions, version, early = self._direct_status_parts(target, incomplete)
@@ -352,6 +397,12 @@ class WineGameBackend(
         note = graphics.vulkan_note()
         if note:
             message = note
+        if steam_managed:  # #1943: Steam updates and repairs it; Nadare only starts it
+            data.update(steam_managed=True, can_repair=False, can_update=False)
+            data["update_available"] = False
+            data.pop("predownload_version", None)
+            data.pop("predownload_ready", None)
+            message = steamowned.MESSAGE + (f". {message}" if message else "")
         return Status(
             state="running" if running else "installed",
             version=version,
@@ -390,11 +441,16 @@ class WineGameBackend(
         published = str(latest["version"]) if latest else None
         # Purely local: the published version is refreshed by check_update(). Compare with the
         # same +client- rule the download plan uses, or a suffix-only change looks like an update.
+        # An older published version is a stale index, never an update (#1960).
         additions["update_available"] = bool(
-            version and published and not versions_equal(version, published)
+            version
+            and published
+            and not versions_equal(version, published)
+            and not version_older(published, version)
         )
         if additions["update_available"]:
             additions["latest_version"] = published  # the page names what Update brings
+            additions.update(self.published_update_sizes())  # cached; never the network
         if target is None or not target.is_file() or incomplete:
             # Files may already be on disk from a cancelled/failed install, but
             # only a finished sync counts as installed.
@@ -639,7 +695,11 @@ class WineGameBackend(
             "Arknights logs in inside the game; there is no separate login step"
         )
 
-    def verify(self) -> dict[str, Any]:
+    #: ``verify(quick=True)`` compares sizes only (#1951).
+    quick_check = True
+
+    def verify(self, quick: bool = False) -> dict[str, Any]:
+        """Check the install. ``quick`` compares file sizes only, never contents (#1951)."""
         direct = self.direct_mode()
         target = self.direct_target() if direct else self.find_launcher()
         checks = {
@@ -657,14 +717,21 @@ class WineGameBackend(
             checks["installation"] = not self._install_incomplete()
             if checks["installation"] and checks["launcher"]:
                 try:
-                    missing = self._missing_entries()
+                    missing = (
+                        self._missing_entries(verify=False) if quick else self._missing_entries()
+                    )
                 except (BackendError, *self._manifest_errors) as exc:
                     # Offline or a broken manifest: do not call the files bad.
                     manifest_note = f" (could not compare with the game's file list: {exc})"
                 else:
                     checks["files"] = not missing
         failed = [name for name, ok in checks.items() if not ok]
-        if not failed:
+        if not failed and quick and "files" in checks:
+            message = (
+                "sizes match: every game file is there at its expected size (a quick check; "
+                "Check game files also compares their contents)"
+            )
+        elif not failed:
             message = "all checks passed" + manifest_note
         elif direct and missing:
             names = ", ".join(entry.path for entry in missing[:5])
@@ -684,6 +751,7 @@ class WineGameBackend(
             "verified": not failed,
             "message": message,
             "checks": checks,
+            "quick": quick,
             "failed": failed,
             "prefix": str(self.prefix()),
             "exe": str(target) if target else "",

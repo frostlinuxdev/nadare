@@ -4,9 +4,11 @@
 
 Kuro's launcher 3.0 reads a bundle index (``resourcePacks`` and ``bundles``): a resource
 quality (SD, HD or UHD) is the shared ``common`` pack plus one tier pack. Nadare asks that index
-first, with the profile's ``wuwa_quality`` (HD by default). HD alone can fall back to the older
-single-list index, whose launcher token normally comes from Nadare's published token index; the
-built-in value is the offline fallback and the profile's ``kuro_token`` overrides both.
+first, with the profile's ``wuwa_quality`` (HD by default), with or without a ``kuro_token``.
+Only when that fails can HD fall back to the older single-list index, whose launcher token
+normally comes from Nadare's published token index; the built-in value is the offline fallback
+and the profile's ``kuro_token`` overrides both. The older index can lag behind (it said 3.7.1
+while 3.8.0 was out, #1960), so a token never pins it.
 """
 
 from __future__ import annotations
@@ -38,8 +40,7 @@ def quality_of(value: object) -> str:
 
 
 _HINT = (
-    "Kuro may have changed Wuthering Waves' download index. Update Nadare, or "
-    "set the profile's kuro_token (see core/sources/wuwa.py for where to find it)."
+    "Kuro may have changed Wuthering Waves' download index. Try again later, or update Nadare."
 )
 
 
@@ -64,8 +65,6 @@ def resolve(
     fetch: Fetch | None = None, token: str | None = None, quality: str = DEFAULT_QUALITY
 ) -> directdl.Plan:
     tier = quality_of(quality)
-    if token and tier == DEFAULT_QUALITY:
-        return resolve_legacy(fetch, token)  # the user pinned a token: use exactly that index
     try:
         return kuro.resolve_bundle(
             BUNDLE_INDEX_URL,
@@ -86,8 +85,6 @@ def resolve_predownload(
 ) -> directdl.Plan | None:
     """The next version when Kuro offers a predownload window, else ``None``."""
     tier = quality_of(quality)
-    if token and tier == DEFAULT_QUALITY:
-        return resolve_legacy(fetch, token, predownload=True)
     try:
         return kuro.resolve_bundle(
             BUNDLE_INDEX_URL,

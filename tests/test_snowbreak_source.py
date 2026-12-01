@@ -126,7 +126,7 @@ def test_play_passes_the_seasun_channel(tmp_path):
     assert "-FeatureLevelES31" in SnowbreakBackend.snowbreak_args
 
 
-def test_a_profile_launch_args_replaces_ours():
+def test_a_profile_launch_args_keeps_the_required_ones():
     from nadare.backends.direct import SnowbreakBackend
 
     class Fake(SnowbreakBackend):
@@ -137,7 +137,8 @@ def test_a_profile_launch_args_replaces_ours():
             return list(self._args)
 
     assert Fake([]).launch_extra_args() == list(SnowbreakBackend.snowbreak_args)
-    assert Fake(["-dx11"]).launch_extra_args() == []
+    # #2041: without -FeatureLevelES31 the client cannot start, whatever the player adds.
+    assert Fake(["-dx11"]).launch_extra_args() == list(SnowbreakBackend.snowbreak_args)
 
 
 def test_a_removed_branch_falls_through_to_the_next(monkeypatch):

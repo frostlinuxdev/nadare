@@ -328,3 +328,89 @@ def test_an_update_removes_members_of_a_pak_it_replaced(tmp_path, legacy, no_pak
     assert (dest / "a/keep.pak").read_bytes() == b"keep"
     assert (dest / "b/same.pak").read_bytes() == b"same"
     assert not (dest / "a/old.pak").exists()
+
+
+# --- the second CDN host (#1972) ------------------------------------------------------
+# The entry config's gameResUrl lists two hosts that serve the same tree. Only [0] was
+# used, so a host that 404s or is down failed the whole resolve.
+NTE2 = "https://ntecdn2.perfectworld.com/clientRes/PC_140"
+NTE2_CONFIG = NTE2 + "/Version/Windows/config.xml"
+NTE1_RESLIST = RES + "/Version/Windows/version/1.4.9/ResList.bin.zip"
+NTE2_RESLIST = NTE2 + "/Version/Windows/version/1.4.9/ResList.bin.zip"
+
+
+class HostsFetch(FakeFetch):
+    """A fake fetch whose ``missing`` URLs answer like a 404 from the network stack."""
+
+    def __init__(self, routes, missing=()):
+        super().__init__(routes)
+        self.missing = set(missing)
+
+    def __call__(self, url, headers=None):
+        if url in self.missing:
+            self.calls.append(url)
+            raise dd.DirectError(f"HTTP 404 for {url}")
+        return super().__call__(url, headers)
+
+
+def second_cdn_routes() -> dict:
+    return {
+        nte.ENTRY_CONFIG_URL: fx("nte_config_entry.xml"),
+        NTE2_CONFIG: fx("nte_config_branch.xml"),
+        NTE2_RESLIST: fx("nte_ResList.bin.zip"),
+    }
+
+
+def entry_cfg(urls, branch="PC_140") -> bytes:
+    body = {"gameResUrl": urls, "branchName": branch, "appId": "3000001"}
+    token = _b64.b64encode(_json.dumps(body).encode()).decode()
+    return f'<?xml version="1.0" ?><config><ResConfig>{token}</ResConfig></config>'.encode()
+
+
+def test_a_cdn_that_does_not_answer_falls_through_to_the_next():
+    f = HostsFetch(second_cdn_routes(), missing={RES + "/Version/Windows/config.xml"})
+    plan = nte.resolve(f)
+    assert plan.version == "1.4.9"
+    assert plan.files and plan.archives
+    assert all(x.url.startswith(NTE2 + "/Res/") for x in plan.files)
+    assert all(a.source.url.startswith(NTE2 + "/Res/") for a in plan.archives)
+    assert f.calls[1] == RES + "/Version/Windows/config.xml"  # the first host is tried first
+
+
+def test_a_reslist_that_does_not_answer_falls_through_to_the_next():
+    f = HostsFetch({**routes(), **second_cdn_routes()}, missing={NTE1_RESLIST})
+    plan = nte.resolve(f)
+    assert all(x.url.startswith(NTE2 + "/Res/") for x in plan.files)
+    assert NTE2_RESLIST in f.calls
+
+
+def test_the_second_cdn_is_not_fetched_when_the_first_answers():
+    f = FakeFetch(routes())
+    nte.resolve(f)
+    assert [url for url in f.calls if "ntecdn2" in url] == []
+
+
+def test_when_no_cdn_answers_the_first_error_is_reported():
+    f = HostsFetch(
+        {nte.ENTRY_CONFIG_URL: fx("nte_config_entry.xml")},
+        missing={RES + "/Version/Windows/config.xml", NTE2_CONFIG},
+    )
+    with pytest.raises(dd.DirectError) as caught:
+        nte.resolve(f)
+    assert "ntecdn1" in str(caught.value)
+    assert "ntecdn2" not in str(caught.value)
+    assert f.calls[1:] == [RES + "/Version/Windows/config.xml", NTE2_CONFIG]
+
+
+def test_a_plain_http_cdn_in_the_config_is_refused_even_as_the_second_host():
+    urls = ["https://ntecdn1.perfectworld.com/clientRes", "http://ntecdn2.perfectworld.com/clientRes"]
+    # FakeFetch raises for any URL outside the entry config, so a skipped http host (rather
+    # than a refused config) would fail this with something other than DirectError.
+    with pytest.raises(dd.DirectError):
+        nte.resolve(FakeFetch({nte.ENTRY_CONFIG_URL: entry_cfg(urls)}))
+
+
+def test_a_config_naming_too_many_cdns_is_refused():
+    urls = [f"https://ntecdn{n}.perfectworld.com/clientRes" for n in range(1, 6)]
+    with pytest.raises(dd.DirectError, match="too many"):
+        nte.resolve(FakeFetch({nte.ENTRY_CONFIG_URL: entry_cfg(urls)}))

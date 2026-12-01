@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Move moves: after a verified copy to another disk, the original is deleted (user, 2026-11-14).
+"""Move moves: after a verified copy to another disk, the original is deleted.
 
 Before, Nadare kept the original and told the player to delete it ("the button is called
 Move"). The original goes only once the profile points at the new copy, and only while the

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""NIKKE client updates without the launcher (user, 2026-11-10).
+"""NIKKE client updates without the launcher.
 
 The publisher's anonymous GetVersion API gives the current client (``version_name``), the CRC32
 of ``NIKKE\\game\\nikke.exe`` (``key_file_info``) and every file's size + MD5; ``install_game``

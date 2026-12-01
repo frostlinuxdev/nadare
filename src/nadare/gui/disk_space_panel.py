@@ -28,7 +28,16 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core import diskspace, libraries, profilefolders, runners, steamsetup, storagecard, umu
+from ..core import (
+    diskspace,
+    libraries,
+    profilefolders,
+    runners,
+    signin_helper,
+    steamsetup,
+    storagecard,
+    umu,
+)
 from ..core.config import Config
 from . import i18n
 from .dialog_layout import WrappedCheckBox, fit_dialog, make_scroll_body
@@ -58,6 +67,7 @@ class _Signals(QObject):
     runtimes = pyqtSignal(int, object)  # generation, [(path, size)]
     deleted = pyqtSignal(object, object, object)  # deleted paths, freed bytes, kept paths
     cleared = pyqtSignal(object)  # storagecard.ClearResult
+    signin = pyqtSignal(int, object)  # generation, bytes of the sign-in window
 
 
 def _size_text(size: int | None) -> str:
@@ -168,6 +178,7 @@ class DiskSpacePanel(QWidget):
         self._signals.runtimes.connect(self._on_runtimes)
         self.runtime_folders = []
         self._signals.cleared.connect(self._on_cleared)
+        self._signals.signin.connect(self._on_signin_measured)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -232,6 +243,19 @@ class DiskSpacePanel(QWidget):
         self.installers_note.setObjectName("Muted")
         self.installers_note.setWordWrap(True)
         layout.addWidget(self.installers_note)
+
+        self.signin_label = QLabel("")
+        self.signin_label.setWordWrap(True)
+        self.signin_button = QPushButton(i18n.tr("Remove…"))
+        self.signin_button.setObjectName("GhostButton")
+        self.signin_button.setToolTip(i18n.tr(
+            "Delete the window Mongil signs in with. The next sign-in asks whether to "
+            "download it again or to use your browser."
+        ))
+        self.signin_button.clicked.connect(self._remove_signin)
+        self.signin_row = _row(self.signin_label, self.signin_button)
+        layout.addWidget(self.signin_row)
+        self._show_signin(0)
 
         self.categories = {}
         for key, name in (
@@ -371,6 +395,11 @@ class DiskSpacePanel(QWidget):
             log.debug("could not measure the disk space categories", exc_info=True)
             report = None
         try:
+            signin: object = signin_helper.size_on_disk()
+        except Exception:  # noqa: BLE001
+            signin = 0
+        try:
+            self._signals.signin.emit(generation, signin)
             self._signals.runtimes.emit(generation, runtime_folders)
             self._signals.measured.emit(generation, pairs, folders, report)
         except RuntimeError:
@@ -586,6 +615,46 @@ class DiskSpacePanel(QWidget):
         self._start_clear(work)
 
     # ---- clearing -----------------------------------------------------------------------------
+    def _show_signin(self, size: int) -> None:
+        shown = size > 0
+        self.signin_label.setText(
+            i18n.tr("Sign-in window · {size}", size=diskspace.human_size(size))
+            if shown
+            else ""
+        )
+        for widget in (self.signin_row, self.signin_label, self.signin_button):
+            widget.setVisible(shown)
+        self.signin_button.setEnabled(shown and not self._clearing)
+
+    def _on_signin_measured(self, generation: int, size: object) -> None:
+        if generation == self._generation:
+            self._show_signin(size if isinstance(size, int) else 0)
+
+    def _remove_signin(self) -> None:
+        config = self._config
+        if config is None or self._clearing:
+            return
+        if not self._ask(
+            i18n.tr("Remove the sign-in window"),
+            i18n.tr(
+                "Delete the sign-in window? Nadare asks again at the next sign-in that uses it, "
+                "and you can sign in through your browser without it."
+            ),
+        ):
+            return
+        from .signin_offer import save_choice
+
+        save_choice(config, None)  # on this thread: the settings file is not the worker's
+
+        def work() -> storagecard.ClearResult:
+            where = signin_helper.root()
+            freed = signin_helper.remove()
+            if where.exists():
+                return storagecard.ClearResult(kept=[where], reason="it could not be deleted")
+            return storagecard.ClearResult(removed=[where], freed=freed)
+
+        self._start_clear(work)
+
     def _ask(self, title: str, text: str) -> bool:
         answer = QMessageBox.question(
             self,

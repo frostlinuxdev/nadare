@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""No game runs on system Wine by a profile word (maintainer decision 2026-11-13, #1310 W9-1).
+"""No game runs on system Wine by a profile word (#1310 W9-1).
 
 ``runner: "wine"`` / ``"system"`` / ``"none"`` used to mean plain system Wine for CZN and
 "the default runner" for every other Proton game. One meaning now: the default runner.

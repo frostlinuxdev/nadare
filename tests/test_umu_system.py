@@ -92,7 +92,7 @@ def _doctor_out(monkeypatch, capsys) -> str:
 
 
 def test_doctor_names_nadares_own_copy_before_a_system_one(tmp_path, monkeypatch, capsys) -> None:
-    """The order the launch uses (user, 2026-11-16): Nadare's pinned copy first."""
+    """The order the launch uses: Nadare's pinned copy first."""
     managed = tmp_path / "umu-run"
     managed.write_text("x")
     monkeypatch.setattr(umu, "managed", lambda: managed)

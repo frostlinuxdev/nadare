@@ -1,0 +1,1016 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Nadare contributors
+"""Third-party patch tools the user chooses to run (CPDD's and torikushiii's patchers).
+
+Unlike :mod:`nadare.core.patchspecs` overlays, nothing here is pinned or mirrored: the tool is
+fetched fresh from its author's own release page, checked against the release's checksum file,
+run inside the game's prefix after the user's explicit consent, and Nadare only records which
+game files it changed. Nadare never bundles, hosts or indexes the tool or its data.
+
+Undo is the tool's own (CPDD's Restore Japanese, torikushiii's ``--cli restore``, from the
+originals they keep): Repair files does not know every file the tool rewrites. A ``marker``
+file the tool always changes tells Nadare whether the patch is on: when the marker has its
+pre-patch bytes again, it is off.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import os
+import re
+import shutil
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from . import atomicfile, download, gameversion
+from .diskspace import human_size
+from .events import Event
+
+STATE_DIR = ".nadare-external"
+STATE_NAME = "state.json"
+_HASH_RE = re.compile(r"[0-9a-f]{64}")
+_SUMS_RE = re.compile(r"^([0-9A-Za-z]+)\s+\*?(.+?)\s*$")
+_TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_GITHUB_HOSTS = (
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+)
+
+
+class ExternalToolError(RuntimeError):
+    """The tool could not be fetched, run or recorded; the plain-language reason."""
+
+
+class ReleaseLookupError(ExternalToolError):
+    """GitHub could not be asked for the newest release (offline, DNS, rate limit)."""
+
+
+class ExternalToolUnchanged(ExternalToolError):
+    """The tool exited normally without changing a game file (the player closed it).
+
+    ``record`` is the patch still in place from an earlier run, or ``None`` when there is none.
+    """
+
+    def __init__(self, message: str, record: ExternalRecord | None) -> None:
+        super().__init__(message)
+        self.record = record
+
+
+@dataclass(frozen=True)
+class ExternalTool:
+    id: str
+    title: str
+    short: str
+    kind: str
+    repo: str
+    tag_prefix: str
+    exe_asset: str
+    sums_asset: str
+    #: Folders and single files (relative to the game root) whose changes are recorded.
+    scan_paths: tuple[str, ...]
+    notice: str = ""
+    #: Where in the Wine prefix the tool expects the game (it refuses other drives); empty
+    #: when it takes any folder.
+    prefix_path: str = ""
+    #: The official launcher's ``game-launcher-config.json`` minus ``version``, for a tool
+    #: that reads it; ``None`` when the tool does not.
+    launcher_config: dict[str, Any] | None = None
+    #: A file the tool always changes while its patch is on (relative to the game root);
+    #: back to the bytes it had before the first run means the tool undid its patch.
+    marker: str = ""
+    #: How the player undoes the tool's edits, as a sentence start ("... to undo it").
+    undo_hint: str = "Use Repair files"
+    #: What to say when only some changed files still carry the tool's bytes (a game update
+    #: replaced the rest); empty for the generic "Partly changed ..." line.
+    partial_hint: str = ""
+    #: The release asset is a zip (``{tag}`` is filled in) holding ``exe_asset``, checked
+    #: against the sha256 GitHub publishes for the asset; ``sums_asset`` is then unused.
+    zip_asset: str = ""
+    #: The tool runs without a window: ``--cli status|install|restore --game DIR --log FILE``
+    #: (torikushiii's patcher); Nadare reads the result from the log.
+    headless: bool = False
+    #: The site's how-to for this game's Language row (picking, switching, after an update);
+    #: empty: the row shows no guide link.
+    guide_url: str = ""
+
+
+@dataclass(frozen=True)
+class Release:
+    tag: str
+    exe_url: str
+    sums_url: str
+    #: The asset's sha256 as GitHub publishes it (a zip tool); empty for a sums-file tool.
+    sha256: str = ""
+
+
+@dataclass(frozen=True)
+class ExternalRecord:
+    tool_id: str
+    tag: str
+    exe_sha256: str
+    game_build: str | None
+    files: dict[str, str] = field(default_factory=dict)
+    #: The marker's sha256 before the tool first ran; ``None`` when there was no marker.
+    marker_sha256: str | None = None
+    #: False when the run stopped part way (a headless patcher failed after some files):
+    #: the files below are the tool's, but others it patches are not, so the state is partial.
+    complete: bool = True
+    #: Pre-patch markers from before game updates (newest first, at most 4): a restore may put
+    #: one of these back instead of ``marker_sha256`` (Neon review6, 12-01).
+    earlier_markers: tuple[str, ...] = ()
+
+
+#: The site's Azur Promilia how-to: picking a translation, switching, after a game update (b29).
+LANGUAGE_GUIDE_URL = "https://nadare.app/azur-promilia"
+
+CPDD_EN = ExternalTool(
+    id="cpdd-en",
+    title="Azur Promilia English by CPDD (third party)",
+    short="CPDD",
+    kind="azurpromilia-jp-yostar",
+    repo="Lani27/azur-promilia-english-patch",
+    tag_prefix="patcher-v",
+    exe_asset="AzurPromiliaEnglish.exe",
+    sums_asset="SHA256SUMS.txt",
+    scan_paths=(
+        "AzurPromiliaJP_Data/.res",
+        "AzurPromiliaJP_Data/StreamingAssets/.res",
+        "AzurPromiliaJP_Data/resources.assets",
+    ),
+    notice=(
+        "How it works:\n"
+        "1. Nadare downloads CPDD and opens it in its own window.\n"
+        "2. In CPDD, choose your language and apply it.\n"
+        "3. Close CPDD to come back to Nadare.\n"
+        "4. Press Launch in Nadare as usual. CPDD does not need to be open.\n"
+        "CPDD's own Launch game button works too; Nadare then shows CPDD as open until you "
+        "close the game and CPDD.\n\n"
+        "Open CPDD again only after a game update (the game page says so), to change the "
+        "language, or to undo it with Restore Japanese.\n\n"
+        "Nadare offers CPDD for its translation only. CPDD also has mods: Nadare does not "
+        "endorse or test them, and cannot help with problems they may or may not cause.\n\n"
+        "CPDD is a closed-source Windows program made by someone else. Nadare does not make "
+        "it, check what it does or vouch for it. It rewrites the game's files, and whether "
+        "the publisher bans that is unknown."
+    ),
+    prefix_path="drive_c/YostarGames/AZUPRO_JP",
+    launcher_config={"name": "AzurPromiliaJP.exe", "params": ["-start=azurpromilia_launcher"]},
+    marker="AzurPromiliaJP_Data/resources.assets",
+    undo_hint="Open CPDD and choose Restore Japanese",
+    partial_hint=(
+        "A game update put some Japanese text back. Open CPDD, apply your language again and "
+        "close it, then press Launch."
+    ),
+    guide_url=LANGUAGE_GUIDE_URL,
+)
+
+TORIKUSHIII_EN = ExternalTool(
+    id="torikushiii-en",
+    title="torikushiii English patcher (third party)",
+    short="torikushiii",
+    kind="azurpromilia-jp-yostar",
+    repo="torikushiii/AzurPromiliaEnglish",
+    tag_prefix="v",
+    exe_asset="AP-English-Patcher.exe",
+    sums_asset="",
+    zip_asset="AP-English-Patcher-{tag}.zip",
+    headless=True,
+    scan_paths=(
+        "AzurPromiliaJP_Data/.res",
+        "AzurPromiliaJP_Data/StreamingAssets/.res",
+    ),
+    notice=(
+        "torikushiii's English patcher is a Windows program made by someone else (its source "
+        "is public, under the MIT licence). Nadare does not make it, check what it does or "
+        "vouch for it. It rewrites the game's text files, and whether the publisher bans "
+        "that is unknown. Nadare runs it without a window and it keeps its backups in this "
+        "game's Wine prefix. To undo it, set Language back to Japanese (original). After a "
+        "game update, English comes back once torikushiii publishes a patch for the new "
+        "version."
+    ),
+    undo_hint="Set Language back to Japanese (original)",
+    partial_hint=(
+        "Verify, Repair or an update put back some of the Japanese files. Apply English "
+        "(torikushiii) again, or set Language back to Japanese (original)."
+    ),
+    guide_url=LANGUAGE_GUIDE_URL,
+)
+
+TOOLS: tuple[ExternalTool, ...] = (CPDD_EN, TORIKUSHIII_EN)
+
+
+def tools_for(kind: str) -> tuple[ExternalTool, ...]:
+    return tuple(tool for tool in TOOLS if tool.kind == kind)
+
+
+def tool_by_id(tool_id: str) -> ExternalTool | None:
+    return next((t for t in TOOLS if t.id == tool_id), None)
+
+
+# --------------------------------------------------------------------------- languages
+
+
+@dataclass(frozen=True)
+class Translation:
+    """One language a tool puts into the game, as the Language list shows it (#2054)."""
+
+    #: The language's own name.
+    language: str
+    tool_id: str
+    #: The tool also offers other languages, chosen in its own window (CPDD): the list does
+    #: not name them, so a language the tool adds later needs no Nadare release.
+    more_languages: bool = False
+    #: The entry picked when nothing is applied yet, shown as recommended.
+    default: bool = False
+
+
+#: Every translation on offer, in the order the Language list shows them. The one place the
+#: list is kept: the game page, the CLI and the docs read it from here.
+TRANSLATIONS: tuple[Translation, ...] = (
+    # CPDD is the main English patch; its other languages are picked in CPDD.
+    Translation("English", "cpdd-en", more_languages=True, default=True),
+    Translation("English", "torikushiii-en"),
+)
+
+COMMUNITY_NOTE = (
+    "CPDD's languages other than English are community translations: lines not translated "
+    "yet show in English."
+)
+
+
+def translations_for(kind: str) -> tuple[Translation, ...]:
+    ids = {tool.id for tool in tools_for(kind)}
+    return tuple(t for t in TRANSLATIONS if t.tool_id in ids)
+
+
+# --------------------------------------------------------------------------- releases
+
+
+def _version_key(tag: str, prefix: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", tag.removeprefix(prefix)))
+
+
+def _asset_url(release: dict[str, Any], name: str, tool: ExternalTool) -> str | None:
+    wanted = f"https://github.com/{tool.repo}/releases/download/{release.get('tag_name')}/{name}"
+    for asset in release.get("assets") or ():
+        if (
+            isinstance(asset, dict)
+            and asset.get("name") == name
+            and asset.get("browser_download_url") == wanted
+        ):
+            return wanted
+    return None
+
+
+def _zip_digest(release: dict[str, Any], tool: ExternalTool) -> tuple[str, str] | None:
+    """The zip's URL and the sha256 GitHub publishes for it, or ``None``."""
+    name = tool.zip_asset.format(tag=release.get("tag_name"))
+    url = _asset_url(release, name, tool)
+    if url is None:
+        return None
+    for asset in release.get("assets") or ():
+        if isinstance(asset, dict) and asset.get("name") == name:
+            digest = asset.get("digest")
+            if isinstance(digest, str) and digest.startswith("sha256:"):
+                value = digest.removeprefix("sha256:").lower()
+                if _HASH_RE.fullmatch(value):
+                    return url, value
+    return None
+
+
+def pick_release(releases: list[dict[str, Any]], tool: ExternalTool) -> Release | None:
+    """The newest published patcher release that carries the exe and its checksum."""
+    best: tuple[tuple[int, ...], Release] | None = None
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = rel.get("tag_name")
+        if not isinstance(tag, str) or not tag.startswith(tool.tag_prefix):
+            continue
+        if not _TAG_RE.fullmatch(tag):
+            continue
+        key = _version_key(tag, tool.tag_prefix)
+        if tool.zip_asset:
+            found = _zip_digest(rel, tool)
+            if found is not None and (best is None or key > best[0]):
+                best = (key, Release(tag=tag, exe_url=found[0], sums_url="", sha256=found[1]))
+            continue
+        exe = _asset_url(rel, tool.exe_asset, tool)
+        sums = _asset_url(rel, tool.sums_asset, tool)
+        if exe is None or sums is None:
+            continue
+        if best is None or key > best[0]:
+            best = (key, Release(tag=tag, exe_url=exe, sums_url=sums))
+    return None if best is None else best[1]
+
+
+def parse_sums(text: str, name: str) -> str:
+    """The SHA-256 listed for ``name`` in a ``sha256sum``-style file."""
+    for line in text.splitlines():
+        match = _SUMS_RE.match(line)
+        if match and match.group(2) == name:
+            digest = match.group(1).lower()
+            if _HASH_RE.fullmatch(digest):
+                return digest
+            raise ExternalToolError(f"the checksum file has a malformed entry for {name}")
+    raise ExternalToolError(f"the checksum file does not list {name}")
+
+
+def _github_only(url: str) -> bool:
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    return parsed.scheme == "https" and any(
+        host == h or host.endswith("." + h) for h in _GITHUB_HOSTS
+    )
+
+
+def _default_get_text(url: str) -> str:
+    return download.http_get(url, redirect_allowed=_github_only).decode("utf-8", "replace")
+
+
+def _default_download(
+    url: str, dest: Path, expected_sha256: str, *, emit: Any = None, cancel: Any = None
+) -> None:
+    download.download(
+        url,
+        dest,
+        expected_sha256=expected_sha256,
+        resume=False,
+        redirect_allowed=_github_only,
+        emit=emit,
+        cancel=cancel,
+    )
+
+
+def _relabel_progress(tool: ExternalTool, emit: Callable[[Event], None]) -> Callable[[Event], None]:
+    """Name the tool in the download's progress lines: "Downloading CPDD… 12 MB / 26 MB" (#2044)."""
+
+    def forward(event: Event) -> None:
+        data = event.data or {}
+        if event.kind == "progress" and data.get("stage") == "download":
+            done, total = int(data.get("done") or 0), int(data.get("total") or 0)
+            sizes = f"{human_size(done)} / {human_size(total)}" if total > 0 else human_size(done)
+            event = dataclasses.replace(event, message=f"Downloading {tool.short}… {sizes}")
+        emit(event)
+
+    return forward
+
+
+def fetch_release(
+    tool: ExternalTool,
+    *,
+    fetch_json: Callable[..., Any] = download.fetch_json,
+) -> Release:
+    try:
+        data = fetch_json(
+            f"https://api.github.com/repos/{tool.repo}/releases?per_page=30",
+            redirect_allowed=_github_only,
+        )
+    except (download.DownloadError, OSError, ValueError) as exc:
+        raise ReleaseLookupError(
+            f"could not look up the latest {tool.short} release: {exc}"
+        ) from exc
+    release = pick_release(data if isinstance(data, list) else [], tool)
+    if release is None:
+        raise ExternalToolError(f"no usable {tool.short} release was found")
+    return release
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def fetch_exe(
+    tool: ExternalTool,
+    release: Release,
+    cache_dir: Path,
+    *,
+    get_text: Callable[[str], str] = _default_get_text,
+    download_file: Callable[..., Any] = _default_download,
+    emit: Callable[[Event], None] | None = None,
+    cancel: Any = None,
+) -> Path:
+    """Download the release's exe into ``cache_dir/<tag>/`` and verify it; return its path.
+
+    With ``emit``, a download (not a cached exe) reports a step and its progress (#2044).
+    """
+    if not _TAG_RE.fullmatch(release.tag):
+        raise ExternalToolError("the release tag is not usable")
+    if tool.zip_asset:
+        return _fetch_zip_exe(
+            tool, release, cache_dir, download_file=download_file, emit=emit, cancel=cancel
+        )
+    if not (_github_only(release.exe_url) and _github_only(release.sums_url)):
+        raise ExternalToolError(f"the {tool.short} download is not on GitHub, so it was not used")
+    try:
+        expected = parse_sums(get_text(release.sums_url), tool.exe_asset)
+    except (download.DownloadError, OSError) as exc:
+        raise ExternalToolError(f"could not read the {tool.short} checksum file: {exc}") from exc
+    dest = Path(cache_dir) / release.tag / tool.exe_asset
+    try:
+        if dest.is_file() and sha256_file(dest) == expected:
+            _write_checked(dest, expected)
+            return dest
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if emit is not None:
+            emit(Event("step", f"Downloading {tool.short}…"))
+        download_file(
+            release.exe_url,
+            dest,
+            expected_sha256=expected,
+            emit=_relabel_progress(tool, emit) if emit is not None else None,
+            cancel=cancel,
+        )
+    except download.IntegrityError as exc:
+        raise ExternalToolError(
+            f"the {tool.short} download does not match its published checksum, so it was not used"
+        ) from exc
+    except (download.DownloadError, OSError) as exc:
+        raise ExternalToolError(f"could not download {tool.short}: {exc}") from exc
+    if sha256_file(dest) != expected:
+        dest.unlink(missing_ok=True)
+        raise ExternalToolError(
+            f"the {tool.short} download does not match its published checksum, so it was not used"
+        )
+    _write_checked(dest, expected)
+    return dest
+
+
+_CHECKED_SUFFIX = ".sha256"
+
+
+def _write_checked(exe: Path, digest: str) -> None:
+    """Note next to ``exe`` the SHA-256 it matched in the release's checksum file."""
+    try:
+        atomicfile.write(exe.with_name(exe.name + _CHECKED_SUFFIX), digest + "\n")
+    except OSError:  # the run goes on; this copy just will not serve offline
+        pass
+
+
+def _cached_tags(tool: ExternalTool, cache_dir: Path) -> list[Path]:
+    try:
+        entries = list(Path(cache_dir).iterdir())
+    except OSError:
+        return []
+    return [
+        p
+        for p in entries
+        if p.is_dir()
+        and not p.is_symlink()
+        and p.name.startswith(tool.tag_prefix)
+        and _TAG_RE.fullmatch(p.name)
+        and _version_key(p.name, tool.tag_prefix)  # a version, not e.g. "patcher-v-backup"
+    ]
+
+
+def cached_exe(tool: ExternalTool, cache_dir: Path) -> tuple[str, Path] | None:
+    """The newest cached exe that still matches the checksum it was verified against.
+
+    Used when GitHub cannot be reached. An exe cached before this note existed counts only
+    after an online run has checked it again.
+    """
+    for folder in sorted(
+        _cached_tags(tool, cache_dir),
+        key=lambda p: _version_key(p.name, tool.tag_prefix),
+        reverse=True,
+    ):
+        exe = folder / tool.exe_asset
+        note = exe.with_name(exe.name + _CHECKED_SUFFIX)
+        try:
+            if exe.is_symlink() or note.is_symlink() or not exe.is_file():
+                continue
+            noted = note.read_bytes().decode("ascii").strip()
+            if _HASH_RE.fullmatch(noted) and sha256_file(exe) == noted:
+                return folder.name, exe
+        except (OSError, ValueError):  # unreadable or not text: try the next copy
+            continue
+    return None
+
+
+def prune_cache(tool: ExternalTool, cache_dir: Path, *, keep: str | tuple[str, ...]) -> int:
+    """Remove cached versions other than ``keep``; return the bytes freed.
+
+    Only ``<tag_prefix>*`` folders are touched; anything else in ``cache_dir`` stays.
+    """
+    kept = {keep} if isinstance(keep, str) else set(keep)
+    freed = 0
+    for folder in _cached_tags(tool, cache_dir):
+        if folder.name in kept:
+            continue
+        for item in folder.rglob("*"):
+            if item.is_file() and not item.is_symlink():
+                freed += item.stat().st_size
+        shutil.rmtree(folder)
+    return freed
+#: The largest exe Nadare unpacks from a tool's zip (torikushiii's is 16 MB).
+_MAX_EXE = 256 << 20
+
+
+def _fetch_zip_exe(
+    tool: ExternalTool,
+    release: Release,
+    cache_dir: Path,
+    *,
+    download_file: Callable[..., Any],
+    emit: Callable[[Event], None] | None,
+    cancel: Any,
+) -> Path:
+    """Download the release zip (checked against GitHub's sha256), then unpack only the exe."""
+    expected = release.sha256.lower()
+    if not _HASH_RE.fullmatch(expected):
+        raise ExternalToolError(f"GitHub lists no checksum for the {tool.short} download")
+    if not _github_only(release.exe_url):
+        raise ExternalToolError(f"the {tool.short} download is not on GitHub, so it was not used")
+    folder = Path(cache_dir) / release.tag
+    archive = folder / tool.zip_asset.format(tag=release.tag)
+    mismatch = (
+        f"the {tool.short} download does not match its published checksum, so it was not used"
+    )
+    try:
+        if not (archive.is_file() and sha256_file(archive) == expected):
+            folder.mkdir(parents=True, exist_ok=True)
+            if emit is not None:
+                emit(Event("step", f"Downloading {tool.short}…"))
+            download_file(
+                release.exe_url,
+                archive,
+                expected_sha256=expected,
+                emit=_relabel_progress(tool, emit) if emit is not None else None,
+                cancel=cancel,
+            )
+            if sha256_file(archive) != expected:
+                archive.unlink(missing_ok=True)
+                raise ExternalToolError(mismatch)
+        dest = folder / tool.exe_asset
+        with zipfile.ZipFile(archive) as bundle:
+            try:
+                info = bundle.getinfo(tool.exe_asset)
+            except KeyError:
+                raise ExternalToolError(
+                    f"the {tool.short} download does not hold {tool.exe_asset}"
+                ) from None
+            if info.is_dir() or info.file_size > _MAX_EXE:
+                raise ExternalToolError(
+                    f"{tool.exe_asset} in the {tool.short} download is unusable"
+                )
+            atomicfile.write(dest, bundle.read(info), mode=0o644)
+        _write_checked(dest, sha256_file(dest))  # unpacked from a checked zip: usable offline
+    except download.IntegrityError as exc:
+        raise ExternalToolError(mismatch) from exc
+    except (download.DownloadError, OSError, zipfile.BadZipFile) as exc:
+        raise ExternalToolError(f"could not download {tool.short}: {exc}") from exc
+    return dest
+
+
+# --------------------------------------------------------------------------- a headless tool's log
+
+
+@dataclass(frozen=True)
+class CliLog:
+    """What a headless run wrote to its ``--log`` file."""
+
+    #: ``stock``, ``patched``, ``mixed``, ``wrong_build``, ``unknown``, ``not_found``; empty
+    #: when the run stopped before saying (``error`` then says why).
+    status: str = ""
+    message: str = ""
+    error: str = ""
+    patch: str = ""
+
+
+_STATUS_RE = re.compile(r"^status: ([a-z_]+): (.*)$")
+_PATCH_RE = re.compile(r"^patch (\S+) for ")
+
+
+def parse_cli_log(text: str) -> CliLog:
+    status = message = error = patch = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if match := _STATUS_RE.match(line):
+            status, message = match.group(1), match.group(2).strip()
+        elif line.startswith("error: "):
+            error = line.removeprefix("error: ").strip()
+        elif match := _PATCH_RE.match(line):
+            patch = match.group(1)
+    return CliLog(status=status, message=message, error=error, patch=patch)
+
+
+# --------------------------------------------------------------------------- change record
+
+
+def snapshot(root: Path, scan_paths: tuple[str, ...]) -> dict[str, tuple[int, int]]:
+    """``{relative path: (size, mtime_ns)}`` for every file in ``scan_paths`` (stat only).
+
+    An entry is a folder (walked) or a single file.
+    """
+    root = Path(root)
+    out: dict[str, tuple[int, int]] = {}
+    for rel in scan_paths:
+        base = root / rel
+        if base.is_file() and not base.is_symlink():
+            st = base.stat()
+            out[base.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
+            continue
+        for current, _dirs, names in os.walk(base):
+            for name in names:
+                path = Path(current) / name
+                try:
+                    if path.is_symlink():
+                        continue
+                    st = path.stat()
+                except OSError:
+                    continue
+                out[path.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
+    return out
+
+
+def changed_files(
+    before: dict[str, tuple[int, int]], after: dict[str, tuple[int, int]]
+) -> list[str]:
+    """Files that are new or whose size or mtime moved. Deleted files are not reported."""
+    return sorted(rel for rel, meta in after.items() if before.get(rel) != meta)
+
+
+def _safe_rel(root: Path, rel: str) -> Path:
+    if not rel or Path(rel).is_absolute():
+        raise ExternalToolError(f"not a path inside the game folder: {rel!r}")
+    path = (root / rel).resolve()
+    try:
+        path.relative_to(root.resolve())
+    except ValueError as exc:
+        raise ExternalToolError(f"not a path inside the game folder: {rel!r}") from exc
+    return path
+
+
+def make_record(
+    tool: ExternalTool,
+    root: Path,
+    *,
+    tag: str,
+    exe_sha256: str,
+    changed: list[str],
+    game_build: str | None,
+    marker_sha256: str | None = None,
+) -> ExternalRecord:
+    root = Path(root)
+    if not changed:
+        raise ExternalToolError(f"{tool.short} did not change any game files")
+    files: dict[str, str] = {}
+    for rel in changed:
+        path = _safe_rel(root, rel)
+        try:
+            files[rel] = sha256_file(path)
+        except OSError as exc:
+            raise ExternalToolError(f"could not read {rel}: {exc.strerror or exc}") from exc
+    return ExternalRecord(
+        tool_id=tool.id, tag=tag, exe_sha256=exe_sha256, game_build=game_build, files=files,
+        marker_sha256=marker_sha256,
+    )
+
+
+def _state_path(root: Path) -> Path:
+    return Path(root) / STATE_DIR / STATE_NAME
+
+
+def _load_all(root: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(_state_path(root).read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_record(root: Path, record: ExternalRecord) -> None:
+    data = _load_all(root)
+    data[record.tool_id] = {
+        "tag": record.tag,
+        "exe_sha256": record.exe_sha256,
+        "game_build": record.game_build,
+        "files": record.files,
+        "marker_sha256": record.marker_sha256,
+    }
+    if not record.complete:
+        data[record.tool_id]["complete"] = False
+    if record.earlier_markers:
+        data[record.tool_id]["earlier_markers"] = list(record.earlier_markers)
+    atomicfile.write(
+        _state_path(root), json.dumps(data, indent=2, sort_keys=True), make_parent=True
+    )
+
+
+def load_record(root: Path, tool_id: str) -> ExternalRecord | None:
+    item = _load_all(root).get(tool_id)
+    if not isinstance(item, dict):
+        return None
+    files = item.get("files")
+    tag, exe = item.get("tag"), item.get("exe_sha256")
+    if not isinstance(files, dict) or not isinstance(tag, str) or not isinstance(exe, str):
+        return None
+    if not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
+        return None
+    if not files:  # Nadare never saves one; a damaged file would read "applied" forever
+        return None
+    build = item.get("game_build")
+    marker = item.get("marker_sha256")
+    earlier = item.get("earlier_markers")
+    if not isinstance(earlier, list):
+        earlier = []
+    return ExternalRecord(
+        tool_id=tool_id,
+        tag=tag,
+        exe_sha256=exe,
+        game_build=build if isinstance(build, str) else None,
+        files=dict(files),
+        marker_sha256=marker if isinstance(marker, str) and _HASH_RE.fullmatch(marker) else None,
+        complete=item.get("complete") is not False,
+        earlier_markers=tuple(
+            m for m in earlier if isinstance(m, str) and _HASH_RE.fullmatch(m)
+        )[:_EARLIER_MAX],
+    )
+
+
+#: How many pre-update markers a record keeps.
+_EARLIER_MAX = 4
+
+
+def mark_incomplete(root: Path, tool_id: str) -> None:
+    """A run stopped part way: what it changed is recorded, but the patch is not fully on."""
+    record = load_record(root, tool_id)
+    if record is not None and record.complete and state(root, record) == "applied":
+        save_record(root, dataclasses.replace(record, complete=False))
+
+
+def drop_undone(root: Path, *, keep: str = "") -> None:
+    """Forget the records whose files are all back to the originals (except ``keep``'s).
+
+    After another tool ran or Japanese was restored, an old "a game update undid it" record
+    would otherwise come back on the page.
+    """
+    for tool in TOOLS:
+        if tool.id != keep and state(root, load_record(root, tool.id)) == "undone":
+            clear_record(root, tool.id)
+
+
+def clear_record(root: Path, tool_id: str) -> None:
+    data = _load_all(root)
+    if tool_id not in data:
+        return
+    del data[tool_id]
+    if data:
+        atomicfile.write(_state_path(root), json.dumps(data, indent=2, sort_keys=True))
+    else:
+        _state_path(root).unlink(missing_ok=True)
+
+
+#: The states in which some of the tool's bytes are still in the game files.
+IN_PLACE = ("applied", "partial")
+
+
+def _still_has(root: Path, rel: str, digest: str) -> bool:
+    try:
+        return sha256_file(_safe_rel(Path(root), rel)) == digest
+    except (OSError, ExternalToolError):
+        return False
+
+
+def _marker_sha(tool: ExternalTool | None, root: Path) -> str | None:
+    if tool is None or not tool.marker:
+        return None
+    try:
+        path = _safe_rel(Path(root), tool.marker)
+        if path.is_symlink() or not path.is_file():
+            return None
+        return sha256_file(path)
+    except (OSError, ExternalToolError):
+        return None
+
+
+def state(root: Path, record: ExternalRecord | None) -> str:
+    """``none``; ``applied`` (every recorded file still has the tool's bytes); ``partial``
+    (some do: an update or repair rewrote the others); or ``undone`` (none do, or the marker
+    has its pre-patch bytes again: the tool's own undo ran)."""
+    if record is None:
+        return "none"
+    if record.marker_sha256 and (
+        _marker_sha(tool_by_id(record.tool_id), root) == record.marker_sha256
+    ):
+        return "undone"
+    kept = sum(_still_has(root, rel, digest) for rel, digest in record.files.items())
+    if kept == len(record.files):
+        return "applied" if record.complete else "partial"
+    return "partial" if kept else "undone"
+
+
+def in_place(root: Path) -> ExternalTool | None:
+    """The tool whose edits are in the game files now, if any."""
+    for tool in TOOLS:
+        if state(root, load_record(root, tool.id)) in IN_PLACE:
+            return tool
+    return None
+
+
+def blocking_message(root: Path) -> str | None:
+    """Why an overlay must not be applied now: an external tool's edits are still in place."""
+    for tool in TOOLS:
+        record = load_record(root, tool.id)
+        if state(root, record) in IN_PLACE:
+            return (
+                f"{tool.short} has changed this game's text files, so this patch was not "
+                f"applied on top of it. {tool.undo_hint} first."
+            )
+    return None
+
+
+# --------------------------------------------------------------------------- run
+
+
+def run_tool(
+    tool: ExternalTool,
+    root: Path,
+    exe: Path,
+    *,
+    tag: str,
+    exe_sha256: str,
+    run_in_prefix: Callable[[list[str]], int],
+    consent: bool,
+    game_build: str | None | Callable[[], str | None],
+    args: tuple[str, ...] = (),
+) -> ExternalRecord | None:
+    """Run the verified exe in the game's prefix and record the files it changed.
+
+    Returns the record, or ``None`` when the run left the tool's patch off (its marker has its
+    pre-patch bytes: the tool's own undo ran, or it only fetched official files); the record is
+    then dropped. ``game_build`` may be a probe: it is then read after the run, because a tool
+    can download an official game update before it patches. ``args`` follow the exe.
+
+    A re-run that rewrites only some files (a repair put back a few) keeps the earlier files
+    that still carry the tool's bytes in the record.
+    """
+    if not consent:
+        raise ExternalToolError(f"{tool.short} runs only after you accept the notice")
+    root = Path(root)
+    prior = load_record(root, tool.id)
+    on_before = prior is not None and state(root, prior) in IN_PLACE
+    # The tool's own bytes for the marker, while its patch is on.
+    marker_patched = prior.files.get(tool.marker) if on_before and tool.marker else None
+    # The pre-patch marker: kept from the run that first patched, while that patch is on and
+    # its marker is still the tool's. A game update that replaced the marker made the update's
+    # file the original to compare with (Neon review4, 12-01).
+    original = (
+        prior.marker_sha256
+        if prior is not None
+        and on_before
+        and prior.marker_sha256
+        and (marker_patched is None or _marker_sha(tool, root) == marker_patched)
+        else _marker_sha(tool, root)
+    )
+    before = snapshot(root, tool.scan_paths)
+    kept: dict[str, str] = {}
+    if on_before:
+        kept = {rel: d for rel, d in prior.files.items() if _still_has(root, rel, d)}
+    # Every pre-patch marker this patch has known, newest first: the one from its first run and
+    # the ones from before each game update since. A restore may put any of them back, also
+    # after an update replaced all its files (the prior record reads "undone"; Neon review7).
+    earlier: tuple[str, ...] = ()
+    if prior is not None:
+        known = (prior.marker_sha256, *prior.earlier_markers)
+        earlier = tuple(dict.fromkeys(m for m in known if m and m != original))[:_EARLIER_MAX]
+    left_on: list[int] = []
+
+    def record_changes(clean: bool) -> tuple[list[str], bool]:
+        """The changed files, and whether the patch is off after the run.
+
+        ``clean``: the tool exited 0. A run that left the marker alone counts as an undo only
+        then: one that died part way may have rewritten other files with its own text.
+        """
+        changed = changed_files(before, snapshot(root, tool.scan_paths))
+        if not changed:
+            return changed, False
+        now = _marker_sha(tool, root)
+        # Back to a pre-patch marker: this one's, or one from before a game update (CPDD may
+        # put its older backup back over the updated file; Neon review5/6, 12-01).
+        marker_back = now is not None and (now == original or now in earlier)
+        if marker_back and (clean or tool.marker in changed):
+            # Off only when none of its files keep its bytes; else keep those on record, so
+            # overlays and the other patcher stay refused (an undo that lost a backup).
+            left = {rel: d for rel, d in kept.items() if _still_has(root, rel, d)}
+            if left and prior is not None:
+                markers = dict.fromkeys(m for m in (original, *earlier) if m)
+                save_record(
+                    root,
+                    dataclasses.replace(
+                        prior,
+                        files=left,
+                        marker_sha256=None,
+                        complete=False,
+                        earlier_markers=tuple(markers)[:_EARLIER_MAX],
+                    ),
+                )
+                left_on.append(len(left))
+                return changed, False
+            clear_record(root, tool.id)
+            return changed, True
+        record = make_record(
+            tool, root, tag=tag, exe_sha256=exe_sha256, changed=changed,
+            game_build=game_build() if callable(game_build) else game_build,
+            marker_sha256=original,
+        )
+        record = dataclasses.replace(record, earlier_markers=earlier)
+        if marker_back:  # died before the marker: the marker cannot tell whether it is on
+            record = dataclasses.replace(record, marker_sha256=None, complete=False)
+        elif not clean:  # stopped part way: what it changed is its, the rest may not be
+            record = dataclasses.replace(record, complete=False)
+        # Its untouched files from before stay on record, each on its own (Neon review6).
+        still = {
+            rel: d
+            for rel, d in kept.items()
+            if rel not in record.files and _still_has(root, rel, d)
+        }
+        if still:
+            record = dataclasses.replace(record, files={**still, **record.files})
+        save_record(root, record)
+        return changed, False
+
+    try:
+        code = run_in_prefix([str(exe), *args])
+    except OSError as exc:
+        record_changes(clean=False)
+        raise ExternalToolError(f"could not start {tool.short}: {exc.strerror or exc}") from exc
+    except BaseException:
+        # Stopped or crashed mid-run: whatever it rewrote must still guard the overlays.
+        record_changes(clean=False)
+        raise
+    changed, off = record_changes(clean=not code)
+    if code:
+        if off:
+            raise ExternalToolError(
+                f"{tool.short} exited with code {code}; its patch is off and the original "
+                "Japanese files are back."
+            )
+        if changed:
+            raise ExternalToolError(
+                f"{tool.short} exited with code {code} after changing {len(changed)} game "
+                f"files. {tool.undo_hint} to undo them."
+            )
+        raise ExternalToolError(f"{tool.short} exited with code {code} without changing game files")
+    if not changed:
+        kept = prior if prior is not None and state(root, prior) in IN_PLACE else None
+        raise ExternalToolUnchanged(f"{tool.short} did not change any game files", kept)
+    if left_on:
+        files = (
+            "1 game file still has" if left_on[0] == 1 else f"{left_on[0]} game files still have"
+        )
+        raise ExternalToolError(
+            f"{tool.short} put back only part of the Japanese text: {files} its changes. "
+            f"{tool.undo_hint} again to put the rest back."
+        )
+    if off:
+        return None
+    record = load_record(root, tool.id)
+    assert record is not None
+    return record
+
+
+# --------------------------------------------------------------------------- launcher config
+
+LAUNCHER_CONFIG = "game-launcher-config.json"
+_WRITTEN_BY = "Nadare"
+
+
+def write_launcher_config(tool: ExternalTool, root: Path) -> None:
+    """Write the official launcher's config file the tool reads, when Nadare may.
+
+    Nadare installs without the official launcher, so the file is missing. One the official
+    launcher wrote is left alone; one Nadare wrote is refreshed with the installed version.
+    """
+    if tool.launcher_config is None:
+        return
+    root = Path(root)
+    path = root / LAUNCHER_CONFIG
+    if path.is_symlink():
+        raise ExternalToolError(f"{LAUNCHER_CONFIG} in the game folder is a link; not touched")
+    if path.exists():
+        try:
+            current = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            current = None
+        if not (isinstance(current, dict) and current.get("written_by") == _WRITTEN_BY):
+            return
+    version = gameversion.read_install_version(root)
+    if not version:
+        raise ExternalToolError(
+            f"Nadare does not know the installed game version, which {tool.short} needs. "
+            "Run Update or Repair files first."
+        )
+    data = {**tool.launcher_config, "version": version, "written_by": _WRITTEN_BY}
+    atomicfile.write(path, json.dumps(data, ensure_ascii=False) + "\n", mode=0o644)

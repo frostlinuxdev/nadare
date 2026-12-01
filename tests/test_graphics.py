@@ -350,7 +350,7 @@ def test_effective_renderer_auto_falls_back(monkeypatch: pytest.MonkeyPatch) -> 
 def test_auto_never_picks_opengl_on_a_gpu_with_vulkan(
     monkeypatch: pytest.MonkeyPatch, version: str | None
 ) -> None:
-    """User decision 2026-11-19: a GPU that has Vulkan stays on Vulkan, whatever its
+    """A GPU that has Vulkan stays on Vulkan, whatever its
     version; OpenGL (WineD3D) is only for a GPU without Vulkan."""
     info = graphics.VulkanInfo(True, api_version=version, device="old GPU", driver="x")
     monkeypatch.setattr(graphics, "vulkan_info", lambda **k: info)

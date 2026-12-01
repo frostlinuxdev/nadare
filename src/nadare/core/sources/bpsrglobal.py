@@ -181,7 +181,7 @@ def fresh_archive_plan(plan: directdl.Plan) -> directdl.Plan:
         name="game_mini.zip",
         source=directdl.RemoteFile(path="game_mini.zip", url=archive_url),
         unwrap=("zip",),
-        stream=False,  # streaming cannot apply the redirect allow-list yet (directdl)
+        stream=True,  # ranged reads apply the redirect allow-list too (#1798)
         strip_prefix=ZIP_PREFIX,
     )
     return directdl.Plan(

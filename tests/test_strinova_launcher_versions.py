@@ -646,3 +646,82 @@ def test_update_runs_when_nothing_of_strinova_runs(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "_running_elsewhere", lambda: False)
     backend._refuse_if_running("updating it")
 
+
+
+# ---- #1917: the update check and Update follow the launcher too -------------------------------
+
+
+def test_the_update_check_adopts_what_the_launcher_installed(tmp_path):
+    """A launcher patch must not leave the page offering the update it already applied, even
+    when the cached server check is still fresh (#1917)."""
+    backend, _game = _backend(tmp_path, latest=NEW)
+    sl.config_path(backend.prefix()).write_bytes(AFTER_LAUNCHER_UPDATE)
+    assert backend.status().data.get("update_available") is True
+    backend.check_update()
+    assert backend._read_version_file()["version"] == NEW
+    assert backend.status().data.get("update_available") is False
+
+
+def test_the_quiet_refresh_adopts_too(tmp_path):
+    backend, _game = _backend(tmp_path, latest=NEW)
+    sl.config_path(backend.prefix()).write_bytes(AFTER_LAUNCHER_UPDATE)
+    backend.refresh_published_version()
+    assert backend._read_version_file()["version"] == NEW
+
+
+def test_the_update_check_adopts_before_it_asks_the_server(tmp_path, monkeypatch):
+    backend, _game = _backend(tmp_path)
+    sl.config_path(backend.prefix()).write_bytes(AFTER_LAUNCHER_UPDATE)
+    seen = []
+    def fetch():
+        seen.append(backend._read_version_file()["version"])
+        raise BackendError("offline")
+
+    monkeypatch.setattr(backend, "_load_manifest", fetch)
+    backend.check_update()  # the failed fetch is swallowed, as for any update check
+    assert seen == [NEW]
+
+
+def test_the_update_check_survives_an_unreadable_config(tmp_path):
+    backend, _game = _backend(tmp_path, latest=NEW)
+    os.symlink(tmp_path / "nowhere", sl.config_path(backend.prefix()))
+    backend.check_update()
+    assert backend._read_version_file()["version"] == OLD
+
+
+def test_the_update_check_adopts_nothing_while_the_launcher_runs(tmp_path, monkeypatch):
+    backend, _game = _backend(tmp_path, latest=NEW)
+    sl.config_path(backend.prefix()).write_bytes(AFTER_LAUNCHER_UPDATE)
+    monkeypatch.setattr(backend, "_launcher_running", lambda: True)
+    backend.check_update()
+    assert backend._read_version_file()["version"] == OLD
+
+
+def test_update_after_a_launcher_patch_downloads_and_hashes_nothing(tmp_path, monkeypatch):
+    """The launcher already brought the published version: no 61 GB re-hash (#1917)."""
+    backend, _game = _backend(tmp_path, latest=NEW)
+    sl.config_path(backend.prefix()).write_bytes(AFTER_LAUNCHER_UPDATE)
+    monkeypatch.setattr(backend, "_sync_direct", lambda: pytest.fail("synced"))
+    backend.update()
+    assert backend._read_version_file()["version"] == NEW
+
+
+def test_update_past_the_launchers_version_still_syncs_from_it(tmp_path, monkeypatch):
+    """A release newer than the launcher's patch: Update plans from the launcher's version."""
+    newest = "1.12.3.0"
+    backend, _game = _backend(tmp_path, latest=newest)
+    sl.config_path(backend.prefix()).write_bytes(AFTER_LAUNCHER_UPDATE)
+    seen = []
+    monkeypatch.setattr(
+        backend, "_sync_direct", lambda: seen.append(backend.plan_kwargs()["installed"]) or {}
+    )
+    backend.update()
+    assert seen == [NEW]
+
+
+def test_update_without_a_launcher_patch_syncs_as_before(tmp_path, monkeypatch):
+    backend, _game = _backend(tmp_path, latest=NEW)
+    seen = []
+    monkeypatch.setattr(backend, "_sync_direct", lambda: seen.append("sync") or {})
+    backend.update()
+    assert seen == ["sync"]

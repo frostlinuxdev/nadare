@@ -604,6 +604,17 @@ def test_stale_lists_a_recorded_patch_the_game_files_no_longer_carry(tmp_path):
     assert patches.stale(root, (spec,)) == (spec,)
 
 
+def test_in_place_while_any_patched_file_is_left(tmp_path):
+    root = make_install(tmp_path)
+    archive = make_archive(tmp_path, {"table_data.bytes": AFTER})
+    spec = make_spec(archive)
+    patches.apply(root, spec, archive)
+    (record,) = patches.applied_patches(root)
+    assert patches.in_place(root, record)
+    (root / "Data/table.r").write_bytes(NEW_BUILD)
+    assert not patches.in_place(root, record)
+
+
 # ------------------------------------------------ guards found unguarded by the b27 mutation check
 
 

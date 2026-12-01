@@ -40,6 +40,10 @@ API_BASE = "https://apis.netmarble.com/cpplauncher/api/external"
 AUTH_BASE = "https://members.netmarble.com/auth"
 REDIRECT_PATH = "/redirectLauncher"
 DEFAULT_PORT = 55000
+#: Where the browser ends after a paste-back sign-in. Netmarble only sends the token on to
+#: its own sites, and its members site drops the token from the address when it loads, so
+#: this is a plain netmarble.com file whose address keeps the token for the user to copy.
+PASTE_LANDING = "https://sgimage.netmarble.com/favicon/netmarble/favicon-180x180.png"
 #: Seconds before a token's expiry at which it already counts as expired.
 EXPIRY_SKEW = 300
 
@@ -69,6 +73,25 @@ def _check_device_key(device_key: str) -> None:
         raise NetmarbleError("invalid device key")
 
 
+def is_netmarble_https(url: str) -> bool:
+    """Whether ``url`` is an ``https`` page on netmarble.com, read the way a browser reads it.
+
+    Python and browsers disagree on some addresses: a browser takes ``\\`` as ``/`` (so in
+    ``https://<other host>\\@members.netmarble.com/`` it sees the other host, while Python
+    sees Netmarble) and drops tabs and newlines. Anything with a user part, a backslash,
+    whitespace or a control character is refused outright rather than guessed at."""
+    if not isinstance(url, str) or "\\" in url or any(c <= " " or c == "\x7f" for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.scheme != "https" or "@" in parts.netloc:
+        return False
+    return host == "netmarble.com" or host.endswith(".netmarble.com")
+
+
 def check_state(state: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", state):
         raise NetmarbleError("invalid sign-in state")
@@ -83,18 +106,39 @@ def auth_url(
     redirect URL (the page keeps its query and appends the token), so a web page that
     merely guesses the port cannot plant a token; pair it with ``CallbackServer(state=)``.
     Raises :class:`NetmarbleError` for a device key that is not plain hex/dashes."""
-    _check_device_key(device_key)
     if not isinstance(port, int) or not 1 <= port <= 65535:
         raise NetmarbleError("invalid callback port")
-    if language not in {"en", "ko", "ja", "zh", "es"}:
-        language = "en"
     target = f"http://127.0.0.1:{port}{REDIRECT_PATH}"
     if state:
         target += f"?state={check_state(state)}"
+    return _sign_in_url(target, device_key, language, channel)
+
+
+def paste_auth_url(device_key: str, language: str = "en", state: str = "") -> str:
+    """The sign-in URL for a paste-back sign-in: the browser ends on :data:`PASTE_LANDING`
+    with ``state`` and the token in its address, and the user pastes that address into
+    Nadare (see :func:`token_from_paste`)."""
+    target = f"{PASTE_LANDING}?state={check_state(state)}"
+    return _sign_in_url(target, device_key, language, "")
+
+
+def launcher_auth_url(device_key: str, language: str = "en", state: str = "") -> str:
+    """The sign-in URL for the one-click helper, which shows the page in its own window the
+    way Netmarble's launcher does. It ends on the same landing as :func:`paste_auth_url`."""
+    target = f"{PASTE_LANDING}?state={check_state(state)}"
+    return _sign_in_url(target, device_key, language, "", view="launcher")
+
+
+def _sign_in_url(
+    target: str, device_key: str, language: str, channel: str, view: str = "web"
+) -> str:
+    _check_device_key(device_key)
+    if language not in {"en", "ko", "ja", "zh", "es"}:
+        language = "en"
     redirect = quote(target, safe="")
     url = (
         f"{AUTH_BASE}?clientId={CLIENT_ID}&countryCode=US&language={language}"
-        f"&osType=PC&webViewType=web&authType=signin"
+        f"&osType=PC&webViewType={view}&authType=signin"
         f"&deviceKey={device_key}_monster2&showImageBanner=N&gameCode={GAME_CODE}"
         f"&forceCheckIdentity=N&redirectUrl={redirect}"
         "&supportFeature=redirectParams%7CaccessToken"
@@ -104,18 +148,74 @@ def auth_url(
     return url
 
 
-def decode_claims(token: str) -> tuple[str, int]:
-    """``(sub, exp)`` from an (unverified) JWT's payload; ``("", 0)`` if unreadable."""
+def token_from_paste(text: str, state: str) -> str:
+    """The launcher token from the address a paste-back sign-in landed on.
+
+    The address must be an ``https`` netmarble.com page carrying this attempt's ``state``
+    and a JWT-shaped ``accessToken``. Raises :class:`NetmarbleError` with a message meant
+    for the user (it never repeats the token)."""
+    text = (text or "").strip()
+    if not text:
+        raise NetmarbleError("Nothing to use yet: paste the address from your browser.")
+    if looks_like_token(text):
+        raise NetmarbleError(
+            "Paste the whole address from the browser's address bar, not only the token."
+        )
+    try:
+        parts = urlsplit(text)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        host, parts = "", None
+    if parts is None or not host:
+        raise NetmarbleError("That is not a web address. Copy the address bar and paste it.")
+    if not is_netmarble_https(text):
+        raise NetmarbleError("That address is not the Netmarble page the sign-in ends on.")
+    if host == "members.netmarble.com":
+        raise NetmarbleError(
+            "That is the sign-in page itself. Finish signing in, then copy the address "
+            "of the page you end on."
+        )
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    if any(sum(1 for k, _ in pairs if k == key) > 1 for key in ("state", "accessToken")):
+        raise NetmarbleError("That address is not the Netmarble page the sign-in ends on.")
+    query = dict(pairs)
+    check_state(state)  # an empty expected state must never match an address without one
+    if not hmac.compare_digest(query.get("state", "").encode(), state.encode()):
+        raise NetmarbleError(
+            "That address is from a different sign-in. Use the page this sign-in opened."
+        )
+    token = query.get("accessToken", "")
+    if not looks_like_token(token):
+        raise NetmarbleError(
+            "That address has no sign-in token. Finish signing in, then copy the address "
+            "of the page you end on."
+        )
+    return token
+
+
+def _read_claims(token: str) -> tuple[str, int] | None:
+    """``(sub, exp)`` from an (unverified) JWT's payload, ``exp`` 0 when it has none;
+    ``None`` when the payload is not a readable JSON object or ``exp`` is not a number."""
     try:
         payload = token.split(".")[1]
         payload += "=" * (-len(payload) % 4)
         data = json.loads(urlsafe_b64decode(payload))
         if not isinstance(data, dict):
-            return "", 0
+            return None
         sub, exp = data.get("sub"), data.get("exp")
         return (str(sub) if sub is not None else "", int(exp) if exp is not None else 0)
     except Exception:
-        return "", 0
+        return None
+
+
+def decode_claims(token: str) -> tuple[str, int]:
+    """``(sub, exp)`` from an (unverified) JWT's payload; ``("", 0)`` if unreadable."""
+    return _read_claims(token) or ("", 0)
+
+
+#: How long a token without an expiry is trusted (#2004): a day, so one that does not work
+#: is asked for again soon.
+NO_EXPIRY_SESSION = 86400
 
 
 def looks_like_token(text: str) -> bool:
@@ -171,13 +271,17 @@ def session_from_token(
     token: str, device_key: str, *, now: float | None = None, name: str = ""
 ) -> Session:
     """Build a :class:`Session`; raises :class:`NetmarbleError` if the token is not
-    JWT-shaped or already expired (including :data:`EXPIRY_SKEW`)."""
+    JWT-shaped, its claims cannot be read, or it has already expired (including
+    :data:`EXPIRY_SKEW`). A token without an expiry gets :data:`NO_EXPIRY_SESSION`."""
     if not looks_like_token(token):
         raise NetmarbleError("that does not look like a Netmarble token")
     if now is None:
         now = time.time()
-    sub, exp = decode_claims(token)
-    expires_at = int(now) + 30 * 86400 if exp == 0 else exp
+    claims = _read_claims(token)
+    if claims is None:
+        raise NetmarbleError("that does not look like a Netmarble token")
+    sub, exp = claims
+    expires_at = int(now) + NO_EXPIRY_SESSION if exp == 0 else exp
     if expires_at - EXPIRY_SKEW <= now:
         raise NetmarbleError("the sign-in has already expired")
     return Session(

@@ -26,6 +26,26 @@ GPU settings. It also keeps `XCURSOR_*`, `GAMESCOPE_*`, `LIBGL_*`, `GALLIUM_*`,
 `XDG_SESSION_DESKTOP`, `XDG_SESSION_CLASS`, `XDG_SESSION_ID`, `XDG_SEAT`, `XDG_VTNR`,
 `SteamDeck` and `SteamOS`.
 
+When Steam started Nadare (a Steam shortcut, so `SteamClientLaunch=1` or `SteamGameId` is
+set), the game also keeps Steam's own game variables: `SteamVirtualGamepadInfo`,
+`SteamOverlayGameId`, `SteamClientLaunch`, `SteamEnv`, `SteamGenericControllers`, the
+`SteamNoOverlayUI*` names and Remote Play's `SteamStreaming*` names. Steam's account names
+(`SteamUser`, `SteamAppUser`) are not passed. Without these variables and Steam's overlay,
+Steam Input does not apply the game's controller layout.
+
+`LD_PRELOAD` keeps two kinds of entry and drops the rest: Steam's
+`gameoverlayrenderer.so` from a Steam folder (one holding `steamapps`), only when Steam
+started the launch, and gamemode's `libgamemodeauto.so` (by bare name, as `gamemoderun`
+sets it, or from a system library folder). MangoHud needs no `LD_PRELOAD` for Proton games:
+`MANGOHUD=1` turns on its Vulkan layer.
+
+On a Steam Deck (DMI: Valve Jupiter or Galileo), **Steam Deck mode** is on by default. It covers
+Azur Promilia (JP) only, the one game tested on a Deck: when its profile names no runner and no
+display, it runs on the pinned GE-Proton under native Wayland (DW-Proton turns Steam Input off on
+Wayland, and Unity on X11 saves an 800x800 window on the rotated panel). Every other game keeps its
+own defaults; several default to X11 because their sign-in draws blank on Wayland. Only a Deck
+shows the setting (Settings → Nadare).
+
 Steam clients keep the host's XDG directories rather than Nadare's pinned ones.
 Under Flatpak, host programs keep the session environment supplied by the portal;
 Lepton forwards only changed settings with `host_argv`.
@@ -42,7 +62,7 @@ Profiles can copy additional host variables by exact name with `pass_env`:
 Both keys also work inside the profile's `extra` object. `pass_env` is a list of
 names, not patterns; missing variables are ignored. `extra_env` supplies explicit
 values and wins over inherited values. Existing prefix and runner pins still
-apply. Proxies, credentials, SSH agents and host `LD_*` variables are dropped by
+apply. Proxies, credentials, SSH agents and other host `LD_*` variables are dropped by
 default; use these settings only for variables the game needs. Backend-created
 loader settings still pass. Debug logs list dropped names without their values.
 

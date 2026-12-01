@@ -11,6 +11,7 @@ import os
 import shutil
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 import urllib.response
 import zipfile
@@ -126,7 +127,7 @@ def test_resolve_parses_feed_and_builds_expected_urls():
     assert arc.source.url == f"{BASE}/release_4.4/1.0.46902.268/game_mini.zip"
     assert arc.unwrap == ("zip",)
     assert arc.strip_prefix == "game_mini/"
-    assert arc.stream is False  # the redirect allow-list rules out streaming for now
+    assert arc.stream is True  # #1798: ranged reads apply the redirect allow-list
 
 
 def test_tree_name_comes_from_branch_txt_never_hardcoded():
@@ -451,6 +452,23 @@ class _FakeTransport:
                 _FakeHTTPS(),
             )
 
+        def pool_open(self, url, *, headers=None, timeout=None, redirects=5,
+                      redirect_allowed=None, strict_proxy=True):
+            # Ranged reads of a streamed archive (#1798) use the pool, not urllib: same
+            # routes, and the same per-hop allow-list as download.HttpClientPool.open.
+            current = url
+            for _ in range(redirects + 1):
+                req = urllib.request.Request(current, headers=dict(headers or {}))
+                resp = _dispatch(req)
+                if resp.status not in (301, 302, 303, 307, 308):
+                    return resp
+                target = urllib.parse.urljoin(current, resp.headers["Location"])
+                if redirect_allowed is not None and not redirect_allowed(target):
+                    raise download.RedirectRefused(f"redirect to disallowed URL: {target}")
+                current = target
+            raise download.DownloadError(f"too many redirects for {url}")
+
+        monkeypatch.setattr(download.HttpClientPool, "open", pool_open)
         monkeypatch.setattr(download, "_build_opener", build_opener)
         monkeypatch.setattr(download, "_pool_can_serve", lambda url: False)
 

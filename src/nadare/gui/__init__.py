@@ -253,11 +253,12 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
     a lock that could not be created exits ``EXIT_NO_SINGLE_INSTANCE``.
     """
     from ..app import warn_if_root
-    from ..core import tls
+    from ..core import fdlimit, tls
 
     warn_if_root()
     _require_display()
     tls.setup()
+    fdlimit.raise_nofile()  # the games inherit it (#1945)
     application = _application()
     moved_notes: list[str] = []
     if config is None:

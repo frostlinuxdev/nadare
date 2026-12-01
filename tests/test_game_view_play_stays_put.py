@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The LAUNCH/Play button sits in the same place whether or not the game has news (user 2026-11-21).
+"""The LAUNCH/Play button sits in the same place whether or not the game has news.
 
 Without news the hero header used to take all the spare height and push the button to the bottom
 of the page.

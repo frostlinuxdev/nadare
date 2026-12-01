@@ -100,7 +100,7 @@ def test_open_prefix_falls_back_to_the_folder_the_status_reports(tmp_path, page,
 
 
 def test_settings_offers_no_button_to_open_the_config_file(tmp_path, page):
-    """Hand edits can break every game's settings; nothing in normal use needs them (user 11-20)."""
+    """Hand edits can break every game's settings; nothing in normal use needs them."""
     from PyQt6.QtWidgets import QPushButton
 
     _load(page, tmp_path)

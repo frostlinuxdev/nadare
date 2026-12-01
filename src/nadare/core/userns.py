@@ -43,7 +43,7 @@ SHORT_MESSAGE = (
     "Ubuntu is blocking the game's sandbox. Nadare needs a one-time permission to continue."
 )
 
-#: Said under :data:`SHORT_MESSAGE`: Close is not "play without it" (the user kept the launch
+#: Said under :data:`SHORT_MESSAGE`: Close is not "play without it" (the launch stays
 #: strict, #1338), so say what Close means.
 WITHOUT_IT = (
     "The game cannot start until this is allowed. You can allow it now, or the next time you "

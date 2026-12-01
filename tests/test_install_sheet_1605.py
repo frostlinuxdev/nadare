@@ -418,7 +418,7 @@ _REAL_INSTALL_SPACE = diskspace.install_space
 
 
 def test_the_keep_free_figure_is_the_one_the_space_check_needs(sheet, monkeypatch, tmp_path):
-    """A real failed check (60 GiB free): the keep-free figure is the error's need (user 11-24)."""
+    """A real failed check (60 GiB free): the keep-free figure is the error's need."""
     import re
 
     win, cfg, dialogs, starts, _ = sheet

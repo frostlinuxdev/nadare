@@ -28,6 +28,14 @@ def _json(data: bytes) -> dict[str, Any]:
     return value
 
 
+def _unpacked_size(value: Any) -> int:
+    """What the game files take on disk when the API says (``unziped_size``), else 0."""
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
 
 
 def resolve(fetch: Fetch | None = None) -> directdl.Plan:
@@ -63,6 +71,7 @@ def resolve(fetch: Fetch | None = None) -> directdl.Plan:
         unwrap=("zip", "zip"),
         inner_crc32=crc,
         slot="client",  # the file is named after the version (#967)
+        installed_size=_unpacked_size(last.get("unziped_size")),
     )
     return directdl.Plan(
         game_tag=_GAME_TAG,

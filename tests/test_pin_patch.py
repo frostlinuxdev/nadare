@@ -194,3 +194,46 @@ def test_pin_patch_refuses_invalid_url_and_writes_nothing(tmp_path, capsys):
     assert rc != 0
     assert not (index_dir / "patches" / "kibotl-en.json").exists()
     assert capsys.readouterr().err.strip()
+
+
+def test_pin_patch_keeps_game_build_from_builtin(tmp_path):
+    """The pin must carry game_build, or clients cannot tell a game update from a good pin."""
+    mod = _load_module()
+    zip_path = tmp_path / "en.zip"
+    _make_kibotl_zip(zip_path)
+    index_dir = tmp_path / "index"
+    assert mod.main(["--id", "kibotl-en", "--zip", str(zip_path), "--index", str(index_dir)]) == 0
+    doc = json.loads((index_dir / "patches" / "kibotl-en.json").read_text(encoding="utf-8"))
+    assert KIBOTL.game_build
+    assert doc["game_build"] == KIBOTL.game_build
+
+
+def test_pin_patch_keeps_game_build_from_existing_doc_on_reupload(tmp_path):
+    mod = _load_module()
+    zip_path = tmp_path / "en.zip"
+    _make_kibotl_zip(zip_path)
+    index_dir = tmp_path / "index"
+    assert mod.main(["--id", "kibotl-en", "--zip", str(zip_path), "--index", str(index_dir)]) == 0
+    out = index_dir / "patches" / "kibotl-en.json"
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    doc["game_build"] = "4000001"
+    out.write_text(json.dumps(doc), encoding="utf-8")
+
+    _make_kibotl_zip(zip_path, {item.member: b"second upload " + item.member.encode()
+                                for item in KIBOTL.files})
+    assert mod.main(["--id", "kibotl-en", "--zip", str(zip_path), "--index", str(index_dir)]) == 0
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["game_build"] == "4000001"
+    assert list(doc).index("game_build") == list(doc).index("archive_size") + 1
+
+
+def test_pin_patch_game_build_override(tmp_path):
+    mod = _load_module()
+    zip_path = tmp_path / "en.zip"
+    _make_kibotl_zip(zip_path)
+    index_dir = tmp_path / "index"
+    rc = mod.main(["--id", "kibotl-en", "--zip", str(zip_path), "--index", str(index_dir),
+                   "--game-build", "3300000"])
+    assert rc == 0
+    doc = json.loads((index_dir / "patches" / "kibotl-en.json").read_text(encoding="utf-8"))
+    assert doc["game_build"] == "3300000"

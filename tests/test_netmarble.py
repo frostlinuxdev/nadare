@@ -131,9 +131,26 @@ def test_session_from_token_and_expiry():
         nm.session_from_token(make_jwt(exp=now - 5), DK, now=now)
     with pytest.raises(nm.NetmarbleError):
         nm.session_from_token("not-a-token", DK, now=now)
-    # no exp claim at all: accepted, treated as not expiring soon
+    # no exp claim at all: accepted, but only for a day (#2004), so a token that does not
+    # work is asked for again soon rather than trusted for a month
     nexp = f"{b64(b'{}')}.{b64(json.dumps({'sub': 'P'}).encode())}.{b64(b'sig-sig-sig')}"
-    assert nm.session_from_token(nexp, DK, now=now).expires_at > now
+    assert nm.session_from_token(nexp, DK, now=now).expires_at == now + 86400
+    zero = f"{b64(b'{}')}.{b64(json.dumps({'sub': 'P', 'exp': 0}).encode())}.{b64(b'sig-sig-sig')}"
+    assert nm.session_from_token(zero, DK, now=now).expires_at == now + 86400
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"not json at all", b"[1, 2]", b'"a string"', b'{"sub": "P", "exp": "soon"}'],
+)
+def test_a_token_whose_claims_cannot_be_read_is_refused(payload):
+    # JWT-shaped junk (a mangled paste) used to become a 30-day session (#2004 F1).
+    junk = f"{b64(b'{}')}.{b64(payload)}.{b64(b'sig-sig-sig')}"
+    with pytest.raises(nm.NetmarbleError):
+        nm.session_from_token(junk, DK, now=1_800_000_000)
+    bad_b64 = "aaaa.!!!!.cccccccccccccccccccc".replace("!", "_")
+    with pytest.raises(nm.NetmarbleError):
+        nm.session_from_token(bad_b64, DK, now=1_800_000_000)
 
 
 # ------------------------------------------------------------------ callback server
@@ -467,3 +484,114 @@ def test_a_netmarble_referer_is_not_a_substitute_for_the_state():
             srv.wait(0.2)
         assert get(srv.port, path + "&state=s3cr3t-state-value1")[0] == 200
         assert srv.wait(2) == token
+
+
+# ------------------------------------------------------------------ paste-back sign-in
+def test_paste_auth_url_lands_on_an_allowed_netmarble_page_with_the_state():
+    url = nm.paste_auth_url(DK, "en", state="abcDEF123_-xyz789")
+    parts = urllib.parse.urlsplit(url)
+    assert f"{parts.scheme}://{parts.netloc}{parts.path}" == "https://members.netmarble.com/auth"
+    q = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+    assert q["redirectUrl"] == f"{nm.PASTE_LANDING}?state=abcDEF123_-xyz789"
+    landing = urllib.parse.urlsplit(nm.PASTE_LANDING)
+    # Netmarble only redirects to its own hosts now; members.netmarble.com itself strips the
+    # token from the address on load, so the landing page is a static netmarble.com file.
+    assert landing.scheme == "https" and landing.hostname.endswith(".netmarble.com")
+    assert landing.hostname != "members.netmarble.com"
+    assert q["supportFeature"] == "redirectParams|accessToken"
+    assert q["webViewType"] == "web" and q["deviceKey"] == f"{DK}_monster2"
+    assert "language=ko" in nm.paste_auth_url(DK, "ko", state="abcDEF123_-xyz789")
+
+
+def test_paste_auth_url_needs_a_safe_state_and_device_key():
+    for bad in ("", "short", "a&b=c-long-enough", "x" * 80):
+        with pytest.raises(nm.NetmarbleError):
+            nm.paste_auth_url(DK, "en", state=bad)
+    with pytest.raises(nm.NetmarbleError):
+        nm.paste_auth_url("a&b", "en", state="abcDEF123_-xyz789")
+
+
+STATE = "abcDEF123_-xyz789"
+
+
+def landed(token: str, state: str = STATE) -> str:
+    return f"{nm.PASTE_LANDING}?state={state}&accessToken={token}"
+
+
+def test_token_from_paste_reads_the_landing_address():
+    token = make_jwt()
+    assert nm.token_from_paste(landed(token), STATE) == token
+    assert nm.token_from_paste(f"  {landed(token)}\n", STATE) == token  # copied with spaces
+    # Netmarble may add more parameters around ours.
+    extra = f"{nm.PASTE_LANDING}?a=1&state={STATE}&accessToken={token}&b=2#frag"
+    assert nm.token_from_paste(extra, STATE) == token
+
+
+@pytest.mark.parametrize(
+    "text, words",
+    [
+        ("", "paste"),
+        ("hello", "address"),
+        (make_jwt(), "whole address"),  # a bare token carries no state
+        (f"{nm.PASTE_LANDING}?state={STATE}", "no sign-in token"),
+        (landed(make_jwt(), "otherSTATE123456"), "different sign-in"),
+        (f"{nm.PASTE_LANDING}?accessToken={make_jwt()}", "different sign-in"),
+        (landed("not-a-token"), "no sign-in token"),
+    ],
+    # fixed ids: the tokens carry an expiry from the clock, and parallel workers must collect
+    # the same test names
+    ids=[
+        "empty",
+        "not-an-address",
+        "bare-token",
+        "no-token",
+        "other-state",
+        "no-state",
+        "not-a-token",
+    ],
+)
+def test_token_from_paste_explains_what_is_wrong(text, words):
+    with pytest.raises(nm.NetmarbleError) as ei:
+        nm.token_from_paste(text, STATE)
+    assert words in str(ei.value)
+    assert "eyJ" not in str(ei.value)  # never echo a token back
+
+
+def test_token_from_paste_refuses_addresses_off_netmarble():
+    token = make_jwt()
+    for url in (
+        f"https://evil.example/?state={STATE}&accessToken={token}",
+        f"http://sgimage.netmarble.com/x?state={STATE}&accessToken={token}",
+        f"https://netmarble.com.evil.example/?state={STATE}&accessToken={token}",
+    ):
+        with pytest.raises(nm.NetmarbleError, match="Netmarble"):
+            nm.token_from_paste(url, STATE)
+
+
+def test_token_from_paste_survives_a_non_ascii_state():
+    # A str compare_digest raises TypeError on non-ASCII; this must be a plain refusal.
+    with pytest.raises(nm.NetmarbleError, match="different sign-in"):
+        nm.token_from_paste(landed(make_jwt(), "caf%C3%A9"), STATE)
+
+
+@pytest.mark.parametrize("dup", ["accessToken", "state"])
+def test_token_from_paste_refuses_a_repeated_parameter(dup):
+    token = make_jwt()
+    extra = make_jwt("OTHER") if dup == "accessToken" else STATE
+    with pytest.raises(nm.NetmarbleError) as ei:
+        nm.token_from_paste(f"{landed(token)}&{dup}={extra}", STATE)
+    assert "eyJ" not in str(ei.value)
+
+
+def test_token_from_paste_needs_a_real_expected_state():
+    url = f"{nm.PASTE_LANDING}?accessToken={make_jwt()}"
+    with pytest.raises(nm.NetmarbleError):
+        nm.token_from_paste(url, "")
+    with pytest.raises(nm.NetmarbleError):
+        nm.token_from_paste(url + "&state=", "")
+
+
+def test_pasting_the_sign_in_link_itself_says_to_finish_signing_in():
+    link = nm.paste_auth_url("0123456789abcdef", "en", state=STATE)
+    with pytest.raises(nm.NetmarbleError, match="Finish signing in"):
+        nm.token_from_paste(link, STATE)

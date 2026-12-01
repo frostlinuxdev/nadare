@@ -145,6 +145,8 @@ def test_today_policy_sets_and_notice_operations():
         "apply_patch",  # the English patch (#1866) swaps game files under the install lock
         "update_patch",
         "remove_patch",
+        "run_external_tool",  # a third-party tool rewrites game files under the same lock
+        "restore_external_tool",  # and its headless undo (#2054)
     }
     assert workers.PAUSABLE == workers.CAPPED == {"install", "update", "repair"}
     assert workers.MUTATING == workers.LOCKED_OPERATIONS | {
@@ -253,25 +255,44 @@ def test_gui_lifecycle_sets_match_characterized_table():
         == {"status", "news", "media", "check_update"}
     )
     # Removing a patch restores files from backups: stopping half way helps nobody (#1866).
-    assert operations.UNCANCELLABLE_OPERATIONS == {"verify", "remove_qualities", "remove_patch"}
+    assert operations.UNCANCELLABLE_OPERATIONS == {
+        "verify",
+        "verify_quick",
+        "remove_qualities",
+        "remove_patch",
+        "run_external_tool",
+        "restore_external_tool",
+    }
     assert operations.REPROBE_OPERATIONS == {
         "install",
         "update",
         "launch",
         "verify",
+        "verify_quick",
         "remove_qualities",
         "apply_patch",
         "update_patch",
         "remove_patch",
+        "run_external_tool",
+        "restore_external_tool",
     }
     assert busy._STATE_CHANGING == {"install", "update", "repair", "remake_prefix", "uninstall"}
-    assert busy._ANNOUNCED_ON_SUCCESS == {"install", "update", "repair", "verify", "remake_prefix"}
+    assert busy._ANNOUNCED_ON_SUCCESS == {
+        "install",
+        "update",
+        "repair",
+        "verify",
+        "verify_quick",
+        "remake_prefix",
+        "run_external_tool",
+    }
     assert busy._RETRYABLE == {
         "install",
         "update",
         "repair",
         "remake_prefix",
         "verify",
+        "verify_quick",
         "login",
         "launch",
     }

@@ -35,6 +35,7 @@ from . import (
     runlog,
     shadercache,
     shortcuts,
+    steamowned,
 )
 
 _TREE_KEYS = ("install_dir", "prefix", "wineprefix")
@@ -155,6 +156,8 @@ def tree_safety(config_profiles, name: str, path) -> tuple[bool, str]:
         return False, "is a mount point"
     if resolved == home or resolved in home.parents or resolved == Path("/"):
         return False, "is home or an ancestor of home"
+    if steamowned.steam_folder(resolved) is not None:
+        return False, "Steam manages it (uninstall it in Steam)"  # #1943
     try:
         own = _own_folder(name)
     except OSError:

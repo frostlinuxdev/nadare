@@ -14,7 +14,7 @@ import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import download, patches, patchspecs, paths
+from . import download, externalpatch, patches, patchspecs, paths
 from .backends import BackendError
 
 if TYPE_CHECKING:
@@ -167,6 +167,13 @@ def page_note(backend: GameBackend, spec: patches.PatchSpec) -> str:
     if mismatch is None:
         return ""
     wanted, installed = mismatch
+    if spec.id in recorded(backend):
+        # Some of its files may still be in the game (#2039); hashing is not for the page.
+        return (
+            f"The game updated itself to build {installed}. The English patch is made for "
+            f"build {wanted}, so it is not active. Turn it off to put back the original files "
+            "the update left patched."
+        )
     return (
         f"The game updated itself to build {installed}. The English patch is made for build "
         f"{wanted}, so it is not active; it can go back on once a version for build "
@@ -192,7 +199,9 @@ def state(
     ``unknown`` or ``missing``.
 
     ``undone``: recorded as applied, but the game moved to another build or rewrote the patched
-    files itself (a hot update while running, #1894). ``wrong-build``: not applied, and the pin
+    files itself (a hot update while running, #1894), and none of them is still patched.
+    ``partial``: some recorded files still carry the patch (or all do on another build); turn the
+    patch off to put the originals back (#2039). ``wrong-build``: not applied, and the pin
     is for another game build. ``spec`` is the pin to compare against; by default the cached one
     (no network).
     """
@@ -204,11 +213,13 @@ def state(
         for record in patches.applied_patches(root):
             if record.id == patch_id:
                 if mismatch is not None:
-                    return "undone"
+                    # Files left from the old build still count: turning it off puts the
+                    # originals back, and an external tool refuses to run over them (#2039).
+                    return "partial" if _any_still_patched(root, record) else "undone"
                 if _newer_than(record, spec):
                     return "outdated"
                 if record.files and not _all_still_patched(root, record):
-                    return "undone"
+                    return "partial" if _any_still_patched(root, record) else "undone"
                 if record.archive_sha256 != spec.archive_sha256 and _all_still_patched(
                     root, record
                 ):
@@ -224,10 +235,16 @@ def state(
 
 def status_line(backend: GameBackend, spec: patches.PatchSpec) -> str:
     """``<id> <version> <state>``, plus both builds when the game is on another one (CLI)."""
-    line = f"{spec.id} {spec.version} {state(backend, spec.id, spec=spec)}"
+    found = state(backend, spec.id, spec=spec)
+    line = f"{spec.id} {spec.version} {found}"
     mismatch = build_mismatch(backend, spec)
     if mismatch is not None:
         line += f" (made for game build {mismatch[0]}; installed build {mismatch[1]})"
+    if found == "partial" and spec.id in recorded(backend):
+        line += (
+            f". Some of its files are still in the game: turn it off with "
+            f"`nadare patch remove --id {spec.id}` to put the originals back"
+        )
     return line
 
 
@@ -235,6 +252,15 @@ def recorded(backend: GameBackend) -> tuple[str, ...]:
     """The ids recorded as applied. Reads one small file, so a page may call it."""
     try:
         return tuple(record.id for record in patches.applied_patches(_root(backend)))
+    except (BackendError, patches.PatchError, OSError):
+        return ()
+
+
+def in_place_ids(backend: GameBackend) -> tuple[str, ...]:
+    """The recorded ids whose patched files are still in the game (a game update can undo them)."""
+    try:
+        root = _root(backend)
+        return tuple(r.id for r in patches.applied_patches(root) if patches.in_place(root, r))
     except (BackendError, patches.PatchError, OSError):
         return ()
 
@@ -363,6 +389,13 @@ def _update(
     backend.info(f"{spec.title} updated. A game update or Repair files undoes it.")
 
 
+def _refuse_external_edits(root: Path) -> None:
+    """A third-party tool's edits are still in place: stacking an overlay on them is unsafe."""
+    message = externalpatch.blocking_message(root)
+    if message is not None:
+        raise BackendError(message)
+
+
 def _refuse_other_build(backend: GameBackend, spec: patches.PatchSpec) -> None:
     mismatch = build_mismatch(backend, spec)
     if mismatch is not None:
@@ -371,7 +404,11 @@ def _refuse_other_build(backend: GameBackend, spec: patches.PatchSpec) -> None:
 
 def apply(backend: GameBackend, patch_id: str) -> None:
     spec = _spec(backend, patch_id, refresh=True)
+    reason = patchspecs.paused(spec)
+    if reason:
+        raise BackendError(reason)
     root = _root(backend)
+    _refuse_external_edits(root)
     _refuse_other_build(backend, spec)
     try:
         patches.recover(root)
@@ -467,6 +504,9 @@ def apply(backend: GameBackend, patch_id: str) -> None:
 def update(backend: GameBackend, patch_id: str) -> None:
     """Update an already-applied patch to the latest pinned upload."""
     spec = _spec(backend, patch_id, refresh=True)
+    reason = patchspecs.paused(spec)
+    if reason:
+        raise BackendError(reason)
     root = _root(backend)
     try:
         patches.recover(root)
@@ -477,6 +517,7 @@ def update(backend: GameBackend, patch_id: str) -> None:
         raise BackendError(f"Could not update {spec.title}: {exc.strerror or exc}") from exc
     if record is None:
         raise BackendError(f"{spec.title} is not applied")
+    _refuse_external_edits(root)
     _refuse_other_build(backend, spec)
     _update(backend, spec, root, record)
 
@@ -512,6 +553,10 @@ def warn_if_undone(backend: GameBackend) -> bool:
         log.debug("could not check the applied patches", exc_info=True)
         return False
     for spec in undone:
+        reason = patchspecs.paused(spec)
+        if reason:  # retired (KiboTL): point at what replaced it, not at applying it again
+            backend.info(f"{spec.title} was undone by this update or repair. {reason}")
+            continue
         backend.info(
             f"{spec.title} was undone by this update or repair. Apply it again from the game "
             "page (only when the patch supports the installed build)."
@@ -527,6 +572,7 @@ __all__ = [
     "offered",
     "page_note",
     "record_for",
+    "in_place_ids",
     "recorded",
     "remove",
     "state",

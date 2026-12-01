@@ -562,7 +562,7 @@ def _background_work_ends_with_its_test():
 
 @pytest.fixture(autouse=True)
 def _no_real_session_bus(monkeypatch):
-    """No test may reach the desktop's session bus (a real "hello" notification, 2026-11-15).
+    """No test may reach the desktop's session or system bus (a real "hello" notice, 2026-11-15).
 
     Qt caches the session bus per process, so a test that set DBUS_SESSION_BUS_ADDRESS still
     talked to the real desktop when the suite ran inside one (a worker on an NVIDIA PC). Every test
@@ -574,11 +574,11 @@ def _no_real_session_bus(monkeypatch):
         from PyQt6.QtDBus import QDBusConnection
     except Exception:  # noqa: BLE001 - PyQt6 may be missing; GUI tests skip themselves
         return
-    monkeypatch.setattr(
-        QDBusConnection,
-        "sessionBus",
-        staticmethod(lambda: QDBusConnection("nadare-tests-no-bus")),
-    )
+    # The system bus too: Play holds a logind sleep inhibitor there (#1948).
+    for name in ("sessionBus", "systemBus"):
+        monkeypatch.setattr(
+            QDBusConnection, name, staticmethod(lambda: QDBusConnection("nadare-tests-no-bus"))
+        )
 
 
 class RealModalBox(AssertionError):

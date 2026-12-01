@@ -66,6 +66,7 @@ def build_pin_document(
     version: str | None = None,
     url: str | None = None,
     before_from: Path | None = None,
+    game_build: str | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     found = patchspecs.builtin_by_id(patch_id)
     if found is None:
@@ -89,6 +90,7 @@ def build_pin_document(
 
     final_version = version if version is not None else base_spec.version
     final_url = url if url is not None else base_spec.url
+    final_build = game_build if game_build is not None else base_spec.game_build
 
     archive_sha256, archive_size = _hash_file(zip_path)
     entries: list[dict[str, Any]] = []
@@ -131,8 +133,11 @@ def build_pin_document(
         "url": final_url,
         "archive_sha256": archive_sha256,
         "archive_size": archive_size,
-        "files": entries,
     }
+    if final_build is not None:
+        # Clients compare it with the installed build; without it a game update looks fine.
+        doc["game_build"] = final_build
+    doc["files"] = entries
     if patchspecs.spec_from_index(builtin, doc, rule=rule) is None:
         raise PinPatchError("generated index document failed spec_from_index validation")
     return target_path, doc
@@ -156,6 +161,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         dest="before_from",
         help="recompute before_sha256/before_size from a pristine game install folder",
     )
+    parser.add_argument(
+        "--game-build",
+        default=None,
+        dest="game_build",
+        help="override the game build the pin is for (default: existing doc, else built-in)",
+    )
     return parser.parse_args(argv)
 
 
@@ -169,6 +180,7 @@ def main(argv: list[str] | None = None) -> int:
             version=args.version,
             url=args.url,
             before_from=args.before_from,
+            game_build=args.game_build,
         )
         atomicfile.write(
             target_path,

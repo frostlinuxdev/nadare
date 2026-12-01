@@ -203,3 +203,29 @@ def test_site_type_label_wins_over_raw_type() -> None:
         return _payload([_ss_row(type="activity", typeLabel="Events")])
 
     assert arknights_news.fetch_stellasora_news(get_json=get).items[0]["category"] == "Events"
+
+
+def test_summary_comes_from_description_then_content() -> None:
+    def get(url, **kwargs):
+        return _payload(
+            [
+                _row(id=1, description="Server maintenance this week."),
+                _row(id=2, content="<p>Doctor, a new <b>event</b> is live.</p>"),
+                _row(id=3, description="Short line", content="<p>ignored</p>"),
+                _row(id=4),
+            ]
+        )
+
+    items = {item["id"]: item for item in arknights_news.fetch_arknights_news(get_json=get).items}
+    assert items["1"]["summary"] == "Server maintenance this week."
+    assert items["2"]["summary"] == "Doctor, a new event is live."
+    assert items["3"]["summary"] == "Short line"
+    assert items["4"]["summary"] == ""
+
+
+def test_stellasora_summary_comes_from_description() -> None:
+    def get(url, **kwargs):
+        return _payload([_ss_row(description="A new tale begins.")])
+
+    item = arknights_news.fetch_stellasora_news(get_json=get).items[0]
+    assert item["summary"] == "A new tale begins."

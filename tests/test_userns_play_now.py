@@ -4,7 +4,7 @@
 Since #1340 the AppArmor block is caught BEFORE the launch, so the dialog now comes up when the
 player presses Play. Before: a successful fix said "Done. Press Install again." (wrong for Play)
 and the player had to close the box and press Play again; Close never said that the game cannot
-start without the permission. The user decided to keep the launch strict (no "play once without
+start without the permission. The launch stays strict (no "play once without
 umu"): Heroic and Lutris also stop here, without a fix in the app.
 """
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""#1338 (user decision 2026-11-14): every Proton launch goes through umu, outside the Flatpak
+"""#1338: every Proton launch goes through umu, outside the Flatpak
 Sandbox, for every user.
 
 A tester with the 32-bit libraries and no system umu ran ``proton run``: Proton skipped every

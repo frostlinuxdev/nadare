@@ -136,7 +136,9 @@ TOP_DEFAULTS: dict[str, Any] = {
     "check_updates": True,
     "check_notices": True,  # safety notices; independent of check_updates
     "check_holds": True,  # let the signed hold list stop a launch the maintainers marked dangerous
+    "inhibit_sleep": True,  # keep the screen awake and prevent sleep while a game runs
     "notify_when_done": True,  # a desktop notice when an install, update or repair ends
+    "steam_deck_mode": True,  # on a Steam Deck only: GE-Proton + native Wayland by default
     "dismissed_update": "",  # release version whose banner the user closed
     "dismissed_notices": [],  # ids of notices the user closed
     "sandbox_broad_seen": [],  # games told at start that their folder stops the Sandbox (#1299)
@@ -151,7 +153,9 @@ TOP_DEFAULTS: dict[str, Any] = {
 
 #: Defaults that every reader takes with ``data.get(key, default)``. A save keeps them
 #: absent when the file never had them (following the default is not a choice).
-OPTIONAL_TOP_KEYS: frozenset[str] = frozenset({"download_speed_limit", "check_holds"})
+OPTIONAL_TOP_KEYS: frozenset[str] = frozenset(
+    {"download_speed_limit", "check_holds", "inhibit_sleep", "steam_deck_mode"}
+)
 
 #: Set once a config has run the generic-profile Wine migration.
 LEGACY_WINE_FLAG = "wine_binary_migrated"

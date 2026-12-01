@@ -3,7 +3,8 @@
 The Sandbox runs a game with your real home folder hidden from it. It was called "Secure mode"
 before b21; the name changed because it does not make a game secure, it limits what the game can
 read (see "What it does not do"). It is on by default for every game that offers it, except Chaos
-Zero Nightmare, which is off until you switch it on. Every game that runs a publisher's
+Zero Nightmare, Azur Promilia, Heaven Burns Red and Stella Sora, which are off until you switch
+it on. Every game that runs a publisher's
 launcher (NIKKE, NTE, the GFL2 Haoplay launcher) and every game Nadare downloads itself (the
 direct games) offers it, as a switch on the game's page and as "Sandbox" under Settings, Game
 options; Chaos Zero Nightmare offers it too, off by default. Steam does
@@ -14,7 +15,9 @@ not yet. It needs `bubblewrap`
 ## On by default
 
 A game you never set it for (no `secure_mode` in its profile) plays in the Sandbox, unless its
-kind is off by default (Chaos Zero Nightmare). Turning the
+kind is off by default (Chaos Zero Nightmare; Azur Promilia, Heaven Burns Red and Stella Sora,
+whose own downloaders see the hidden home folder's small in-memory disk as the game's free
+space and stop, until the Sandbox reports the real free space). Turning the
 switch off saves `secure_mode: false` and that game stays off. When the Sandbox is on only by
 default and cannot run on this computer (no bubblewrap yet, or bubblewrap blocked), the game
 still starts, without the Sandbox, and the game's log says why; the page then shows no "SANDBOX"

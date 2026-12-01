@@ -91,12 +91,14 @@ def fetch_endfield_news(get_json: Callable[..., Any] | None = None) -> NewsResul
                     "published_at": _published_at(raw.get("displayTime")),
                     "image": https_on(raw.get("cover"), IMAGE_HOSTS),
                     "url": ARTICLE.format(id=news_id),
+                    "pinned": raw.get("sticky") is True,
                 }
             )
 
     if failures == len(TABS):
         raise NewsError("all Endfield news tabs failed")
-    items.sort(key=lambda item: item["published_at"], reverse=True)
+    # Pinned (``sticky``) first, then newest: the cap never drops a pinned notice.
+    items.sort(key=lambda item: (item["pinned"], item["published_at"]), reverse=True)
 
     seen: set[str] = set()
     unique = [item for item in items if not (item["id"] in seen or seen.add(item["id"]))]

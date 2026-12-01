@@ -25,7 +25,7 @@ def test_manage_runners_snapshots_profiles_under_the_config_lock(tmp_path, qapp,
         ),
     )
     patch_everywhere(
-        monkeypatch, settings_mod, "discover_runners", lambda kind="": [("Default", "")]
+        monkeypatch, settings_mod, "discover_runners", lambda kind="", **_kw: [("Default", "")]
     )
     seen = []
 

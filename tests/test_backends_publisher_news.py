@@ -31,14 +31,16 @@ WUWA_MAIN = kuro_news.WUWA_MAIN
 COVER = "https://hw-media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1/a.png"
 
 
-def article(aid, title="Convene", kind=58, start="2026-10-20 18:00:00"):
-    return {
+def article(aid, title="Convene", kind=58, start="2026-10-20 18:00:00", **extra):
+    row = {
         "articleId": aid,
         "articleTitle": title,
         "articleType": kind,
         "startTime": start,
         "top": 0,
     }
+    row.update(extra)
+    return row
 
 
 def main(cover=COVER):
@@ -134,6 +136,20 @@ def test_kuro_pgr_uses_its_own_cms_and_article_pages():
 def test_kuro_image_hosts_cover_both_cdns():
     assert "hw-media-cdn-mingchao.kurogame.com" in kuro_news.IMAGE_HOSTS
     assert "media-cdn-zspms.kurogame.net" in kuro_news.IMAGE_HOSTS
+
+
+def test_kuro_article_desc_becomes_the_summary():
+    rows = [
+        article(1, articleDesc="A new chapter begins."),
+        article(2, articleDesc="<p>Packs are <b>back</b>.</p>"),
+        article(3),
+    ]
+    items = {item["id"]: item for item in kuro(rows).items}
+    assert items["1"]["summary"] == "A new chapter begins."
+    assert items["2"]["summary"] == "Packs are back."
+    assert items["3"]["summary"] == ""
+    featured = [item for item in kuro([article(1)]).items if item["category"] == "Featured"]
+    assert featured and all(item["summary"] == "" for item in featured)
 
 
 # --------------------------------------------------------------------------- NIKKE

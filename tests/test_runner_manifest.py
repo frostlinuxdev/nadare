@@ -582,7 +582,7 @@ def test_maintainer_script_warns_when_the_pin_is_below_the_built_in_floor(tmp_pa
 def test_the_new_pin_is_logged_once_and_prefetch_reports_it(feed, caplog, monkeypatch):
     caplog.set_level(logging.INFO)
     seen = []
-    monkeypatch.setattr(runners, "prefetch_families", lambda profiles: [])
+    monkeypatch.setattr(runners, "prefetch_families", lambda profiles, **_: [])
     assert runners.prefetch({"g": {"backend": "wine"}}, on_change=seen.append) == []
     assert [[change.tag for change in changes] for changes in seen] == [[NEW]]
     assert sum(
@@ -654,7 +654,7 @@ def test_signed_rollback_can_restore_the_exact_builtin_pin(feed):
 
 
 @pytest.mark.parametrize("family,tag", [
-    ("dwproton", NEW), ("ge", "GE-Proton11-8"), ("cachyos", "cachyos-11.0-20260704-slr"),
+    ("dwproton", NEW), ("ge", "GE-Proton11-15"), ("cachyos", "cachyos-11.0-20260704-slr"),
 ])
 def test_maintainer_output_is_accepted_and_sign_command_selects_release_key(
     feed, tmp_path, family, tag,

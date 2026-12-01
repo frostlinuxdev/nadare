@@ -36,8 +36,8 @@ GAME_IDS: dict[str, str] = {
 }
 
 #: Hosts whose link we trust as an article URL (the launcher's own short links, HoYoLAB, YouTube).
-LINK_HOSTS: tuple[str, ...] = ("hoyo.link", "www.hoyolab.com", "youtu.be")
-IMAGE_HOSTS: tuple[str, ...] = ("fastcdn.hoyoverse.com",)
+LINK_HOSTS: tuple[str, ...] = ("hoyo.link", "www.hoyolab.com", "act.hoyolab.com", "youtu.be")
+IMAGE_HOSTS: tuple[str, ...] = ("fastcdn.hoyoverse.com", "launcher-webstatic.hoyoverse.com")
 
 MAX_ITEMS = 12
 

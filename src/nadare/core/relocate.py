@@ -400,7 +400,7 @@ class OriginalRemoval:
 
 
 def remove_original(old: Path, new: Path) -> OriginalRemoval:
-    """Delete ``old`` after a verified copy to ``new`` (Move moves; user, 2026-11-14).
+    """Delete ``old`` after a verified copy to ``new`` (Move moves).
 
     Call it only once the profile points at ``new``. The original goes only while ``new``
     still matches it file for file (names, kinds and sizes); overlapping folders and a link

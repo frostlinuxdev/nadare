@@ -22,13 +22,16 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .. import directdl
-from . import Fetch, _aes, default_fetch
+from . import Fetch, NoAnswer, _aes, default_fetch, host_fetch
 
 ENTRY_CONFIG_URL = (
     "https://ntecdn1.perfectworld.com/clientRes/publish_PC/Version/Windows/config.xml"
 )
 MAGIC = b"PatcherXML0\x00"
 EXE = "Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe"
+
+#: The entry config names the hosts that serve the same tree; a few is all a real one has.
+MAX_HOSTS = 4
 
 _MAX_XML = 64 * 1024 * 1024
 _MAX_MANIFEST = 16 * 1024 * 1024
@@ -188,7 +191,7 @@ def plan_from_xml(xml: str, res_url: str, version: str) -> directdl.Plan:
     )
 
 
-def _entry_config(data: bytes) -> tuple[str, str, str]:
+def _entry_config(data: bytes) -> tuple[tuple[str, ...], str, str]:
     root = _xml(data, "entry config")
     node = root.find("ResConfig")
     text = (node.text or "").strip() if node is not None else ""
@@ -209,6 +212,8 @@ def _entry_config(data: bytes) -> tuple[str, str, str]:
         or not all(isinstance(url, str) and urlparse(url).scheme == "https" for url in cdns)
     ):
         raise directdl.DirectError("ResConfig is missing an https gameResUrl")
+    if len(cdns) > MAX_HOSTS:
+        raise directdl.DirectError(f"ResConfig names too many hosts (over {MAX_HOSTS})")
     branch = value.get("branchName")
     if not isinstance(branch, str) or not _BRANCH.fullmatch(branch):
         raise directdl.DirectError("ResConfig has an invalid branchName")
@@ -218,8 +223,8 @@ def _entry_config(data: bytes) -> tuple[str, str, str]:
     app_id = str(app_id)
     if not app_id.isdigit():
         raise directdl.DirectError("ResConfig has a non-numeric appId")
-    res_url = cdns[0].rstrip("/") + "/" + branch
-    return res_url, app_id, branch
+    roots = tuple(f"{url.rstrip('/')}/{branch}" for url in cdns)
+    return roots, app_id, branch
 
 
 def _manifest_zip(data: bytes, what: str) -> bytes:
@@ -248,7 +253,9 @@ def _text(root: ET.Element, tag: str) -> str:
     return (node.text or "").strip() if node is not None else ""
 
 
-def _next_branch(branch_xml: ET.Element, branch: str) -> tuple[str, str, str] | None:
+def _next_branch(
+    branch_xml: ET.Element, branch: str
+) -> tuple[tuple[str, ...], str, str] | None:
     """The branch this branch config hands the client on to, if any.
 
     A live branch's own ResConfig names the branch that replaced it (PC_140 -> PC_150
@@ -270,26 +277,46 @@ def _next_branch(branch_xml: ET.Element, branch: str) -> tuple[str, str, str] | 
 
 def resolve(fetch: Fetch | None = None) -> directdl.Plan:
     fetch = fetch or default_fetch
-    res_url, app_id, branch = _entry_config(fetch(ENTRY_CONFIG_URL, None))
+    roots, app_id, branch = _entry_config(fetch(ENTRY_CONFIG_URL, None))
+    return _branch_plan(fetch, roots, app_id, branch, {branch})
 
-    seen = {branch}
-    while True:
-        branch_xml = _xml(fetch(f"{res_url}/Version/Windows/config.xml", None), "branch config")
-        nxt = _next_branch(branch_xml, branch)
-        if nxt is None:
-            break
-        res_url, app_id, branch = nxt
-        if branch in seen:
-            raise directdl.DirectError(f"branch configs loop back to {branch}")
-        seen.add(branch)
-        if len(seen) > MAX_BRANCH_HOPS + 1:
-            raise directdl.DirectError("branch configs hand on too many times")
-    node = branch_xml.find("ResVersion")
-    version = (node.text or "").strip() if node is not None else ""
-    if not _VERSION.fullmatch(version):
-        raise directdl.DirectError("branch config has an invalid ResVersion")
 
-    archive = fetch(f"{res_url}/Version/Windows/version/{version}/ResList.bin.zip", None)
-    container = _manifest_zip(archive, "ResList.bin.zip")
-    xml = decode_container(container, app_id)
-    return plan_from_xml(xml, res_url, version)
+def _branch_plan(
+    fetch: Fetch, roots: tuple[str, ...], app_id: str, branch: str, seen: set[str]
+) -> directdl.Plan:
+    """The plan for ``branch``, from the first of ``roots`` that answers.
+
+    The entry config's hosts serve the same tree, so a host that fails to answer is
+    skipped for the next one (#1972) and the plan's URLs are the ones of the host that
+    did answer. A handed-on branch names its own hosts; the same applies there.
+    """
+    errors: list[directdl.DirectError] = []
+    for root in roots:
+        try:
+            branch_xml = _xml(
+                host_fetch(fetch, f"{root}/Version/Windows/config.xml"), "branch config"
+            )
+            nxt = _next_branch(branch_xml, branch)
+            if nxt is None:
+                node = branch_xml.find("ResVersion")
+                version = (node.text or "").strip() if node is not None else ""
+                if not _VERSION.fullmatch(version):
+                    raise directdl.DirectError("branch config has an invalid ResVersion")
+                archive = host_fetch(
+                    fetch, f"{root}/Version/Windows/version/{version}/ResList.bin.zip"
+                )
+                container = _manifest_zip(archive, "ResList.bin.zip")
+                xml = decode_container(container, app_id)
+                return plan_from_xml(xml, root, version)
+            next_roots, next_app_id, next_branch = nxt
+            if next_branch in seen:
+                raise directdl.DirectError(f"branch configs loop back to {next_branch}")
+            if len(seen) + 1 > MAX_BRANCH_HOPS + 1:
+                raise directdl.DirectError("branch configs hand on too many times")
+            return _branch_plan(
+                fetch, next_roots, next_app_id, next_branch, seen | {next_branch}
+            )
+        except NoAnswer as exc:
+            errors.append(exc.error)
+    # No host answered: the first failure, as a single-host resolve would report it.
+    raise errors[0]

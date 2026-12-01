@@ -390,7 +390,7 @@ class MoveMixin:
         # new one, and another window or the CLI must not work on it in between (#971).
         held: list[process_core.OperationLock] = []
         # Originals left by a copy to another disk, paired with their verified copies: removed
-        # once the game points at the copies (Move moves; user, 2026-11-14), but only folders
+        # once the game points at the copies (Move moves), but only folders
         # Nadare made (storage review A1: never a player's own prefix, such as a shared
         # ~/.wine, nor an imported game). Kept ones are named in the result.
         originals: list[tuple[Path, Path]] = []

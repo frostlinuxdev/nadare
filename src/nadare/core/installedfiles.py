@@ -180,3 +180,33 @@ def kept_note(display_name: str, kept: Mapping[str, Any]) -> str:
         f"{display_name}: kept {len(names)} file(s) the publisher no longer uses, because "
         f"they changed after Nadare installed them: {shown}"
     )
+
+
+#: A plan dropping more than this share of what was installed (and more than _FEW files) is
+#: not trusted to remove by record: a cut-short or wrong file list must not empty the folder.
+#: (A real Kuro version drops a small share of thousands of files.)
+_MOST = 0.5
+_FEW = 100
+
+
+def dropped(backend: Any, installed: Mapping[str, Any], plan: directdl.Plan) -> list[str]:
+    """Recorded files the new plan no longer lists that are still on disk (#1825).
+
+    Kuro's index keeps patch lists for a few recent versions only, so a player several
+    versions behind gets a full sync and a file dropped in between is named by no list. Only
+    games that tidy (Kuro's) remove by record, only when their tidy may run, and only in the
+    folders their tidy may touch; :func:`split_changed` then keeps any file the player changed.
+    """
+    if not installed or not backend.tidies_retired or not backend._tidy_allowed():
+        return []
+    root = Path(backend.install_dir())
+    planned = {str(rf.path).replace("\\", "/").lower() for rf in plan.files}
+    names = [p for p in installed if p.lower() not in planned and (root / p).is_file()]
+    names = sorted(backend._tidy_names(names))
+    if len(names) > _FEW and len(names) > _MOST * len(installed):
+        backend.info(
+            f"{backend.display_name}: the new file list drops {len(names)} of "
+            f"{len(installed)} installed files; not removing them by record"
+        )
+        return []
+    return names

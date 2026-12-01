@@ -538,6 +538,7 @@ def wrap(
     bwrap: str = BINARY,
     share_pid: bool = False,
     host_tmp: bool = False,
+    network: bool = True,
 ) -> tuple[list[str], dict[str, str]]:
     """Return ``([bwrap, ...flags, "--", *argv], env)`` with the real home hidden.
 
@@ -560,6 +561,9 @@ def wrap(
         # own PID namespace. The fresh procfs is not optional: the bind above exposes the
         # host's /proc, where the game's own PID (and /proc/self) would not match its view.
         flags += ["--unshare-pid", "--proc", "/proc"]
+    if not network:
+        # A program that needs no network (a patcher using the data inside its own exe, #2054).
+        flags.append("--unshare-net")
     if not host_tmp:
         # umu, pressure-vessel and the game itself start inside this namespace, so their
         # pressure-vessel-* trees and Wine's .wine-UID server directory are created in this
@@ -886,6 +890,7 @@ def wrap_flatpak(
     read_only: Iterable[Path] = (),
     env_dir: str | Path,
     link_pipe: Path | None = None,
+    network: bool = True,
 ) -> tuple[list[str], dict[str, str]]:
     """Return ``([/bin/sh, -c, ..., flatpak-spawn, ...], env)`` with the home hidden.
 
@@ -924,6 +929,8 @@ def wrap_flatpak(
         # sub-sandbox, which gets the app's full file access (measured: umu's pressure-vessel
         # did exactly that, and the game saw the whole home and /mnt).
     ]
+    if not network:
+        flags.append("--no-network")  # as ``wrap``'s ``network=False`` (#2054)
     exposed: list[Path] = []
     # A new game's prefix does not exist before its first launch; a missing path is not exposed,
     # and Proton then could not create it inside the Sandbox (Ubuntu 26.04 VM, 2026-11-14). The

@@ -2,8 +2,8 @@
 """NIKKE's page says when the launcher is still running with no window (closed to the tray).
 
 Closing the launcher with its window button minimizes it to the tray; on a desktop without a
-visible tray (e.g. Noctalia) it seemed to vanish while Nadare still showed it running
-(user, 2026-11-10). The page tells, it never stops anything: auto-stop stays opt-in because the
+visible tray (e.g. Noctalia) it seemed to vanish while Nadare still showed it running.
+The page tells, it never stops anything: auto-stop stays opt-in because the
 launcher downloads updates inside its own process, which no busy check can see.
 """
 

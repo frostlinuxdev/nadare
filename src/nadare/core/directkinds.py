@@ -164,7 +164,7 @@ _LAUNCHER: dict[str, tuple[str, str, str, str, str]] = {
 }
 
 #: Kinds Nadare no longer offers -> (game, the direct kind to install instead). The catalog is
-#: direct-only; NIKKE keeps its launcher because its sign-in needs it (user, 2026-11-10).
+#: direct-only; NIKKE keeps its launcher because its sign-in needs it.
 RETIRED_KINDS: dict[str, tuple[str, str]] = {
     "launcher-tower-of-fantasy": ("Tower of Fantasy", "direct-tof"),
     "launcher-strinova": ("Strinova", "direct-strinova"),

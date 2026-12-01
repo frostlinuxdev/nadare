@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Generic "Wine / Proton game" profiles run on Proton by default (maintainer, 2026-11-13).
+"""Generic "Wine / Proton game" profiles run on Proton by default.
 
 "Only Proton, or a custom Wine they select." No game runs on an auto-detected system Wine
 any more. Profiles that already ran on plain Wine keep it: a one-time migration at load

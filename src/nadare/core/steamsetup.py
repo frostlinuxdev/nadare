@@ -81,7 +81,8 @@ GAMES: tuple[SteamGame, ...] = (
         "Girls' Frontline 2: Exilium (Haoplay)",
         needs=(steamfix.KEY_WEBVIEW2,),
         note="the Haoplay build; its login SDK (haoplay-pcsdk, PnSDKCPP.dll) embeds WebView2. "
-        "Its sign-in window rendered and took clicks on GE-Proton11-7 with native Wayland; "
+        "Its sign-in window rendered and took clicks on GE-Proton11-7 (the pin is now 11-14) "
+        "with native Wayland; "
         "DW-Proton 11.0-15 froze there. Nothing past the sign-in is tested. Nadare now "
         "installs this build directly, so these Steam steps are only for people who own it "
         "on Steam",

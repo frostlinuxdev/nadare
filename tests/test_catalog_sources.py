@@ -224,7 +224,6 @@ def test_endfield_plan():
 
 
 # ------------------------------------------------------------ HoYo (zip titles)
-HOYO_URL = "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getGamePackages?launcher_id=VYTpXlbWo8"
 
 
 def test_hoyo_honkai_impact_uses_its_game_and_asset_sophon_manifests():
@@ -250,7 +249,7 @@ def test_hoyo_honkai_impact_uses_its_game_and_asset_sophon_manifests():
 
 
 def test_hoyo_unknown_biz():
-    f = FakeFetch({HOYO_URL: fx("hoyo_getGamePackages.json")})
+    f = FakeFetch({})  # an unknown title is refused before any fetch
     with pytest.raises(dd.DirectError):
         hoyo.resolve("nope_global", f)
 

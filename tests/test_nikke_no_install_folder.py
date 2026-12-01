@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""NIKKE has no install folder of its own (maintainer, 2026-11-11).
+"""NIKKE has no install folder of its own.
 
 Its launcher installs inside the prefix (``C:\\NIKKE``); an install folder outside the prefix was
-ignored by the game but shown in Settings and opened read-write to the game by the Sandbox. The
-maintainer set it to an unrelated source folder and the Sandbox would have let NIKKE write there.
+ignored by the game but shown in Settings and opened read-write to the game by the Sandbox. Set to
+an unrelated source folder, and the Sandbox would have let NIKKE write there.
 """
 
 from __future__ import annotations

@@ -183,6 +183,19 @@ update the spec in the same PR (the Flatpak and AUR package reuse the AppImage's
   did **not** test.
 - Do not include tokens, logs, screenshots with QR codes, or downloaded assets.
 - Run `ruff check`, `ruff format --check`, and `pytest` before pushing.
+- Sign off your commits (`git commit -s`). The `Signed-off-by:` line certifies the
+  [Developer Certificate of Origin](https://developercertificate.org/): you wrote the change,
+  or otherwise have the right to submit it under this project's licence.
+
+### How pull requests land
+
+This repository is the published release tree: each release arrives as a single commit
+cut from the development branch, so pull requests are not merged here directly. When yours
+is accepted, your commits are applied to the development branch as they are, under your
+name, usually with tests added. It then ships in the next release, which credits you on
+the release commit (`Co-authored-by`, so it counts on your GitHub profile), in the release
+notes and in [CONTRIBUTORS.md](CONTRIBUTORS.md). The pull request is closed with a link to
+that release. Fixes posted in an issue are credited the same way.
 
 ## Release artifacts and versioning
 

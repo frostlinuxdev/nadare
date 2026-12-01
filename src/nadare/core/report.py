@@ -12,12 +12,13 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 from collections.abc import Callable, Iterable
 from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import events, paths, pending, process, runlog, runners, sessionfiles
+from . import events, paths, pending, process, runlog, runners, sessionfiles, steamrt
 from .gameversion import read_czn_version, read_install_version
 
 MAX_REPORT_BYTES = 300_000
@@ -353,7 +354,7 @@ def build_report(
         lines.append(f"unavailable: logs directory missing ({logs})")
     for path in log_files:
         # The longest known name owns a flat log: "wuwa-2-launch.log" is not wuwa's (#1875).
-        if path.name == "nadare.log" or (
+        if path.name in ("nadare.log", steamrt.LOG_NAME) or (
             name and _flat_log_owner(path, profs) == name
         ):
             # The app log's first lines are just older app lines; a run log's say what ran.
@@ -678,3 +679,24 @@ def _safe_setting(key: str, value: Any) -> Any:
     if isinstance(value, str) and ("/" in value or value.startswith("~")):
         return Path(value).name
     return value
+
+
+def print_to_stdout(report: str) -> None:
+    """Print ``report``; a reader that closes the pipe early (``| head``) is not an error."""
+    try:
+        print(report)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # A reader such as `| head` closed the pipe. Redirect stdout to /dev/null so the
+        # interpreter's final flush does not print an "Exception ignored" either.
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, sys.stdout.fileno())
+            finally:
+                os.close(devnull)
+        except (OSError, ValueError, AttributeError):
+            try:
+                sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+            except OSError:
+                pass

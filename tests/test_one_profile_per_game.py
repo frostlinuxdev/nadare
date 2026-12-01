@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One profile per game (user decision 2026-11-07, after b21).
+"""One profile per game (after b21).
 
 Two profiles of one game shared prefixes, accounts and saves in ways that caused several b21 bugs
 (#956-#962, #971, #972). A catalog game can now be added once; Add game and the Store point to

@@ -70,7 +70,7 @@ def test_other_games_folders_are_summarised_not_dumped(tmp_path):
     _run(logs / "genshin-impact", "launch", "20261105-120000", "x" * 50, 300)
     _run(logs / "genshin-impact", "install", "20261105-120000", "y" * 50, 300)
     report = _report(tmp_path)
-    # Counted, not named (maintainer, 2026-11-11: which games someone plays is theirs).
+    # Counted, not named (which games someone plays is their own business).
     assert "genshin" not in report
     assert "Logs for 1 other game (not included)." in report
 

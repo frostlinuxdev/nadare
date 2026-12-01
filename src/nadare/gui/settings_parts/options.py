@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -28,6 +29,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ...core import launchargs
 from ...core import runners as runners_core
 from ...core.backends import Option, config_only
 from ...core.backends import get as backend_get
@@ -140,6 +142,7 @@ class OptionsMixin:
         self._option_rows = []
         self._option_free = {}
         self._option_browse = {}
+        self._prefix_tool_buttons: dict[str, QPushButton] = {}
         self._speed_editors = []
         self._prefix_lock_note = None
         self._backup_label = None
@@ -194,7 +197,49 @@ class OptionsMixin:
         self._set_widget_visible(
             self.open_prefix_button, any(option.key == "prefix" for option in options)
         )
+        self._build_prefix_tool_row(kind, form)
         self._apply_advanced(self.show_advanced.isChecked())
+
+    def _build_prefix_tool_row(self, kind: str, form: SettingsSearchForm) -> None:
+        """Offer the Windows tools a Wine/Proton prefix can run (#1944).
+
+        Only a backend with a prefix gets the row, and it lives in the Advanced area:
+        these are repair tools, not everyday settings.
+        """
+        try:
+            backend = backend_get(kind)
+            uses_prefix = bool(getattr(backend, "uses_wine_prefix", False)) and callable(
+                getattr(backend, "run_prefix_tool", None)
+            )
+        except Exception:  # noqa: BLE001 - an unknown backend simply has no prefix
+            uses_prefix = False
+        if not uses_prefix:
+            return
+        buttons = QWidget()
+        layout = QHBoxLayout(buttons)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        # The button text is written literally so the catalogue extractor can check it;
+        # each name is the backend's allow-list key (core/prefixtools.PREFIX_TOOLS).
+        for name, text in (
+            ("winecfg", tr("Wine settings")),
+            ("regedit", tr("Registry editor")),
+            ("cmd", tr("Command prompt")),
+            ("control", tr("Control panel")),
+        ):
+            button = QPushButton(text)
+            button.setObjectName("GhostButton")
+            button.setAutoDefault(False)
+            button.clicked.connect(
+                lambda _checked=False, tool=name: self._run_prefix_tool(tool)
+            )
+            layout.addWidget(button)
+            self._prefix_tool_buttons[name] = button
+        layout.addStretch(1)
+        form.addRow(QLabel(tr("Prefix tools")), buttons)
+        self._option_rows.append((True, form.rowCount() - 1))
+        for button in self._prefix_tool_buttons.values():
+            button.setEnabled(self._game_idle)
 
     def _restore_option_defaults(self) -> None:
         """Put every backend option editor back to its default (without saving)."""
@@ -297,7 +342,10 @@ class OptionsMixin:
 
     def _set_editor(self, option: Option, editor: QWidget, value: Any) -> None:
         kind = option.kind
-        if kind in ("text", "args", "path_dir", "path_file"):
+        if kind == "args":
+            # A list shows as shell text, never as Python's ['…'] (#2041).
+            editor.setText(launchargs.to_text(value))
+        elif kind in ("text", "path_dir", "path_file"):
             editor.setText("" if value in (None, "") else str(value))
         elif kind == "env":
             editor.setPlainText(_env_to_text(value))

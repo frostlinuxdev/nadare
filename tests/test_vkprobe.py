@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The GPU is read from the Vulkan driver itself when ``vulkaninfo`` is not installed.
 
-Maintainer's Flatpak (2026-11-11, RTX 3060, Arknights): every launch said "Vulkan version could not
+In the Flatpak (RTX 3060, Arknights) every launch said "Vulkan version could not
 be read from the driver (vulkan-tools is missing); DXVK was assumed to work", with an empty GPU
 name. The Flatpak never has ``vulkaninfo``, most distros do not install it, and nobody can add it
 to a Flatpak. A short helper process (``nadare _vkprobe``) asks ``libvulkan`` for the devices, the

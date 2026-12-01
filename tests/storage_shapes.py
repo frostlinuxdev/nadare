@@ -7,7 +7,7 @@ shape ("whose folder is it", "may Uninstall delete it", "is it used by another g
 into a golden file, so the storage consolidation can change those answers only on purpose.
 
 Placeholders in paths: ``{HOME}`` the home, ``{DATA}`` Nadare's data folder, ``{LIB}`` and
-``{LIB2}`` library drives, ``{MNT}`` the maintainer's library drive (a real desktop).
+``{LIB2}`` library drives, ``{MNT}`` a library drive on a real desktop.
 """
 
 from __future__ import annotations

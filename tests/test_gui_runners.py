@@ -71,7 +71,7 @@ def test_picker_marks_the_recommended_build_and_the_default(root):
 
 
 def test_generic_backends_default_to_proton_without_system_wine(root):
-    # Maintainer decision 2026-11-13: generic games run on the Proton default; a custom Wine
+    # Generic games run on the Proton default; a custom Wine
     # goes in wine_binary, and the picker offers no system Wine.
     _make(root, "dwproton-11.0-17-x86_64")
     entries = discover_runners("wine")

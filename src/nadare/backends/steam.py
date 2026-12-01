@@ -218,7 +218,7 @@ def clear_host_client_cache() -> None:
 def _host_client(parts: list[str]) -> list[str]:
     """Inside Nadare's Flatpak: the host's Steam, started through ``flatpak-spawn --host``.
 
-    The sandbox's PATH has no Steam (maintainer, 2026-11-11: a Steam game showed "SET GAME FILE
+    The sandbox's PATH has no Steam (a Steam game showed "SET GAME FILE
     IN SETTINGS"). A distro Steam is found on the host's PATH; the Steam Flatpak by its data
     folder, which Nadare's Flatpak may see.
     """

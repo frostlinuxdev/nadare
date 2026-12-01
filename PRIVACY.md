@@ -38,8 +38,8 @@ any desktop or Steam shortcut you ask it to create).
 | `lepton-fgo`'s stack | FGO install/update/launch | Whatever `install.sh` and the lepton CLIs contact (upstream sources, FGO manifest/APKs, the NVIDIA/Venus stack). Nadare does not add any. |
 
 Links Nadare only opens in your browser when you click them (the community Discord,
-`discord.gg` / `discord.com`, and publisher web pages such as `azurpromilia.jp`) are
-not requests by Nadare.
+`discord.gg` / `discord.com`, publisher web pages such as `azurpromilia.jp`, and Nadare's
+own site `nadare.app`, e.g. the Azur Promilia language guide) are not requests by Nadare.
 
 ### Publishers by game
 

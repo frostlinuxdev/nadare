@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Nadare contributors
-"""Two small things the maintainer saw on 2026-11-17.
+"""Two small things found on 2026-11-17.
 
 1. An older DW-Proton build was labelled "untested"; it was tested (it was the pin), it is just
    older. Only a build newer than the pin is untested.

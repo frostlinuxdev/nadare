@@ -482,3 +482,22 @@ def test_cancelling_a_shared_transfer_stops_every_owner_and_ignores_queued_event
         assert window.downloads.row(KEY) is not None  # a later game operation can retry
     finally:
         _close(window, qapp)
+
+
+def test_the_start_up_prefetch_carries_the_settings(tmp_path, qapp, monkeypatch):
+    """Steam Deck mode is a setting, and the prefetch thread needs it (b29 final review 2)."""
+    window = _window(tmp_path, monkeypatch)
+    try:
+        window.config.data["steam_deck_mode"] = False
+        seen = []
+        monkeypatch.setattr(
+            runners,
+            "prefetch",
+            lambda p, *, settings=None, **_: seen.append(settings) or [],
+        )
+        window._real_start_runner_prefetch()
+        window._runner_prefetch_thread.join(2)
+        assert seen and seen[0]["steam_deck_mode"] is False
+        assert "profiles" not in seen[0]
+    finally:
+        _close(window, qapp)

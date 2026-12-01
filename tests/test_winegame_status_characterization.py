@@ -93,6 +93,7 @@ def _expected_data(backend, *, direct: bool, exe: str, pids=(), version=None, in
         "pids": list(pids),
         "mode": "direct" if direct else "official",
         "can_repair": direct and backend.install_dir().is_dir(),
+        "can_quick_check": direct and backend.install_dir().is_dir(),
         "renderer": "",
     }
     if direct:
@@ -191,7 +192,7 @@ class TestStatusInstalled:
         [
             ("1.0.0", "1.1.0", True),
             ("1.0.0", "1.0.0", False),
-            ("1.0.0", "0.9.0", True),
+            ("1.0.0", "0.9.0", False),  # an older published version is a stale index (#1960)
         ],
     )
     def test_cached_latest_drives_update_available(
@@ -405,7 +406,7 @@ class TestCheckUpdate:
         backend = _backend(tmp_path, name, cls, direct)
         backend._load_manifest = lambda: SimpleNamespace(version="9.9.9")
 
-        def fail(_version):
+        def fail(_version, _sizes=None):
             raise OSError("read-only cache")
 
         backend._write_latest = fail

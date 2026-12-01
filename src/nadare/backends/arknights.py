@@ -358,6 +358,7 @@ class ArknightsBackend(DirectBackend):
         self._refuse_if_running("installing, updating or repairing it")
         # The host check runs here, before the marker: a refused manifest changes nothing.
         plan = self.plan()
+        self._refuse_downgrade(plan.version)  # before the marker: a refused plan changes nothing
         workers = directdl.worker_cap(plan, profile_value(self.ctx.profile, "download_workers"))
         marker = self._install_marker_path()
         # Read before the sync records the new version: an unfinished removal belongs to it.
