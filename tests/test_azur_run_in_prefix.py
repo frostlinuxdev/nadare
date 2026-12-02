@@ -32,7 +32,7 @@ def test_run_in_prefix_uses_the_games_prefix_command(tmp_path, monkeypatch):
     code = backend.run_in_prefix(["/c/x/tool.exe"], tmp_path)
     assert code == 7
     assert seen["cmd"] == ["umu-run", "/c/x/tool.exe"]
-    assert seen["env"] == {"WINEPREFIX": "p"}
+    assert seen["env"] == {"WINEPREFIX": "p", "STEAM_COMPAT_INSTALL_PATH": str(tmp_path)}
     assert seen["cwd"] == tmp_path
 
 

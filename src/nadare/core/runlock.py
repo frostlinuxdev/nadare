@@ -20,6 +20,11 @@ from pathlib import Path
 
 from . import paths
 
+#: Set in the environment of a child process the lock's holder starts itself (CZN's pre-launch
+#: updater, #2102): the resolved lock path it may ignore. Its own parent's lock is not another
+#: window's game.
+HELD_ENV = "NADARE_RUNLOCK_HELD"
+
 
 def _lock_path(prefix: str | os.PathLike[str]) -> Path:
     """The lock file for ``prefix``, named by its resolved path.
@@ -80,6 +85,16 @@ def running(prefix: str | os.PathLike[str]) -> bool:
         return False
 
 
+def held_env(prefix: str | os.PathLike[str]) -> dict[str, str]:
+    """The environment a child of the lock's holder gets, so it does not count that lock (#2102)."""
+    return {HELD_ENV: str(_lock_path(prefix))}
+
+
+def held_by_parent(prefix: str | os.PathLike[str]) -> bool:
+    """This process was started by the holder of ``prefix``'s lock, which handed it on (#2102)."""
+    return os.environ.get(HELD_ENV) == str(_lock_path(prefix))
+
+
 def request_stop(prefix: str | os.PathLike[str]) -> None:
     """Ask the instance holding the run lock to stop its game."""
     path = _stop_path(prefix)
@@ -91,7 +106,15 @@ def stop_requested(prefix: str | os.PathLike[str]) -> bool:
     return _stop_path(prefix).exists()
 
 
-__all__ = ["hold", "request_stop", "running", "stop_requested"]
+__all__ = [
+    "HELD_ENV",
+    "held_by_parent",
+    "held_env",
+    "hold",
+    "request_stop",
+    "running",
+    "stop_requested",
+]
 
 
 @contextlib.contextmanager

@@ -80,6 +80,11 @@ class AzurPromiliaBackend(ArknightsBackend):
             cmd, env = self._prefix_command(args)
         else:
             cmd, env = self._prefix_command(args, sandboxed=True)
+        # umu shares the install path with the Steam Runtime container; left alone it is the
+        # tool's own folder (Nadare's cache), and a game outside the home folder, /mnt or
+        # /media was missing in there: CPDD's C: link pointed nowhere (#2101).
+        env = {**env, "STEAM_COMPAT_INSTALL_PATH": str(cwd)}
+        if sandbox:
             cmd, env = self._secure_wrap(
                 cmd,
                 env,

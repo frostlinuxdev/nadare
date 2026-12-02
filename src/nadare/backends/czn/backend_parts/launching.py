@@ -140,8 +140,15 @@ def game_pids(
 
 
 def running_elsewhere(prefix: Path) -> bool:
-    """Another Flatpak instance launched this prefix's game."""
-    return sandbox.in_flatpak() and runlock.running(prefix)
+    """Another Flatpak instance launched this prefix's game.
+
+    The pre-launch updater runs under its own launch's lock: that one is not another
+    instance (#2102)."""
+    return (
+        sandbox.in_flatpak()
+        and not runlock.held_by_parent(prefix)
+        and runlock.running(prefix)
+    )
 
 
 def game_running(prefix: Path, game_dir: Path) -> bool:
@@ -362,7 +369,13 @@ class LaunchingMixin:
                 "Press Repair files to put it back."
             )
         if os.environ.get("CZN_SKIP_UPDATE") != "1":
-            code = self._run_module(UPDATE_MODULE, ["update", "--apply"])
+            # The lock this launch holds is handed on: the updater must not take it for
+            # another window's game (#2102).
+            code = self._run_module(
+                UPDATE_MODULE,
+                ["update", "--apply"],
+                extra_env=runlock.held_env(self.prefix()),
+            )
             if code == 3:
                 self._fail("launch", 8)
             if code == 2:
