@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -685,6 +687,158 @@ def test_hoyo_honkai_impact_uses_its_sophon_game_and_asset_manifests():
     plan = hoyo.resolve("bh3_global", f)
     assert plan.game_tag == "hi3" and plan.version == "9.1.0" and not plan.archives
     assert [p.name for p in plan.sophon] == ["hi3-9.1.0", "hi3-9.1.0-asb"]
+
+
+def test_hoyo_split_audio_categories_are_all_part_of_the_chosen_language():
+    """ZZZ 3.4.0 splits one language's voice into a base pack plus per-category packs.
+
+    The publisher's 3.3.0 reply put all 79 voice files in the one ``en-us`` manifest; the
+    3.4.0 reply keeps 21 shared files there and moves the chapter voice to ``en-us-10100``,
+    ``en-us-10101``, ... Reading only the exact language would leave the story voice out and
+    the update would prune the files the old version had.
+    """
+    branches = json.loads((FIXTURES / "hoyo_getGameBranches_zzz.json").read_bytes())
+    branches["data"]["game_branches"][0]["main"].update(
+        tag="3.4.0", package_id="SplitPkg0001", password="SplitPass0001"
+    )
+    branches_url = (
+        "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getGameBranches"
+        "?launcher_id=VYTpXlbWo8&game_ids%5B%5D=U5hbdsT9W7"
+    )
+    build_url = (
+        "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"
+        "?branch=main&package_id=SplitPkg0001&password=SplitPass0001"
+    )
+
+    def entry(field: str, size: int) -> dict:
+        return {
+            "category_id": "1",
+            "category_name": field,
+            "matching_field": field,
+            "manifest": {
+                "id": f"manifest_{field}",
+                "checksum": "",
+                "compressed_size": "10",
+                "uncompressed_size": "20",
+            },
+            "manifest_download": {
+                "encryption": 0,
+                "password": "",
+                "compression": 1,
+                "url_prefix": "https://cdn.invalid/manifests",
+                "url_suffix": "",
+            },
+            "chunk_download": {
+                "encryption": 0,
+                "password": "",
+                "compression": 1,
+                "url_prefix": "https://cdn.invalid/chunks",
+                "url_suffix": "",
+            },
+            "stats": {
+                "compressed_size": str(size),
+                "uncompressed_size": str(size),
+                "file_count": "1",
+                "chunk_count": "1",
+            },
+        }
+
+    reply = {
+        "retcode": 0,
+        "message": "OK",
+        "data": {
+            "build_id": "SplitBuild",
+            "tag": "3.4.0",
+            "manifests": [
+                entry("game", 100),
+                entry("en-us", 200),
+                entry("en-us-10100", 300),
+                entry("en-us-10101", 400),
+                entry("ja-jp", 500),
+                entry("mini-en-us", 600),
+                entry("10108", 700),
+            ],
+        },
+    }
+    f = FakeFetch(
+        {
+            branches_url: json.dumps(branches).encode(),
+            build_url: json.dumps(reply).encode(),
+        }
+    )
+    plan = hoyo.resolve("nap_global", f)
+
+    # The base language pack still comes last, so the packs that follow it in a later version
+    # are on disk (and in a ledger) before the base package decides what to prune.
+    assert [p.name for p in plan.sophon] == [
+        "zzz-3.4.0",
+        "zzz-3.4.0-audio-en-us-10100",
+        "zzz-3.4.0-audio-en-us-10101",
+        "zzz-3.4.0-audio-en-us",
+    ]
+    # Other languages, the on-demand resource categories and the old duplicate "mini-*"
+    # audio stay out, exactly as before.
+    assert not any(
+        "ja-jp" in p.name or "mini" in p.name or p.name.endswith("-10108")
+        for p in plan.sophon
+    )
+
+    base = plan.sophon[-1]
+    part = plan.sophon[1]
+    # Each receipt drops only its own earlier version: a part must never claim the old
+    # single-language receipt, whose files it does not list.
+    assert re.fullmatch(base.supersedes, "zzz-3.3.0-audio-en-us")
+    assert not re.fullmatch(base.supersedes, "zzz-3.3.0-audio-en-us-10100")
+    assert re.fullmatch(part.supersedes, "zzz-3.3.0-audio-en-us-10100")
+    assert not re.fullmatch(part.supersedes, "zzz-3.3.0-audio-en-us")
+
+
+AUDIO_DIR = "ZenlessZoneZero_Data/StreamingAssets/Audio/Windows/Full/En"
+
+
+def test_zzz_split_audio_update_keeps_the_chapter_voice_it_had(servers, tmp_path):
+    """A 3.3.0 receipt owned the base and the chapter voice; the split update keeps both."""
+    common = AUDIO_DIR + "/External_En_0.pck"
+    chapter = AUDIO_DIR + "/10100.pck"
+    old_chapter = b"P" * 300
+    new_chapter = old_chapter[:200] + b"N" * 100  # one chunk changed, two unchanged
+    base_build = Build({common: b"C" * 300}, chunk_size=100)
+    part_build = Build({chapter: new_chapter}, chunk_size=100)
+    servers(base_build)
+    servers(part_build)
+    (tmp_path / common).parent.mkdir(parents=True)
+    (tmp_path / common).write_bytes(b"C" * 300)
+    (tmp_path / chapter).write_bytes(old_chapter)
+    state = tmp_path / ".nadare"
+    state.mkdir()
+    (state / "sophon-zzz-3.3.0-audio-en-us.files").write_text(f"{common}\n{chapter}\n")
+    (state / "sophon-zzz-3.3.0-audio-en-us.done").write_text("old-manifest")
+    plan = dd.Plan(
+        "zzz",
+        "3.4.0",
+        sophon=(
+            replace(
+                part_build.package("zzz-3.4.0-audio-en-us-10100"),
+                supersedes=r"zzz-[^-/]+-audio-en-us-10100",
+            ),
+            replace(
+                base_build.package("zzz-3.4.0-audio-en-us"),
+                supersedes=r"zzz-[^-/]+-audio-en-us",
+            ),
+        ),
+    )
+
+    dd.sync(plan, tmp_path, workers=1)
+
+    assert (tmp_path / chapter).read_bytes() == new_chapter
+    assert (tmp_path / common).read_bytes() == b"C" * 300
+    # The unchanged chunks came from the voice file already on disk, and the base package
+    # did not delete the chapter file before the part package refreshed it.
+    assert len(part_build.chunk_requests()) == 1
+    assert len(base_build.chunk_requests()) == 0
+    assert not (state / "sophon-zzz-3.3.0-audio-en-us.files").exists()
+    assert (state / "sophon-zzz-3.4.0-audio-en-us.files").exists()
+    assert (state / "sophon-zzz-3.4.0-audio-en-us-10100.files").exists()
 
 
 def test_a_flaky_cdn_is_retried(servers, tmp_path, monkeypatch):

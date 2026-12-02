@@ -16,6 +16,8 @@ MIRROR = "https://htkrydpatch2.wmupd.com/clientRes/OBPC_2_5"
 CONFIG_PATH = "/Version/Windows/config.xml"
 CONFIG_URL = ROOT + CONFIG_PATH
 EXE = "Client/WindowsNoEditor/Hotta/Binaries/Win64/QRSL.exe"
+#: The key the patcher seals its containers with, the same for every ToF install.
+APP_ID = "1000129"
 
 
 def roots() -> tuple[str, ...]:
@@ -24,7 +26,7 @@ def roots() -> tuple[str, ...]:
 
 
 def plan_from_xml(
-    xml: str, version: str, installed_size: int, root: str = ROOT
+    xml: str, version: str, installed_size: int, root: str = ROOT, *, patches: str | None = None
 ) -> directdl.Plan:
     """Reuse the patcher file and Pak parser; check the shape, not the published total.
 
@@ -32,8 +34,11 @@ def plan_from_xml(
     (the same patcher format was one file short on R1999), so a difference is not a reason
     to refuse an otherwise valid manifest: the plan's own sum is the install size hint.
     ``root`` is the host the manifest came from: its URLs are the ones to download.
+    ``patches`` is the decoded ``lastdiff.bin`` that came in the same zip (#1961).
     """
-    plan = replace(nte.plan_from_xml(xml, root, version), game_tag="tof", exe=EXE)
+    plan = replace(
+        nte.plan_from_xml(xml, root, version, patches=patches), game_tag="tof", exe=EXE
+    )
     paths: set[str] = set()
     total = 0
     for item in (*plan.files, *(m for a in plan.archives for m in a.members)):
@@ -82,5 +87,12 @@ def _plan_at(fetch: Fetch, root: str) -> directdl.Plan:
     data = host_fetch(fetch, f"{root}/Version/Windows/version/{version}/ResList.bin.zip")
     if not isinstance(data, bytes):
         raise directdl.DirectError("ResList.bin.zip is not bytes")
-    container = nte._manifest_zip(data, "ResList.bin.zip")
-    return plan_from_xml(nte.decode_container(container, "1000129"), version, installed_size, root)
+    container, patch_list = nte._manifest_zip(data, "ResList.bin.zip")
+    try:
+        patches = (
+            nte.decode_container(patch_list, APP_ID) if patch_list is not None else None
+        )
+    except directdl.DirectError:
+        patches = None  # a damaged patch list only means whole objects (#1961)
+    xml = nte.decode_container(container, APP_ID)
+    return plan_from_xml(xml, version, installed_size, root, patches=patches)

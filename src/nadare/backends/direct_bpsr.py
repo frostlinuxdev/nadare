@@ -4,17 +4,20 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import stat
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 
-from ..core import directdl
+from ..core import directdl, lastdiff
 from ..core.backends import BackendError
 from ..core.diskspace import free_needed, human_size
 from ..core.sources import bpsrglobal
 from .direct import DirectBackend, game_subdir, log, publish_game_exports
+from .direct_patches import ObjectPatchMixin
 from .winegame import atomic_write_json
 
 #: Managed file inventory from the last finished sync, under ``<install>/.nadare/``.
@@ -30,7 +33,7 @@ INSTALLED_BYTES = 47_980_628_350
 PEAK_BYTES = DOWNLOAD_BYTES + INSTALLED_BYTES
 
 
-class BpsrBackend(DirectBackend):
+class BpsrBackend(ObjectPatchMixin, DirectBackend):
     kind = "direct-bpsr"
     game_tag = "bpsr"
     display_name = "Blue Protocol: Star Resonance"
@@ -57,6 +60,8 @@ class BpsrBackend(DirectBackend):
     #: Inventory read before a sync, so the dropped-path set is the one that was installed
     #: before the new version recorded itself (``_read_leftover_state`` is version-scoped).
     _inventory_before: set[str] | None = None
+    _manifest_version_before: str | None = None
+    _manifest_md5s_before: dict[str, str] | None = None
     _owed_before: list[str] | None = None
 
     def _manifest_files_path(self) -> Path:
@@ -69,31 +74,32 @@ class BpsrBackend(DirectBackend):
         except directdl.DirectError as exc:
             raise BackendError(f"{self.display_name}: {exc}") from exc
 
-    def _read_manifest_files(self) -> set[str]:
-        """Paths listed by the last completed md5list; empty when absent, tampered or unsafe."""
+    def _read_manifest_state(self) -> tuple[str | None, set[str], dict[str, str]]:
+        """Version, paths and md5s from the last completed sync; empty if absent or invalid."""
         self._check_state_dirs()
         try:
             fd = os.open(self._manifest_files_path(), os.O_RDONLY | os.O_NOFOLLOW)
         except OSError:
-            return set()
+            return None, set(), {}
         try:
             with os.fdopen(fd, "rb") as handle:
                 if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    return set()
+                    return None, set(), {}
                 raw = handle.read(_MANIFEST_FILES_LIMIT + 1)
         except OSError:
-            return set()
+            return None, set(), {}
         if len(raw) > _MANIFEST_FILES_LIMIT:
-            return set()
+            return None, set(), {}
         try:
             payload = json.loads(raw)
         except (TypeError, ValueError):
-            return set()
+            return None, set(), {}
         if not isinstance(payload, dict) or payload.get("game") != self.game_tag:
-            return set()
+            return None, set(), {}
+        version = payload.get("version") if isinstance(payload.get("version"), str) else None
         paths = payload.get("paths")
         if not isinstance(paths, list):
-            return set()
+            return None, set(), {}
         usable: set[str] = set()
         for path in paths:
             if not isinstance(path, str) or not path:
@@ -103,13 +109,55 @@ class BpsrBackend(DirectBackend):
             except directdl.DirectError:
                 continue
             usable.add(normalised)
-        return usable
+        md5s: dict[str, str] = {}
+        raw_md5s = payload.get("md5s")
+        if isinstance(raw_md5s, dict):
+            for path, digest in raw_md5s.items():
+                if not isinstance(path, str) or not isinstance(digest, str):
+                    continue
+                if not bpsrglobal._MD5.fullmatch(digest):
+                    continue
+                try:
+                    normalised = directdl.safe_relative_path(path)
+                except directdl.DirectError:
+                    continue
+                md5s[normalised] = digest.lower()
+        return version, usable, md5s
+
+    def _read_manifest_files(self) -> set[str]:
+        """Paths listed by the last completed md5list; empty when absent, tampered or unsafe."""
+        return self._read_manifest_state()[1]
 
     def _before_sync(self) -> None:
         """Read the old inventory and leftover names before the new version is recorded."""
         self._check_state_dirs()
-        self._inventory_before = self._read_manifest_files()
+        version, paths, md5s = self._read_manifest_state()
+        self._inventory_before = paths
+        self._manifest_version_before = version
+        self._manifest_md5s_before = md5s
         self._owed_before = self._read_leftover_state()
+
+    def _apply_update_patches(
+        self,
+        plan: directdl.Plan,
+        installed: str,
+        changed: threading.Event,
+        cache: Path | None = None,
+    ) -> tuple[str, ...]:
+        """Bind BPSR's per-file ``.hdiff`` rows to the previous version's md5s (#2115)."""
+        extra = plan.extra if isinstance(plan.extra, dict) else {}
+        if lastdiff.EXTRA_KEY in extra:
+            return super()._apply_update_patches(plan, installed, changed, cache)
+        if self._manifest_md5s_before is None:
+            version, _paths, md5s = self._read_manifest_state()
+        else:
+            version, md5s = self._manifest_version_before, self._manifest_md5s_before
+        prev_md5s = md5s if version == installed else {}
+        rows = bpsrglobal.patch_rows(plan, prev_md5s, installed=installed)
+        if not rows:
+            return ()
+        patched_plan = dataclasses.replace(plan, extra={**extra, lastdiff.EXTRA_KEY: rows})
+        return super()._apply_update_patches(patched_plan, installed, changed, cache)
 
     def _is_fresh_install(self) -> bool:
         """True when no finished sync has recorded a version and a file inventory yet.
@@ -174,7 +222,12 @@ class BpsrBackend(DirectBackend):
         try:
             atomic_write_json(
                 self._manifest_files_path(),
-                {"game": self.game_tag, "version": str(plan.version), "paths": sorted(current)},
+                {
+                    "game": self.game_tag,
+                    "version": str(plan.version),
+                    "paths": sorted(current),
+                    "md5s": {rf.path: rf.md5 for rf in plan.files if rf.md5},
+                },
             )
         except OSError as exc:
             log.debug("%s: could not record the manifest's files: %s", self.display_name, exc)

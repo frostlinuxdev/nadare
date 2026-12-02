@@ -9,7 +9,7 @@ import json
 import re
 from collections.abc import Callable, Mapping
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from .. import directdl
 from . import post_fetch
@@ -36,8 +36,22 @@ def _allowed(url: str, host: str) -> bool:
         return False
 
 
+_PRIMARY_HOST = "download.bluepoch.com"
+_BACKUP_HOST = "download-bak.bluepoch.com"
+_DOWNLOAD_HOSTS = (_PRIMARY_HOST, _BACKUP_HOST)
+
+
 def download_allowed(url: str) -> bool:
-    return _allowed(url, "download.bluepoch.com")
+    return any(_allowed(url, host) for host in _DOWNLOAD_HOSTS)
+
+
+def _mirrors_for(url: str) -> tuple[str, ...]:
+    parsed = urlsplit(url)
+    if parsed.netloc == _PRIMARY_HOST:
+        return (urlunsplit(("https", _BACKUP_HOST, parsed.path, parsed.query, "")),)
+    if parsed.netloc == _BACKUP_HOST:
+        return (urlunsplit(("https", _PRIMARY_HOST, parsed.path, parsed.query, "")),)
+    return ()
 
 
 def default_post(url: str, body: bytes, headers: Mapping[str, str]) -> bytes:
@@ -161,6 +175,7 @@ def resolve(
             url,
             size=int(metadata[1]),
             md5=metadata[2],
+            mirrors=_mirrors_for(url),
         )
         # Each URL is a standalone archive.
         # Use the disk path so the download host guard also applies to redirects.

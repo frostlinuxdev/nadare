@@ -83,7 +83,7 @@ def test_run_in_prefix_waits_for_wine_to_finish(tmp_path, monkeypatch, fails):
             backend.run_in_prefix(["x.exe"], tmp_path)
     else:
         backend.run_in_prefix(["x.exe"], tmp_path)
-    env = {"E": "1", "STEAM_COMPAT_INSTALL_PATH": str(tmp_path)}  # #2101
+    env = {"E": "1", "STEAM_COMPAT_INSTALL_PATH": str(tmp_path.parent)}  # #2101
     assert waited == [(["proton", "run", "x.exe"], env)]
 
 

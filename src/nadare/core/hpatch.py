@@ -39,7 +39,7 @@ from typing import BinaryIO
 from . import krdiff
 from .events import Cancel
 
-__all__ = ["HPatchError", "apply"]
+__all__ = ["HPatchError", "apply", "apply_body"]
 
 BLOCK = 1024 * 1024
 #: Upper bounds a well-formed patch never reaches; anything bigger is refused.
@@ -517,6 +517,59 @@ def _apply_sf(head: _Head, stream: _Section, old: BinaryIO | None, out: _Output)
         raise HPatchError("the patch did not produce its new file")
     if not stream.at_end():
         raise HPatchError("the patch's stream does not end where its header says")
+
+
+def apply_body(
+    patch: Path,
+    body_offset: int,
+    old_stream: BinaryIO | None,
+    old_size: int,
+    out_sink: _Output,
+    *,
+    expected_new_size: int | None = None,
+    cancel: Cancel | None = None,
+) -> int:
+    """Apply an ``HDIFF13`` or ``HDIFFSF20`` body starting at ``body_offset`` inside ``patch``.
+
+    Reused by directory diffs (:mod:`nadare.core.hdiffsf`): ``old_stream`` is a seekable virtual
+    stream of length ``old_size`` and ``out_sink`` provides ``check_cancel()``, ``write(bytes)``
+    and ``written``. Returns the number of new bytes written.
+    """
+    patch = Path(patch)
+    try:
+        with _open_plain(patch) as f:
+            patch_size = os.fstat(f.fileno()).st_size
+            if body_offset < 0 or body_offset > patch_size:
+                raise HPatchError("the patch's body offset is outside the file")
+            f.seek(body_offset)
+            head = _read_head(f)
+    except krdiff.KrDiffError as exc:
+        raise HPatchError(str(exc)) from exc
+    _check_head(head, patch_size)
+    if head.old_size != old_size:
+        raise HPatchError("the old files do not match the patch's declared size")
+    if expected_new_size is not None and head.new_size != expected_new_size:
+        raise HPatchError("the patch body does not match its file list")
+    if head.old_size and old_stream is None:
+        raise HPatchError("this patch needs old files (none were given)")
+
+    if cancel is not None:
+        cancel.raise_if_cancelled()
+
+    sections: list[_Section] = []
+    try:
+        offset = head.body_offset
+        for raw, comp in head.sections:
+            sections.append(_Section(patch, offset, raw, comp, head.compression))
+            offset += comp or raw
+        if head.kind == "HDIFF13":
+            _apply_13(head, sections, old_stream, out_sink)
+        else:
+            _apply_sf(head, sections[0], old_stream, out_sink)
+    finally:
+        for section in sections:
+            section.close()
+    return head.new_size
 
 
 def apply(

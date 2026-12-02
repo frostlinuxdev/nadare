@@ -76,3 +76,17 @@ def test_an_installed_title_is_brighter_than_a_not_installed_one():
 def test_a_plain_text_box_is_themed_not_left_white():
     # The Environment editor is a QPlainTextEdit; unthemed it is white on a light desktop.
     assert "QPlainTextEdit {" in theme.STYLESHEET.replace("QPlainTextEdit#Console {", "")
+
+
+def test_a_paused_or_interrupted_update_is_not_dimmed(qapp):
+    """The game was installed and is mid-update: it stays in the normal look."""
+    row = _row(
+        qapp, Status(state="not_installed", data={"incomplete": True, "update_interrupted": True})
+    )
+    assert row.title_label.property("dim") == "false"
+    assert row.icon.graphicsEffect() is None
+
+
+def test_an_interrupted_first_install_is_still_dimmed(qapp):
+    row = _row(qapp, Status(state="not_installed", data={"incomplete": True}))
+    assert row.title_label.property("dim") == "true"

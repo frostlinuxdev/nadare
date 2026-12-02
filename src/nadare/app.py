@@ -1056,14 +1056,10 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             found = args.config.exists()
         except OSError as exc:
             # exists() raises for some errnos, such as a name over 255 bytes (r3b07 F1).
-            print(
-                f"[error] cannot use config file {args.config}: {exc.strerror or exc}",
-                file=sys.stderr,
-            )
-            return 2
+            reason = f"cannot use config file {args.config}: {exc.strerror or exc}"
+            return launchnotice.cli_error(args, reason, 2)
         if not found:
-            print(f"[error] config file not found: {args.config}", file=sys.stderr)
-            return 2
+            return launchnotice.cli_error(args, f"config file not found: {args.config}", 2)
     if args.config is None:
         # Before the settings are read: a move to the Flatpak a crash interrupted (#1353).
         from .core import flatpakmove

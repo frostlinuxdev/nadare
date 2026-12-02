@@ -42,6 +42,20 @@ def resolve(fetch: Fetch | None = None, token: str | None = None) -> directdl.Pl
     )
 
 
+def size_hint(
+    fetch: Fetch | None = None,
+    token: str | None = None,
+    *,
+    fallback: int | None = None,
+) -> int | None:
+    """Live ``config.size`` from PGR's ``index.json``, else ``fallback`` (#2081)."""
+    try:
+        size = kuro.resolve_size(index_url(token or TOKEN), fetch=fetch)
+    except directdl.DirectError:
+        return fallback
+    return size if size is not None else fallback
+
+
 def resolve_predownload(
     fetch: Fetch | None = None, token: str | None = None
 ) -> directdl.Plan | None:

@@ -1,0 +1,84 @@
+{
+ "retcode": 0,
+ "message": "OK",
+ "data": {
+  "launch_configs": [
+   {
+    "game": {
+     "id": "4ziysqXOQ8",
+     "biz": "hkrpg_global"
+    },
+    "exe_file_name": "StarRail.exe",
+    "installation_dir": "Star Rail Games",
+    "audio_pkg_scan_dir": "StarRail_Data/Persistent/AudioLaucherRecord.txt",
+    "audio_pkg_res_dir": "StarRail_Data/Persistent/Audio/AudioPackage/Windows",
+    "audio_pkg_cache_dir": "",
+    "game_cached_res_dir": "StarRail_Data/Persistent",
+    "game_screenshot_dir": "StarRail_Data/ScreenShots",
+    "game_log_gen_dir": "",
+    "game_crash_file_gen_dir": "%temp%/Cognosphere/Star Rail/Crashes",
+    "default_download_mode": "DOWNLOAD_MODE_CHUNK",
+    "enable_customer_service": true,
+    "local_res_dir": "",
+    "local_res_cache_dir": "",
+    "res_category_dir": "",
+    "game_res_cut_dir": "",
+    "enable_game_log_export": true,
+    "game_log_export_config": {
+     "file_size_filter": "10485760",
+     "export_timeout": "120",
+     "export_files": [
+      {
+       "file_type": "EXPORT_FILE_TYPE_FILE",
+       "method": "EXPORT_METHOD_ALL_FILES",
+       "path": "%USERPROFILE%\\AppData\\LocalLow\\COGNOSPHERE\\Star Rail\\Player.log"
+      },
+      {
+       "file_type": "EXPORT_FILE_TYPE_FILE",
+       "method": "EXPORT_METHOD_ALL_FILES",
+       "path": "%USERPROFILE%\\AppData\\LocalLow\\COGNOSPHERE\\Star Rail\\output_log.txt"
+      },
+      {
+       "file_type": "EXPORT_FILE_TYPE_FILE",
+       "method": "EXPORT_METHOD_ALL_FILES",
+       "path": "%USERPROFILE%\\AppData\\LocalLow\\COGNOSPHERE\\Star Rail\\output_log.txt.last"
+      },
+      {
+       "file_type": "EXPORT_FILE_TYPE_DIR",
+       "method": "EXPORT_METHOD_LATEST_FILE",
+       "path": "%USERPROFILE%\\AppData\\Local\\Temp\\COGNOSPHERE\\Star Rail\\Crashes"
+      },
+      {
+       "file_type": "EXPORT_FILE_TYPE_DIR",
+       "method": "EXPORT_METHOD_LATEST_FILE",
+       "path": "%SystemRoot%\\Minidump"
+      }
+     ]
+    },
+    "blacklist_dir": "StarRail_Data\\Persistent\\DownloadBlacklist.json",
+    "wpf_exe_dir": "",
+    "wpf_pkg_version_dir": "",
+    "enable_audio_pkg_mgmt": true,
+    "audio_pkg_config_dir": "StarRail_Data\\Persistent\\Audio\\AudioPackage\\Windows\\AudioLangRedord.txt",
+    "enable_resource_deletion_adapter": true,
+    "enable_resource_blacklist": true,
+    "enable_redundant_file_cleanup": true,
+    "redundant_file_cleanup_paths": [
+     "StarRail_Data\\StreamingAssets\\Asb\\Windows"
+    ],
+    "enable_v2_game_detection": false,
+    "related_processes": [],
+    "enable_ldiff": true,
+    "scenario_pkg_info": null,
+    "local_scenario_config_path": "",
+    "enable_full_pkg_recommend": false,
+    "enable_scenario_pkg": false,
+    "enable_dx_switch": false,
+    "enable_write_verify_result": true,
+    "write_verify_result_path": "StarRail_Data\\Persistent\\launcher_verify",
+    "enable_driver_upgrade_alert": false,
+    "disable_reservation_auto_download": false
+   }
+  ]
+ }
+}

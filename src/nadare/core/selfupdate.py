@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from . import channel, download, indexfetch, paths, sandbox
+from . import atomicfile, channel, download, indexfetch, paths, sandbox
 from .updatecheck import UpdateInfo
 
 log = logging.getLogger(__name__)
@@ -382,8 +382,8 @@ def _write_receipt(backup: Path, dest: Path) -> None:
     """Remember which backup this update made, so cleanup never guesses by name (#1478)."""
     try:
         path = paths.state_dir() / RECEIPT
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"backup": str(backup), "new": str(dest)}), encoding="utf-8")
+        text = json.dumps({"backup": str(backup), "new": str(dest)})
+        atomicfile.write(path, text, make_parent=True)  # P08 F10: a crash never leaves half
     except OSError as exc:
         log.debug("self-update: could not record the backup: %s", exc)
 

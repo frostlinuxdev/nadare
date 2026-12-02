@@ -12,10 +12,12 @@ Not in ``core/sandbox.py``: that one is about running inside Flatpak.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import logging
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -438,6 +440,48 @@ def _existing(path: str | Path | None) -> Path | None:
     return resolved if resolved.exists() else None
 
 
+def _ensure_umu_lock(lock_dir: Path) -> Path | None:
+    """Return ``lock_dir / 'umu.lock'`` if it is a regular file (creating it safely), else None."""
+    if lock_dir.is_symlink() or not lock_dir.is_dir():
+        return None
+    lock = lock_dir / "umu.lock"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return lock
+
+
+#: umu's install marker and the temp file it renames over it.
+_UMU_MARKERS = frozenset({".installed.ok", ".installed.ok.tmp"})
+
+
+def _is_writable_runtime_entry(child: Path) -> bool:
+    """Top-level entries in a Steam Runtime dir that must share its writable mount (#2012).
+
+    ``var`` and ``*_platform_*`` folders must live on one writable mount so pressure-vessel can
+    hard-link ``var`` into ``<platform>/files`` and lock ``files/.ref`` for writing. umu's own
+    install marker stays writable too.
+    """
+    if child.name == "var":
+        return True
+    if child.name in _UMU_MARKERS and not child.is_symlink() and child.is_file():
+        # Offline, umu rewrites its install marker by renaming a temp file over it; a read-only
+        # bind of the marker turns that rename into EBUSY and umu quits (#2142).
+        return True
+    return (
+        fnmatch.fnmatchcase(child.name, "*_platform_*")
+        and not child.is_symlink()
+        and child.is_dir()
+    )
+
+
 def _broad_reason(folder: Path, home: Path, *, allow_drive_top: bool = False) -> str:
     """Why binding ``folder`` would give the hidden home folder back, or an empty string."""
     return prefixguard.place_reason(  # the shared rule (#1229)
@@ -664,23 +708,67 @@ def wrap(
     alias(install_dir)
     alias(runner_dir, read_only=True)
     # Nadare's config, data and state folders are not bound: the game gets its own prefix and
-    # install dir (above) and nothing else of Nadare's. The umu runtime is writable because umu
-    # keeps the runtime and its lock files there, but the runtime's bubblewrap, which Nadare runs
-    # outside the Sandbox, is bound read-only on top so a game cannot replace it.
+    # install dir (above) and nothing else of Nadare's. The umu root is read-only so a game cannot
+    # create a new top-level runtime folder (#2012); only umu.lock and each existing runtime dir
+    # are writable, with every top-level entry of each runtime dir except ``var`` and
+    # ``*_platform_*`` overlaid read-only after the runtime bind so ``pressure-vessel`` cannot be
+    # written, renamed or replaced while ``var`` and ``<platform>/files`` share one writable mount.
     data_home = env.get("XDG_DATA_HOME", "")
     if not data_home or not os.path.isabs(data_home):
         data_home = str(real_home / ".local/share")
     # Older umu builds ignore XDG_DATA_HOME: bind the default place too when they differ.
-    umu_places = dict.fromkeys([Path(data_home) / "umu", real_home / ".local/share/umu"])
+    umu_places: dict[Path, bool] = {
+        Path(data_home) / "umu": False,
+        real_home / ".local/share/umu": False,
+    }
     owned_base = env.get("UMU_FOLDERS_PATH")
     if owned_base:
-        umu_places[Path(owned_base)] = None
-    for place in umu_places:
+        umu_places[Path(owned_base)] = True
+    bound_locks: set[Path] = set()
+    bound_runtimes: set[Path] = set()
+    bound_runtime_ro: set[Path] = set()
+    for place, is_owned_base in umu_places.items():
         umu, umu_why = _bind_target(place, real_home, directory=True)
         if umu_why:
             log.warning("Sandbox: not binding the umu runtime %s: %s", place, umu_why)
-        bind(umu)
-        alias(place)
+        bind(umu, read_only=True)
+        alias(place, read_only=True)
+        if umu is None:
+            continue
+        umu_root = umu / "umu" if is_owned_base else umu
+        written_root = (place / "umu") if is_owned_base else place
+        lock = _ensure_umu_lock(umu_root)
+        if lock is not None:
+            if lock not in bound_locks:
+                bound_locks.add(lock)
+                flags.extend(["--bind", str(lock), str(lock)])
+            alias(written_root / "umu.lock")
+        if umu_root.is_symlink() or not umu_root.is_dir():
+            continue
+        try:
+            entries = sorted(umu_root.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if not (entry / "_v2-entry-point").is_file():
+                continue
+            if entry not in bound_runtimes:
+                bound_runtimes.add(entry)
+                flags.extend(["--bind", str(entry), str(entry)])
+            alias(written_root / entry.name)
+            try:
+                rt_children = sorted(entry.iterdir())
+            except OSError:
+                rt_children = []
+            for child in rt_children:
+                if child.is_symlink() or _is_writable_runtime_entry(child):
+                    continue
+                if child not in bound_runtime_ro:
+                    bound_runtime_ro.add(child)
+                    flags.extend(["--ro-bind", str(child), str(child)])
+                alias(written_root / entry.name / child.name, read_only=True)
     for copy in runtime_copies():
         copy_path = _existing(copy)
         if copy_path is not None:
@@ -775,6 +863,8 @@ def wrap(
         # A host TMPDIR such as /tmp/foo does not exist in the game's private /tmp; a
         # missing temp folder breaks Wine and some launchers.
         wrapped_env["TMPDIR"] = "/tmp"
+    # The umu runtime folder is read-only inside the Sandbox, so skip runtime auto-updates there.
+    wrapped_env["UMU_RUNTIME_UPDATE"] = "0"
     # bwrap itself is dynamically linked and starts before the Sandbox exists: a loader variable
     # from the game's environment would run its library on the host. Pass it to the game only.
     for key, value in list(wrapped_env.items()):

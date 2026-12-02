@@ -27,6 +27,21 @@ log = logging.getLogger("nadare.backends.czn.backend")
 
 AUTH_MODULE = "nadare.backends.czn.auth"
 
+#: ``_restore_code`` when the keyring could not be read (locked, no Secret Service, D-Bus
+#: down). Negative so it never collides with an auth-worker exit code (#2090).
+RESTORE_KEYRING_UNREADABLE = -1
+KEYRING_UNREADABLE_MESSAGE = (
+    "Could not read the saved STOVE login: the system keyring is locked or not running. "
+    "Unlock it (or start your keyring service) and press Launch again."
+)
+NOTHING_SAVED_MESSAGE = (
+    "No STOVE login is saved on this device yet. Log in once; Remember me keeps it after that."
+)
+NO_KEYRING_MESSAGE = (
+    "Remember me needs a system keyring (Secret Service), and none is available, so a login "
+    "lasts only until Nadare closes. Log in again, or install and start a keyring service."
+)
+
 
 class AuthMixin:
     """Mixin for :class:`CznBackend`; see the module text."""
@@ -235,7 +250,13 @@ class AuthMixin:
             return self._restored
         self._restore_attempted = True
         if not self._refresh_token and self._remember_enabled():
-            cred = self._load_credential()
+            cred, unreadable = self._load_credential_checked()
+            if unreadable:
+                # A locked or unreachable keyring is not an answer: the next Launch reads
+                # it again instead of failing until Nadare restarts (#2090).
+                self._restore_attempted = False
+                self._restore_code = RESTORE_KEYRING_UNREADABLE
+                return False
             if cred:
                 self._refresh_token = cred["refresh_token"]
                 self._member_no = cred["member_no"] or None
@@ -245,10 +266,12 @@ class AuthMixin:
             return False
         self._restore_code = self._mint_session()
         if self._restore_code != 0:
-            # Network failure or an invalid chain: stay logged out, no retry.
-            # Keep the keyring entry (and the worker's exit code) so the next
-            # Launch can explain what happened instead of blaming the login.
+            # No automatic retry. A dead chain (3) stays logged out; any other failure
+            # (maintenance, no network, an odd STOVE answer) passes, so the next Launch
+            # reads the saved login again instead of failing until Nadare restarts (#2090).
             self._refresh_token = None
+            if self._restore_code != 3:
+                self._restore_attempted = False
             return False
         self._restored = True
         return True
@@ -268,4 +291,15 @@ class AuthMixin:
             )
         if self._restore_code == 5:
             raise BackendError(self.TERMS_MESSAGE, 5)
+        if self._restore_code == RESTORE_KEYRING_UNREADABLE:
+            raise BackendError(KEYRING_UNREADABLE_MESSAGE, 3)
+        if self._restore_code > 0:
+            # A saved login exists but its refresh failed some other way (maintenance,
+            # an odd STOVE answer): say what happened, not "log in first" (#2090).
+            self._fail_auth("token refresh", self._restore_code)
+        if self._remember_enabled():
+            # Say which of the two Remember-me dead ends this is (#2090).
+            if not self._store().secure:
+                raise BackendError(NO_KEYRING_MESSAGE, 3)
+            raise BackendError(NOTHING_SAVED_MESSAGE, 3)
         raise BackendError("log in first, or turn on 'Remember me on this device'", 3)

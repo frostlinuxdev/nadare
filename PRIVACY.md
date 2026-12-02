@@ -32,6 +32,7 @@ any desktop or Steam shortcut you ask it to create).
 | Valve (`repo.steampowered.com`) | first launch with umu-run | umu-run downloads the Steam Runtime it runs games in. |
 | Microsoft (`go.microsoft.com`) | CZN and GFL2 (Haoplay) install and launch | A download of the WebView2 Runtime bootstrapper, installed into the game prefix. |
 | Microsoft (`aka.ms`) | CZN and Mongil install and launch (and any game where you turn it on) | A download of the Visual C++ 2015-2022 x64 redistributable, installed into the game prefix. |
+| Microsoft (`api.nuget.org`) | Azur Promilia English patch by CPDD, only when the game has no `d3dcompiler_47.dll` and none was kept from an earlier run | A download of that one DLL from Microsoft's Windows SDK package (about 2 MB, by HTTP range), checked against a pinned size and SHA-256. |
 | Cover art sources | when a game has no cached cover yet, or `fetch-art` | The project's curated list first, then the publisher's own pages, the Steam store and CDN (`store.steampowered.com`, `steamstatic.com`), SteamGridDB (`steamgriddb.com`, only with your own API key) and AniList (`anilist.co`). The game's title or Steam app id is sent; nothing about you. |
 | Flathub (`flathub.org`) | the Flatpak build only, when you ask Nadare to install missing graphics or 32-bit packages | The usual Flatpak install requests for those runtime extensions. |
 | Certificate test hosts (`we-have-a-problem.com`) | only `nadare doctor --tls` | Two HTTPS connections that a correct certificate store must refuse; a check for a forged root certificate. |

@@ -109,6 +109,10 @@ class SophonPackage:
     manifest_size: int | None = None
     #: Appended to every chunk URL (the publisher's ``chunk_download.url_suffix``; empty today).
     chunk_suffix: str = ""
+    #: Game paths the player deleted inside the game itself (#1959). A manifest entry whose
+    #: path contains one of them (case-insensitively) is not fetched again; one already on
+    #: disk is not removed either.
+    exclude: frozenset[str] = frozenset()
 
 
 class _CombinedCancel:
@@ -712,9 +716,31 @@ def _decode_manifest(pkg: SophonPackage, body: bytes) -> list[FileEntry]:
     return files
 
 
+def _lowered_exclusions(pkg: SophonPackage) -> frozenset[str]:
+    """The package's deleted paths, lowercased once for the per-file scans (#1959)."""
+    return frozenset(path.lower() for path in pkg.exclude)
+
+
+def _excluded_path(path: str, lowered: frozenset[str]) -> bool:
+    """True when ``path`` contains a path the player deleted in the game (#1959).
+
+    The game's list names a file or a folder, so a manifest entry below that name has to
+    be skipped too; the comparison ignores case. A match starts and ends on whole path parts,
+    so ``Story/ch2`` never takes ``Story/ch20`` with it. ``lowered`` is precomputed per package.
+    """
+    if not lowered:
+        return False
+    low = path.lower()
+    if low in lowered:  # the exact path stays a set lookup
+        return True
+    framed = f"/{low}/"
+    return any(f"/{needle}/" in framed for needle in lowered)
+
+
 def _load_manifest(
     pool: download_module.HttpClientPool, pkg: SophonPackage, cancel: Any = None
 ) -> list[FileEntry]:
+    lowered = _lowered_exclusions(pkg)
     last: _ManifestDamaged | None = None
     for attempt in range(_MANIFEST_ATTEMPTS):
         if cancel is not None:
@@ -725,19 +751,28 @@ def _load_manifest(
                 cancel.raise_if_cancelled()
         body = _fetch_bytes(pool, pkg.manifest_url, _MAX_MANIFEST_BYTES, cancel)
         try:
-            return _decode_manifest(pkg, body)
+            files = _decode_manifest(pkg, body)
         except _ManifestDamaged as exc:
             last = exc
+            continue
+        if lowered:
+            files = [entry for entry in files if not _excluded_path(entry.path, lowered)]
+        return files
     raise SophonError(f"manifest for {pkg.name} was damaged in transit ({last})") from last
 
 
 def _chunk_matches(fh: Any, chunk: ChunkEntry) -> bool:
     """True when the local bytes at ``chunk``'s range have ``chunk.md5``."""
+    return _reusable_chunk(fh, chunk) is not None
+
+
+def _reusable_chunk(fh: Any, chunk: ChunkEntry) -> bytes | None:
+    """The local bytes at ``chunk``'s range when they still have ``chunk.md5``, else None."""
     fh.seek(chunk.offset)
     local = fh.read(chunk.size)
-    if len(local) != chunk.size:
-        return False
-    return hashlib.md5(local).hexdigest().lower() == chunk.md5.lower()
+    if len(local) != chunk.size or hashlib.md5(local).hexdigest().lower() != chunk.md5.lower():
+        return None
+    return local
 
 
 def _verify_chunk_body(chunk: ChunkEntry, body: bytes) -> bytes:
@@ -779,7 +814,12 @@ def _read_cached_chunk(path: Path, chunk: ChunkEntry) -> bytes | None:
 
 
 def chunk_url(pkg: SophonPackage, chunk: Any) -> str:
-    """Where one chunk of ``pkg`` is downloaded from."""
+    """Where one chunk of ``pkg`` is downloaded from.
+
+    The name comes from the manifest; only a plain path segment may reach the URL (P04 F7).
+    """
+    if not _CHUNK_NAME_RE.fullmatch(chunk.name):
+        raise SophonError(f"manifest names a chunk {chunk.name!r} that is not a plain name")
     return f"{pkg.chunk_url}/{chunk.name}{pkg.chunk_suffix}"
 
 
@@ -834,6 +874,7 @@ def sync_package(
     staging_paths: list[Path] = []
     try:
         files = _load_manifest(pool, pkg, cancel)
+        lowered = _lowered_exclusions(pkg)
         previous, previous_text = _read_ledger(pkg, root)
         superseded = _superseded_ledgers(pkg, root)
         try:
@@ -846,6 +887,9 @@ def sync_package(
             superseded = []
         changed_after = _latest_mtime([_ledger_path(pkg, root), *superseded])
         previous = list(dict.fromkeys(previous))
+        if lowered:
+            # A file the player deleted in the game is not the sync's to remove either.
+            previous = [path for path in previous if not _excluded_path(path, lowered)]
         root.mkdir(parents=True, exist_ok=True)
         total = sum(entry.size for entry in files)
         done = 0
@@ -930,15 +974,33 @@ def sync_package(
             output_path = _target_path(root, output_relative)
             if old_path is not None:
                 old_path = _target_path(root, entry.path)
+            ok = False
+            try:
+                _write_chunks(output_path, old_path, chunks, matched, combined)
+                ok = True
+            finally:
+                # Each changed file gets a fresh thread pool: hand the connection back so
+                # the next file's threads reuse it instead of dialling more (audit 11-30).
+                pool.release_thread(reuse=ok)
+
+        def _write_chunks(
+            output_path: Path,
+            old_path: Path | None,
+            chunks: tuple[ChunkEntry, ...],
+            matched: set[ChunkEntry],
+            combined: _CombinedCancel,
+        ) -> None:
             with open(output_path, "r+b") as output:
                 old_file = open(old_path, "rb") if old_path is not None else None
                 try:
                     for chunk in chunks:
                         combined.raise_if_cancelled()
+                        data = None
                         if old_file is not None and chunk in matched:
-                            old_file.seek(chunk.offset)
-                            data = old_file.read(chunk.size)
-                        else:
+                            # Matched in an earlier scan: check the bytes again now, as the
+                            # file may have changed or shrunk since (#2013).
+                            data = _reusable_chunk(old_file, chunk)
+                        if data is None:
                             data = _fetch_chunk_cached(
                                 pool, pkg, chunk, combined, chunk_cache
                             )

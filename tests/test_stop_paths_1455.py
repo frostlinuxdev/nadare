@@ -109,7 +109,7 @@ def test_czn_stop_request_from_another_window_ends_the_game(tmp_path, monkeypatc
     monkeypatch.setattr(launching.sandbox, "in_flatpak", lambda: True)
     seen = {}
 
-    def guard(prefix, on_stop):
+    def guard(prefix, on_stop, *, cancel=None):
         seen["on_stop"] = on_stop
         return contextlib.nullcontext()
 
@@ -133,7 +133,7 @@ def test_generic_wine_holds_the_run_lock_in_the_flatpak(tmp_path, monkeypatch):
     monkeypatch.setattr(wine_mod.sandbox, "in_flatpak", lambda: True)
     seen = {}
 
-    def guard(prefix, on_stop):
+    def guard(prefix, on_stop, *, cancel=None):
         seen["prefix"] = Path(prefix)
         return contextlib.nullcontext()
 

@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """#2045: the Sandbox's hidden home folder is a small in-memory disk, and Yostar's in-game
 downloader reads its free space as the game's. Azur Promilia stops at "Disk space
-insufficient". Until the Sandbox reports the real free space, the Yostar games whose own
-downloader checks it start with the Sandbox off. A player who turned it on keeps it on.
+insufficient", and Zenless Zone Zero's resource download asks to free up space the disk has.
+Until the Sandbox reports the real free space, the games whose own downloader checks it start
+with the Sandbox off. A player who turned it on keeps it on.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from _backend_helpers import make_context
 
 from nadare.core import backends, gamesandbox
 
-OFF_BY_DEFAULT = ("azurpromilia-jp-yostar", "hbr-yostar", "stellasora-yostar")
+OFF_BY_DEFAULT = ("azurpromilia-jp-yostar", "hbr-yostar", "stellasora-yostar", "direct-zzz")
 
 
 @pytest.fixture

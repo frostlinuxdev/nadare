@@ -177,3 +177,52 @@ def test_a_link_named_like_a_session_folder_is_removed_not_followed(tmp_path):
     hosts.private_workdir(stage)
     assert not (stage / "session-link").is_symlink()
     assert victim.exists()
+
+
+def test_nikke_session_cap_scans_newest_200_and_ignores_non_session_entries(tmp_path):
+    root, profiles = _profiles(tmp_path)
+    stage = Path(profiles["nikke"]["prefix"]).joinpath(*STAGE)
+    base_mtime = 1_700_000_000
+
+    # Non-session entries sorting before "session-" must not consume cap slots.
+    _touch(stage / "00-before" / "session.json")
+    _touch(stage / "aaa-file.txt", "noise")
+    _touch(stage / "helpers" / "session.json")
+
+    expected: list[Path] = []
+    for i in range(201):
+        run_dir = stage / f"session-{i:03d}"
+        sf = _touch(run_dir / "session.json")
+        os.utime(run_dir, (base_mtime + i * 10, base_mtime + i * 10))
+        if i >= 1:
+            expected.append(sf)
+
+    found = sessionfiles.find_leftovers(profiles, root)
+    assert len(found) == 200
+    assert (stage / "session-000" / "session.json") not in found
+    assert (stage / "session-200" / "session.json") in found
+    assert sorted(found) == sorted(expected)
+
+
+def test_nikke_session_cap_excludes_non_dir_and_symlink_session_entries_before_capping(tmp_path):
+    root, profiles = _profiles(tmp_path)
+    stage = Path(profiles["nikke"]["prefix"]).joinpath(*STAGE)
+    base_mtime = 1_700_000_000
+
+    expected: list[Path] = []
+    for i in range(200):
+        run_dir = stage / f"session-b{i:03d}"
+        expected.append(_touch(run_dir / "session.json"))
+        os.utime(run_dir, (base_mtime + i * 10, base_mtime + i * 10))
+
+    # A file and a symlink named session-* (early name, newest mtime) must not take cap slots.
+    non_dir = _touch(stage / "session-aaa-file", "not a dir")
+    os.utime(non_dir, (base_mtime + 5_000, base_mtime + 5_000))
+
+    outside = _touch(tmp_path / "outside" / "session.json")
+    link = stage / "session-aaa-link"
+    os.symlink(outside.parent, link)
+    os.utime(link, (base_mtime + 6_000, base_mtime + 6_000), follow_symlinks=False)
+
+    found = sessionfiles.find_leftovers(profiles, root)
+    assert sorted(found) == sorted(expected)

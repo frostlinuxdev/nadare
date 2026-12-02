@@ -95,6 +95,9 @@ def _has_app_manifest(app_id: str) -> bool:
 APPEAR_TIMEOUT = 60.0
 APPEAR_POLL = 1.0
 RUNNING_POLL = 2.0
+#: Empty polls in a row before the game counts as ended: a two-stage launcher's hand-over or one
+#: failed host listing in the Flatpak is a gap, not the end (audit 11-30, P10 F5).
+GONE_POLLS = 3
 #: Patched by the tests.
 _monotonic = time.monotonic
 _sleep = time.sleep
@@ -409,10 +412,12 @@ class SteamBackend(GamePidsMixin, GameBackend):
                 return 0
             _sleep(APPEAR_POLL)
         self.ctx.emit(Event("step", "Steam: the game is running"))
+        empty = 0
         while True:
             _sleep(RUNNING_POLL)
             cancel.raise_if_cancelled()
-            if not self._matching_pids(app_id):
+            empty = 0 if self._matching_pids(app_id) else empty + 1
+            if empty >= GONE_POLLS:
                 return 0
 
     def stop(self) -> None:

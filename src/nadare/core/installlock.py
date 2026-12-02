@@ -50,9 +50,38 @@ def hold(
                 log.warning("file locking is unsupported on %s: %s", lock_path, exc)
             else:
                 raise (busy or error)(message) from None
-        yield
+        folder_fd = _folder_lock(resolved, busy or error, message)
+        try:
+            yield
+        finally:
+            if folder_fd is not None:
+                os.close(folder_fd)
     finally:
         os.close(fd)
+
+
+def _folder_lock(folder: Path, busy: type[Exception], message: str) -> int | None:
+    """Also lock the game folder itself: the one thing every build sees (P09 F1).
+
+    The state-dir lock above is per build: the Flatpak's ``$XDG_STATE_HOME`` is under
+    ``~/.var/app``, so it and an AppImage syncing the same folder never met. ``flock`` on the
+    folder's own descriptor leaves no file behind. A folder not made yet or not readable is
+    skipped; the state-dir lock still holds.
+    """
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        log.debug("no folder lock on %s: %s", folder, exc)
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if process.flock_unavailable(exc):
+            log.warning("file locking is unsupported in %s: %s", folder, exc)
+            return fd
+        os.close(fd)
+        raise busy(message) from None
+    return fd
 
 
 __all__ = ["hold"]

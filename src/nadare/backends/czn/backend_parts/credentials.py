@@ -103,18 +103,25 @@ def _read_keyring(profile: str) -> dict[str, str] | None:
     }
 
 
-def _keyring_credential(profile: str) -> dict[str, str] | None:
+def _keyring_credential_checked(profile: str) -> tuple[dict[str, str] | None, bool]:
+    """The persisted credential, and True when the keyring could not be read.
+
+    A locked/unavailable keyring is transient: it reports "no credential" now but is not
+    cached, so a later poll or launch reads again once it unlocks (#2090).
+    """
     with _LIVE_LOCK:
         if profile in _KEYRING_CACHE:
-            return _KEYRING_CACHE[profile]
+            return _KEYRING_CACHE[profile], False
     try:
         cred = _read_keyring(profile)
     except SecretStoreError:
-        # A locked/unavailable keyring is transient: report "no credential" now
-        # but do not cache it, so a later poll can retry once it unlocks.
-        return None
+        return None, True
     with _LIVE_LOCK:
-        return _KEYRING_CACHE.setdefault(profile, cred)
+        return _KEYRING_CACHE.setdefault(profile, cred), False
+
+
+def _keyring_credential(profile: str) -> dict[str, str] | None:
+    return _keyring_credential_checked(profile)[0]
 
 
 def _profile_slug(name: str) -> str:
@@ -245,6 +252,10 @@ class CredentialsMixin:
         every call, so the first read is cached for the life of the process.
         """
         return _keyring_credential(self.ctx.name)
+
+    def _load_credential_checked(self) -> tuple[dict[str, str] | None, bool]:
+        """Like :meth:`_load_credential`, plus True when the keyring could not be read."""
+        return _keyring_credential_checked(self.ctx.name)
 
     def _save_credential(self, refresh_token: str, member_no: str | None) -> None:
         """Keep the live session in memory; persist only if remember is on.

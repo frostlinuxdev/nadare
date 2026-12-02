@@ -19,6 +19,35 @@ HAOPLAY_FLEX_URL = "https://gf2-launcher-intl.haoplay.com/flexible_config"
 DATA_DIR = "GF2_Exilium_Data/LocalCache/Data/"
 ARCHIVE_NAME = "GF2_Exilium_Origin.zip"
 
+#: The voice languages Sunborn's launcher offers, as their ``.gf`` file name prefix (#2080).
+_VOICE_PREFIXES = {"cn": "CN", "jp": "JP", "kr": "KR"}
+#: Sunborn's own launcher defaults to Japanese; most players outside CN use it.
+DEFAULT_VOICE = "jp"
+
+
+def voice_of(value: object) -> str:
+    """The voice language ``value`` names, or ``""`` when it is not one the game ships.
+
+    ``""`` means no filtering: every voice is downloaded, as before #2080, so a hand-edited
+    or newer value can never leave the game without the voice the player had.
+    """
+    text = str(value or "").strip().lower()
+    return text if text in _VOICE_PREFIXES else ""
+
+
+def _voice_prefix(name: str) -> str | None:
+    """The voice pack a ``.gf`` archive belongs to; ``None`` for every other file.
+
+    Voice archives are named ``CN…``/``JP…``/``KR…`` plus a hash; the shared SFX/BGM
+    archives have no prefix and are downloaded with every language. A hash is lowercase hex,
+    so its first two letters can never spell a voice prefix.
+    """
+    base = name.rsplit("/", 1)[-1]
+    if not base.lower().endswith(".gf"):
+        return None
+    prefix = base[:2].upper()
+    return prefix if prefix in _VOICE_PREFIXES.values() else None
+
 
 def _loads(data: bytes | str, what: str) -> dict[str, Any]:
     try:
@@ -56,7 +85,13 @@ def resolve(
     flex_url: str = FLEX_URL,
     game_tag: str = "gfl2",
     client_only: bool = False,
+    voice: str = DEFAULT_VOICE,
 ) -> directdl.Plan:
+    """One plan for ``game_tag``: the client, the shared files and one voice language.
+
+    ``voice`` is ``cn``, ``jp`` or ``kr``; a value the game does not ship downloads every
+    voice (the behaviour before #2080), so an old or hand-edited setting still gets a voice.
+    """
     fetch = fetch or default_fetch
     doc = _loads(fetch(flex_url, None), "flexible config")
     if "code" in doc and str(doc["code"]) != "0":
@@ -85,6 +120,7 @@ def resolve(
     version_data = b"" if client_only else fetch(version_url, None)
 
     files: list[directdl.RemoteFile] = []
+    rows: list[tuple[str, str, str, str]] = []
     for line in version_data.decode("utf-8", "replace").splitlines():
         line = line.strip()
         if not line or "#" not in line:
@@ -92,7 +128,19 @@ def resolve(
         parts = line.split("#")
         if len(parts) < 4:
             raise directdl.DirectError(f"malformed Version.txt line: {line!r}")
-        name, md5, size, ver = parts[0], parts[1], parts[2], parts[3]
+        rows.append((parts[0], parts[1], parts[2], parts[3]))
+
+    wanted = _VOICE_PREFIXES.get(voice_of(voice), "")
+    if wanted:
+        prefixes = [_voice_prefix(name) for name, _md5, _size, _ver in rows]
+        if wanted in prefixes:  # this build lists the pack: drop the other two
+            rows = [
+                row
+                for row, prefix in zip(rows, prefixes, strict=True)
+                if prefix in (None, wanted)
+            ]
+
+    for name, md5, size, ver in rows:
         rel = name.removeprefix("{0}/").lstrip("/")
         dest = directdl.safe_relative_path(DATA_DIR + "AssetBundles_Windows/" + rel)
         url = _join(cdn, "AssetBundles_Windows", ver, quote(rel, safe="/"))
@@ -135,6 +183,6 @@ def resolve(
     )
 
 
-def resolve_haoplay(fetch: Fetch | None = None) -> directdl.Plan:
+def resolve_haoplay(fetch: Fetch | None = None, *, voice: str = DEFAULT_VOICE) -> directdl.Plan:
     """The Haoplay global build: the client and the full game data, from Haoplay's CDN."""
-    return resolve(fetch, flex_url=HAOPLAY_FLEX_URL, game_tag="gfl2-haoplay")
+    return resolve(fetch, flex_url=HAOPLAY_FLEX_URL, game_tag="gfl2-haoplay", voice=voice)

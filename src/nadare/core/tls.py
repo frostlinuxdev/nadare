@@ -21,6 +21,10 @@ import ssl
 import urllib.request
 from collections.abc import Callable, Iterable
 
+from .logging import get_logger
+
+_log = get_logger("tls")
+
 #: Hosts that serve a certificate chain the public Web PKI should reject. A
 #: distro image (or an enterprise proxy) that accepts one of these has a forged
 #: root in its CA store, which would also let a MITM sign Nadare's index data.
@@ -122,8 +126,10 @@ def setup() -> str | None:
     replace the pinned CA list (it also leaks into game processes). Only a build
     without ``certifi`` falls back to :func:`ensure_ca_bundle`.
     """
-    if os.environ.get("NADARE_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE") or os.environ.get(
-        "SSL_CERT_DIR"
+    if (
+        os.environ.get("NADARE_CA_BUNDLE")
+        or os.environ.get("SSL_CERT_FILE")
+        or os.environ.get("SSL_CERT_DIR")
     ):
         return None
     try:
@@ -163,11 +169,18 @@ def _env_signature() -> tuple[str | None, str | None, str | None]:
     )
 
 
+#: ``ca_source()`` when ``NADARE_CA_BUNDLE`` is set but cannot be read: nothing is trusted.
+UNREADABLE_BUNDLE = "NADARE_CA_BUNDLE (unreadable)"
+
+
 def _resolve_source() -> tuple[str, str | None]:
     """(``ca_source`` name, CA file or ``None``) for the current environment."""
     bundle = os.environ.get("NADARE_CA_BUNDLE")
-    if bundle and os.path.isfile(bundle):
-        return "NADARE_CA_BUNDLE", bundle
+    if bundle:
+        if os.path.isfile(bundle) and os.access(bundle, os.R_OK):
+            return "NADARE_CA_BUNDLE", bundle
+        # The player named the only CAs to trust: never widen that to another store (P08 F9).
+        return UNREADABLE_BUNDLE, bundle
     if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
         return "environment", None
     try:
@@ -189,8 +202,8 @@ def ca_source() -> str:
 def ssl_context() -> ssl.SSLContext:
     """A verified ``SSLContext`` for Nadare's own HTTPS requests.
 
-    Precedence: ``NADARE_CA_BUNDLE`` (an existing PEM file), then an explicit
-    ``SSL_CERT_FILE``/``SSL_CERT_DIR`` (OpenSSL honours those), then the pinned
+    Precedence: ``NADARE_CA_BUNDLE`` (a set one that cannot be read trusts nothing), then an
+    explicit ``SSL_CERT_FILE``/``SSL_CERT_DIR`` (OpenSSL honours those), then the pinned
     ``certifi`` bundle, then the system store (with :func:`ensure_ca_bundle`).
     The result is cached per environment signature.
     """
@@ -200,6 +213,15 @@ def ssl_context() -> ssl.SSLContext:
         return cached
 
     source, cafile = _resolve_source()
+    if source == UNREADABLE_BUNDLE:
+        _log.warning(
+            "NADARE_CA_BUNDLE=%s cannot be read: HTTPS trusts no certificate until it is fixed "
+            "or unset",
+            cafile,
+        )
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # verifies, with no CA: every site fails
+        _CONTEXT_CACHE[signature] = context
+        return context
     if source in ("NADARE_CA_BUNDLE", "certifi"):
         context = ssl.create_default_context(cafile=cafile)
     elif source == "environment":
@@ -226,4 +248,3 @@ def urlopen(
     There is no retry without it: that would quietly trust the system store instead.
     """
     return urllib.request.urlopen(url, timeout=timeout, context=context)  # noqa: S310
-

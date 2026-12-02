@@ -22,12 +22,13 @@ import hashlib
 import os
 import shlex
 import shutil
+import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from . import atomicfile, paths
+from . import atomicfile, paths, process, sandbox
 from .backends import BackendError
 
 #: The client command when the profile does not name one.
@@ -68,8 +69,79 @@ def _is_client_process(entry: Path, argv: list[str]) -> bool:
     return (bool(argv) and _is_client(argv)) or _comm(entry) == "steam"
 
 
-def steam_pids(*, proc_root: str | os.PathLike[str] = "/proc") -> list[int]:
-    """PIDs of this user's Steam client (or helpers); empty when it is closed."""
+@dataclass(frozen=True)
+class HostProcess:
+    """One of this user's processes on the host, as ``ps`` described it inside the Flatpak."""
+
+    pid: int
+    comm: str
+    argv: tuple[str, ...]
+
+
+def host_processes(*, run=None) -> list[HostProcess] | None:
+    """This user's host processes from inside Nadare's Flatpak; ``None`` when the listing fails.
+
+    The sandbox's ``/proc`` holds only its own processes, so a Steam on the host is invisible
+    there (#2019). ``ps`` on the host lists it; a failed spawn, a non-zero exit or a timeout is
+    reported as ``None`` (unknown), never as "nothing runs".
+    """
+    argv = [
+        "flatpak-spawn",
+        "--host",
+        "ps",
+        "-ww",
+        "-U",
+        str(os.getuid()),
+        "-o",
+        "pid=,comm=,args=",
+    ]
+    run = run or subprocess.run
+    try:
+        result = run(
+            argv,
+            env=process.child_environ(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if result.returncode != 0:
+        return None
+    found: list[HostProcess] = []
+    for line in (result.stdout or "").splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        args = parts[2].split() if len(parts) > 2 else []
+        found.append(HostProcess(int(parts[0]), parts[1], tuple(args)))
+    return found
+
+
+def _list_host_procs(proc_root: str | os.PathLike[str]) -> bool:
+    """Whether the host's process table must be asked (default ``/proc`` inside the Flatpak)."""
+    return str(proc_root) == "/proc" and sandbox.in_flatpak()
+
+
+def _host_steam_pids(*, run=None) -> list[int] | None:
+    """The host's Steam client PIDs inside the Flatpak; ``None`` when the listing failed."""
+    found = host_processes(run=run)
+    if found is None:
+        return None
+    return sorted(
+        item.pid for item in found if item.comm == "steam" or _is_client(list(item.argv))
+    )
+
+
+def steam_pids(*, proc_root: str | os.PathLike[str] = "/proc", run=None) -> list[int]:
+    """PIDs of this user's Steam client (or helpers); empty when it is closed.
+
+    Inside the Flatpak the host's process table is asked instead (a failed listing finds
+    nothing, so nobody signals PIDs it could not verify).
+    """
+    if _list_host_procs(proc_root):
+        return _host_steam_pids(run=run) or []
     me = os.getpid()
     uid = os.getuid()
     found: list[int] = []
@@ -91,8 +163,15 @@ def steam_pids(*, proc_root: str | os.PathLike[str] = "/proc") -> list[int]:
     return sorted(found)
 
 
-def steam_running(*, proc_root: str | os.PathLike[str] = "/proc") -> bool:
-    """Whether the Steam client is running (edit ``config.vdf`` only when it is not)."""
+def steam_running(*, proc_root: str | os.PathLike[str] = "/proc", run=None) -> bool:
+    """Whether the Steam client is running (edit ``config.vdf`` only when it is not).
+
+    Inside the Flatpak a host listing that cannot be read counts as running: a writer then
+    refuses safely instead of editing files under a client it could not see.
+    """
+    if _list_host_procs(proc_root):
+        pids = _host_steam_pids(run=run)
+        return True if pids is None else bool(pids)
     return bool(steam_pids(proc_root=proc_root))
 
 

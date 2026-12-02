@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import process, steamfix, steamtools, steamwayland, umu
+from . import process, steamfix, steamtools, steamwayland, umu, umucheck
 from .backends import BackendError
 from .events import Cancelled
 from .steamtools import CompatEntry
@@ -413,6 +413,7 @@ def umu_run_command(
     env["PROTONPATH"] = str(Path(proton).parent)
     env["GAMEID"] = "umu-0"
     umu.prepare_runtime(str(umu_run), env)
+    umucheck.refuse_if_changed(env)  # never run a runtime a sandboxed game changed (#2094)
     env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = str(client_path)
     log.info("WebView2 installer: running through umu %s", umu_run)
     return argv, process.sanitize_game_env(env)

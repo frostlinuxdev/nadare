@@ -12,6 +12,7 @@ def test_a_stop_request_made_after_the_release_is_not_deleted(tmp_path, monkeypa
     class Fcntl:
         LOCK_EX = real.LOCK_EX
         LOCK_UN = real.LOCK_UN
+        LOCK_NB = real.LOCK_NB
 
         @staticmethod
         def flock(fd, operation):

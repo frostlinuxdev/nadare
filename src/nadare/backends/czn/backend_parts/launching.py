@@ -341,7 +341,7 @@ class LaunchingMixin:
         """Inside the Flatpak, let other Nadare instances see this launch and ask it to stop."""
         if not sandbox.in_flatpak():
             return contextlib.nullcontext()
-        return runlock.guard(self.prefix(), self._stop_from_elsewhere)
+        return runlock.guard(self.prefix(), self._stop_from_elsewhere, cancel=self.ctx.cancel)
 
     def _stop_from_elsewhere(self) -> None:
         """Another window asked to stop the game: end its processes, then the wait.

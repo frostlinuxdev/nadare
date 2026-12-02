@@ -74,7 +74,8 @@ def test_the_launch_stays_open_until_the_game_has_started_and_ended(
     monkeypatch.setattr(steam_backend, "stream", lambda *a, **k: 0)  # Steam hands over, exits 0
     seen = _scripted(monkeypatch, backend, [[], [], [], [42], [42], [42], [42], []])
     assert backend.launch() == 0
-    assert len(seen) == 8  # the launch did not end before the game had come and gone
+    # the launch did not end before the game had come and gone (plus the grace polls, P10 F5)
+    assert len(seen) == 7 + steam_backend.GONE_POLLS
     texts = [e.message for e in events]
     assert any("running" in t.lower() for t in texts)
     assert not any("without starting" in t for t in texts)

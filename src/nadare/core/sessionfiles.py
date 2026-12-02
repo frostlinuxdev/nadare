@@ -32,11 +32,33 @@ def _is_plain_file(path: Path) -> bool:
         return False
 
 
-def _is_plain_dir(path: Path) -> bool:
+def _plain_dir_mtime(path: Path) -> int | None:
     try:
-        return stat.S_ISDIR(path.lstat().st_mode)
+        st = path.lstat()
     except OSError:
-        return False
+        return None
+    return st.st_mtime_ns if stat.S_ISDIR(st.st_mode) else None
+
+
+def _is_plain_dir(path: Path) -> bool:
+    return _plain_dir_mtime(path) is not None
+
+
+def _nikke_run_dirs(stage: Path) -> list[Path]:
+    """Return up to ``_MAX_RUN_DIRS`` newest ``session-*`` directories in ``stage``."""
+    try:
+        entries = list(stage.iterdir())
+    except OSError:
+        return []
+    candidates: list[tuple[int, Path]] = []
+    for entry in entries:
+        if not entry.name.startswith("session-"):
+            continue
+        mtime = _plain_dir_mtime(entry)
+        if mtime is not None:
+            candidates.append((mtime, entry))
+    candidates.sort(key=lambda item: (item[0], item[1].name), reverse=True)
+    return [run for _, run in candidates[:_MAX_RUN_DIRS]]
 
 
 def _session_files_in(folder: Path) -> list[Path]:
@@ -61,13 +83,8 @@ def find_leftovers(profiles: Mapping[str, Any], profiles_root: Path) -> list[Pat
         # Every part down to the stage must be a real folder: a link is not followed.
         if not all(_is_plain_dir(Path(prefix).joinpath(*_NIKKE_STAGE[:i])) for i in range(5)):
             continue
-        try:
-            runs = sorted(stage.iterdir())[:_MAX_RUN_DIRS]
-        except OSError:
-            continue
-        for run in runs:
-            if run.name.startswith("session-"):
-                found += _session_files_in(run)
+        for run in _nikke_run_dirs(stage):
+            found += _session_files_in(run)
     return found
 
 

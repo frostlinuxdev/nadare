@@ -195,10 +195,18 @@ class RemovalMixin:
         from ...core import removal
 
         # The worker deletes files but cannot persist the profile change, so make
-        # sure that final save can succeed before anything irreversible happens.
+        # sure that final save can succeed before anything irreversible happens. The same
+        # save records the folders about to go, so an Uninstall cut short by a crash shows
+        # as unfinished and can be finished (audit 11-30, #2010).
         try:
             with self.config.locked():
-                self.config.save()
+                if profile in self.config.profiles:
+                    removal.record_pending(self.config, profile, delete_trees or ())
+                try:
+                    self.config.save()
+                except OSError:
+                    removal.clear_pending(self.config, profile)
+                    raise
         except OSError as exc:
             title = self._game_title(profile)
             self._set_side_status(f"Could not remove {title}: {exc}")
@@ -243,6 +251,7 @@ class RemovalMixin:
         if self._removal_changed_nothing(result):
             # Refused up front (the game runs, another Nadare command holds it): the game is
             # exactly as it was, so a paused download and its page state stay (round 1 low).
+            self._forget_pending_removal(profile)
             if profile == self._current_profile:
                 self.game.fail("Not removed: nothing was deleted.", quiet=True)
             self._restore_paused_page(profile)
@@ -295,6 +304,21 @@ class RemovalMixin:
 
             after_removal(self, self.config, removed_kind)
 
+    def _forget_pending_removal(self, profile: str) -> None:
+        """Nothing was deleted: the record saved before the worker started is not true."""
+        from ...core import removal
+
+        try:
+            with self.config.locked():
+                if "removal_pending" not in (self.config.profiles.get(profile) or {}):
+                    return
+                removal.clear_pending(self.config, profile)
+                self.config.save()
+        except OSError:
+            # Kept on disk: the game page lists only recorded folders that still exist, and
+            # the next Uninstall writes it afresh.
+            pass
+
     def _on_remove_failed(self, profile: str, message: str) -> None:
         self._busy.pop(profile, None)
         if profile == self._current_profile:
@@ -302,6 +326,7 @@ class RemovalMixin:
         # Only the profile-lock refusal comes before any deletion (round 6: a shortcut that
         # cannot be written fails after the trees went).
         if message == process.OPERATION_BUSY.format(name=profile):
+            self._forget_pending_removal(profile)
             self._restore_paused_page(profile)
         title = self._game_title(profile)
         self._set_side_status(f"Could not remove {title}")

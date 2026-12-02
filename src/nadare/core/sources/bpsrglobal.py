@@ -5,9 +5,11 @@
 The publisher serves three plain text files under ``https://pc-download.playbpsr.com/apj_obt/``:
 
 * ``branch.txt`` names the active release tree (``<tree>=release``);
-* ``<tree>/last/verlist.txt`` gives the current version and the MD5 of ``md5list.txt``;
-* ``<tree>/last/md5list.txt`` lists every installed file as ``md5,size,path`` (some rows append
-  ``patch_md5,patch_size`` for optional diffs, which Nadare ignores).
+* ``<tree>/last/verlist.txt`` gives the current version, the MD5 of ``md5list.txt``, and the
+  version chain used to identify single-hop updates;
+* ``<tree>/last/md5list.txt`` lists every installed file as ``md5,size,path`` (changed files
+  append ``patch_md5,patch_size`` for per-file ``HDIFF13&zlib`` diffs at
+  ``<tree>/<version>/patches/<path>.hdiff``, applied via :mod:`nadare.core.lastdiff`, #2115).
 
 Fresh installs download ``<tree>/<version>/game_mini.zip`` (unwrapped without its leading
 ``game_mini/`` folder); updates, verifies and repairs use the complete per-file manifest at
@@ -20,9 +22,11 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
 from urllib.parse import quote, urlsplit
 
-from .. import directdl
+from .. import directdl, lastdiff
 from . import Fetch, default_fetch
 
 HOST = "pc-download.playbpsr.com"
@@ -30,6 +34,8 @@ BASE_URL = f"https://{HOST}/apj_obt"
 BRANCH_URL = f"{BASE_URL}/branch.txt"
 EXE = "BPSR.exe"
 ZIP_PREFIX = "game_mini/"
+#: Key in ``Plan.extra``: 5-column ``md5list.txt`` patch entries before binding to local md5s.
+PATCHES_EXTRA_KEY = "hdiff_patches"
 
 _TREE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _VERSION = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
@@ -108,11 +114,44 @@ def parse_verlist(raw: bytes) -> tuple[str, str]:
     return version, md5_hex.lower()
 
 
-def parse_md5list(raw: bytes, *, file_base: str) -> tuple[tuple[directdl.RemoteFile, ...], int]:
-    """Parse ``md5list.txt`` into per-file :class:`~nadare.core.directdl.RemoteFile` items."""
+@dataclass(frozen=True)
+class PatchEntry:
+    """One 5-column ``md5list.txt`` patch entry before binding to the previous version's md5."""
+
+    path: str
+    new_md5: str
+    new_size: int
+    patch: directdl.RemoteFile
+
+
+def parse_verlist_prev(raw: bytes, version: str) -> str | None:
+    """Return the version immediately before ``version`` in ``verlist.txt`` col 3, or ``None``."""
+    text = _decode(raw, "verlist.txt")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    parts = lines[0].split(",")
+    if len(parts) < 3:
+        return None
+    chain = [token.strip() for token in parts[2].split("|") if token.strip()]
+    if not chain or not all(_VERSION.fullmatch(token) for token in chain):
+        return None
+    try:
+        index = chain.index(version)
+    except ValueError:
+        return None
+    return chain[index - 1] if index > 0 else None
+
+
+def _parse_md5list(
+    raw: bytes, *, file_base: str, patch_base: str | None = None
+) -> tuple[tuple[directdl.RemoteFile, ...], int, tuple[PatchEntry, ...]]:
+    """Parse ``md5list.txt`` into file entries and (when ``patch_base`` is set) patch entries."""
     text = _decode(raw, "md5list.txt")
     base = file_base.rstrip("/")
+    pbase = patch_base.rstrip("/") if patch_base is not None else None
     files: list[directdl.RemoteFile] = []
+    patches: list[PatchEntry] = []
     seen: set[str] = set()
     total_bytes = 0
     for line in text.splitlines():
@@ -134,16 +173,90 @@ def parse_md5list(raw: bytes, *, file_base: str) -> tuple[tuple[directdl.RemoteF
         if key in seen:
             raise directdl.DirectError(f"bpsr: {path!r} is listed twice")
         seen.add(key)
-        url = f"{base}/{quote(path, safe='/')}"
+        quoted = quote(path, safe="/")
+        url = f"{base}/{quoted}"
         if not url_allowed(url):
             raise directdl.DirectError(f"bpsr: disallowed file URL {url!r}")
-        files.append(directdl.RemoteFile(path=path, url=url, size=size, md5=md5_raw.lower()))
+        md5_lower = md5_raw.lower()
+        files.append(directdl.RemoteFile(path=path, url=url, size=size, md5=md5_lower))
         total_bytes += size
+        if len(parts) == 5 and pbase is not None:
+            patch_md5_raw, patch_size_raw = parts[3].strip(), parts[4].strip()
+            if (
+                _MD5.fullmatch(patch_md5_raw)
+                and patch_size_raw.isascii()
+                and patch_size_raw.isdigit()
+            ):
+                patch_size = int(patch_size_raw)
+                patch_url = f"{pbase}/{quoted}.hdiff"
+                if patch_size > 0 and url_allowed(patch_url):
+                    patches.append(
+                        PatchEntry(
+                            path=path,
+                            new_md5=md5_lower,
+                            new_size=size,
+                            patch=directdl.RemoteFile(
+                                path=f"patches/{path}.hdiff",
+                                url=patch_url,
+                                size=patch_size,
+                                md5=patch_md5_raw.lower(),
+                            ),
+                        )
+                    )
     if not files:
         raise directdl.DirectError("bpsr: md5list.txt lists no files")
     if EXE.lower() not in seen:
         raise directdl.DirectError(f"bpsr: md5list.txt has no {EXE}")
-    return tuple(files), total_bytes
+    return tuple(files), total_bytes, tuple(patches)
+
+
+def parse_md5list(raw: bytes, *, file_base: str) -> tuple[tuple[directdl.RemoteFile, ...], int]:
+    """Parse ``md5list.txt`` into per-file :class:`~nadare.core.directdl.RemoteFile` items."""
+    files, total_bytes, _patches = _parse_md5list(raw, file_base=file_base)
+    return files, total_bytes
+
+
+def patch_rows(
+    plan: directdl.Plan,
+    prev_md5s: Mapping[str, str],
+    *,
+    installed: str | None = None,
+) -> tuple[lastdiff.Row, ...]:
+    """Bind a plan's ``.hdiff`` entries to the installed version's recorded file md5s (#2115).
+
+    Returns an empty tuple when ``installed`` is not the single-hop predecessor named in
+    ``verlist.txt``, or when no previous md5s are known; the whole-file sync then runs as usual.
+    """
+    extra = plan.extra if isinstance(plan.extra, Mapping) else {}
+    entries = extra.get(PATCHES_EXTRA_KEY)
+    if not entries or not prev_md5s:
+        return ()
+    prev_version = extra.get("prev_version")
+    if installed is not None and (not isinstance(prev_version, str) or installed != prev_version):
+        return ()
+    by_path = {
+        path.lower(): digest.lower()
+        for path, digest in prev_md5s.items()
+        if isinstance(path, str) and isinstance(digest, str) and _MD5.fullmatch(digest)
+    }
+    rows: list[lastdiff.Row] = []
+    for entry in entries:
+        if not isinstance(entry, PatchEntry):
+            continue
+        old_md5 = by_path.get(entry.path.lower())
+        if old_md5 is None:
+            continue
+        rows.append(
+            lastdiff.Row(
+                path=entry.path,
+                new_md5=entry.new_md5,
+                new_size=entry.new_size,
+                old_md5=old_md5,
+                old_size=None,
+                patch=entry.patch,
+            )
+        )
+    return tuple(rows)
 
 
 def resolve(fetch: Fetch | None = None) -> directdl.Plan:
@@ -152,23 +265,32 @@ def resolve(fetch: Fetch | None = None) -> directdl.Plan:
     tree = parse_branch(get(BRANCH_URL, None))
     ver_raw = get(f"{BASE_URL}/{tree}/last/verlist.txt", None)
     version, expected_md5 = parse_verlist(ver_raw)
+    prev_version = parse_verlist_prev(ver_raw, version)
     md5list_raw = get(f"{BASE_URL}/{tree}/last/md5list.txt", None)
     if hashlib.md5(md5list_raw).hexdigest() != expected_md5:
         raise directdl.DirectError("bpsr: md5list.txt hash does not match verlist.txt")
     file_base = f"{BASE_URL}/{tree}/{version}/game_mini"
-    files, total_bytes = parse_md5list(md5list_raw, file_base=file_base)
+    patch_base = f"{BASE_URL}/{tree}/{version}/patches"
+    files, total_bytes, patches = _parse_md5list(
+        md5list_raw, file_base=file_base, patch_base=patch_base
+    )
     archive_url = f"{BASE_URL}/{tree}/{version}/game_mini.zip"
+    extra: dict[str, Any] = {
+        "tree": tree,
+        "archive_url": archive_url,
+        "total_bytes": total_bytes,
+    }
+    if prev_version is not None:
+        extra["prev_version"] = prev_version
+    if patches:
+        extra[PATCHES_EXTRA_KEY] = patches
     return directdl.Plan(
         game_tag="bpsr",
         version=version,
         files=files,
         exe=EXE,
         redirect_allowed=url_allowed,
-        extra={
-            "tree": tree,
-            "archive_url": archive_url,
-            "total_bytes": total_bytes,
-        },
+        extra=extra,
     )
 
 

@@ -108,7 +108,13 @@ class StatusMixin:
             self.kicker.setText("GAME")
         # Only "now playing" says something; the other two just repeat the page.
         self.kicker.setVisible(playing)
-        self._set_badge(shown, facts.message)
+        if self._busy_op is None or shown == "error":
+            # A status probe cancelled when an operation started can still deliver its
+            # result; the busy pill says what is happening now and must stay until the
+            # operation ends (#2068). A failure is not an idle state: it still takes the
+            # pill at once (a failed launch must drop PLAYING), and so does the rest of
+            # the page.
+            self._set_badge(shown, facts.message)
         data = facts.extensions
         download = data.get("version_kind") == "download"
         version = _version_text(facts.version, download=download)

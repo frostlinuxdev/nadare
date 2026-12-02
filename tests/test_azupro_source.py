@@ -103,6 +103,9 @@ class FakeYostar:
             }
         elif url.endswith("/api/launcher/operations/resource"):
             payload = {"data": {"operations_banner_list": []}}
+        elif url.endswith("/api/launcher/advanced/game/download/cdn"):
+            # No backup CDN this run: the manifest keeps its single base URL.
+            payload = {"data": {}}
         else:  # pragma: no cover - a new request means the test must grow
             raise AssertionError(f"unexpected URL: {url}")
         return json.dumps(payload).encode()

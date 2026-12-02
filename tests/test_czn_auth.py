@@ -1189,3 +1189,31 @@ def test_qr_signin_fails_on_an_http_error_without_a_code(authmod, monkeypatch):
     )
     with pytest.raises(RuntimeError, match="HTTP 401"):
         stove.signin_qr("sess")
+
+
+def test_game_check_names_maintenance(authmod, monkeypatch):
+    """STOVE answers 503100 while the game is under maintenance (#2090)."""
+    message = "점검 중이므로 게임을 실행할 수 없습니다."
+    stove, fake = _stove(
+        authmod, monkeypatch, [FakeResponse({"code": 503100, "message": message})]
+    )
+    stove.launcher_access = "AT"
+    with pytest.raises(authmod.UnderMaintenance) as info:
+        stove.game_check()
+    assert isinstance(info.value, RuntimeError)
+    assert len(fake.calls) == 1
+
+
+def test_main_exits_7_during_maintenance(authmod, monkeypatch, tmp_path):
+    class _Auth:
+        launcher_refresh = "RT"
+
+        def renew(self):
+            pass
+
+        def game_check(self):
+            raise authmod.UnderMaintenance("maintenance")
+
+    monkeypatch.setattr(authmod, "StoveAuth", lambda state: _Auth())
+    monkeypatch.setattr(authmod, "_load_state", lambda: {})
+    assert authmod.main(["token", "--out", str(tmp_path / "s.json")]) == 7

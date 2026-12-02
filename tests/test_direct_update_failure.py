@@ -177,3 +177,15 @@ def test_a_linked_marker_is_not_read(tmp_path, monkeypatch):
     elsewhere.write_text("sync in progress\nupdate from 0.1 to 9.9\n", encoding="utf-8")
     backend._install_marker_path().symlink_to(elsewhere)
     assert backend._interrupted_update() is None
+
+
+def test_the_status_marks_an_interrupted_update_for_the_views(tmp_path, monkeypatch):
+    backend = _backend(tmp_path, installed=True)
+    _killed_mid_update(backend, monkeypatch)
+    assert backend.status().data.get("update_interrupted") is True
+
+
+def test_an_interrupted_fresh_install_is_not_marked_as_an_update(tmp_path, monkeypatch):
+    backend = _backend(tmp_path, installed=False)
+    _killed_mid_update(backend, monkeypatch)
+    assert not backend.status().data.get("update_interrupted")

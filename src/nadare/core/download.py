@@ -500,14 +500,135 @@ def _response_socket(response: Any) -> Any:
     return sock if hasattr(sock, "shutdown") else None
 
 
+#: How long one address may stay pending before the next one is dialled beside it (#2007).
+#: RFC 8305 gives the first family a short head start, so a healthy IPv6 handshake on a long
+#: path is not lost to a slow IPv4 answer, while a dropped family costs a quarter second.
+HAPPY_EYEBALLS_DELAY = 0.25
+#: ``connect_ex`` codes that mean "still in flight", not "this address cannot work".
+_CONNECT_PENDING = frozenset({errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY})
+
+
+def _interleaved_addresses(infos: list[Any]) -> list[Any]:
+    """Resolver answers ordered so the address families alternate (#2007).
+
+    The family of the first answer keeps the first slot (the resolver ranked it best), and
+    every later slot takes the other family in turn: v6, v4, v6, v4. Within a family the
+    resolver's order is kept.
+    """
+    families: list[int] = []
+    for info in infos:
+        if info[0] not in families:
+            families.append(info[0])
+    if len(families) < 2:
+        return list(infos)
+    by_family = {family: [info for info in infos if info[0] == family] for family in families}
+    ordered: list[Any] = []
+    while any(by_family.values()):
+        for family in families:
+            if by_family[family]:
+                ordered.append(by_family[family].pop(0))
+    return ordered
+
+
+def _happy_connect(
+    address: tuple[str, int],
+    limit: float | None,
+    source_address: Any,
+    cancel: Cancel | None,
+) -> socket.socket:
+    """Connect to ``address``, dialling its addresses side by side (#2007).
+
+    A name that announces IPv6 while the network drops it used to cost every new connection
+    the whole timeout before IPv4 was tried: range workers and store calls sat there. The
+    first answer is dialled at once; while it is still pending the next one follows
+    :data:`HAPPY_EYEBALLS_DELAY` later, then the next, across both families. The first socket
+    that connects is returned, with ``limit`` as its timeout, and the others are closed. The
+    whole call is still bounded by ``limit`` and raises ``TimeoutError`` at its end; Stop
+    (:data:`_CANCEL_POLL`) ends the wait too (#1918). Non-blocking sockets plus ``select``
+    keep a pending connect at one fd and no thread. A name lookup itself still runs to the
+    resolver's own timeout.
+    """
+    import select
+
+    _check_cancel(cancel)
+    host, port = address
+    infos = _interleaved_addresses(socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM))
+    if not infos:
+        raise OSError(f"getaddrinfo returned nothing for {host}")
+    deadline = None if limit is None else time.monotonic() + limit
+    pending: list[socket.socket] = []
+    last: BaseException | None = None
+    index = 0
+    next_start = 0.0
+    try:
+        while True:
+            _check_cancel(cancel)
+            now = time.monotonic()
+            while index < len(infos) and (not pending or now >= next_start):
+                family, kind, proto, _name, target = infos[index]
+                index += 1
+                sock: socket.socket | None = None
+                try:
+                    sock = socket.socket(family, kind, proto)
+                    if source_address:
+                        sock.bind(source_address)
+                    sock.setblocking(False)
+                    code = sock.connect_ex(target)
+                except OSError as exc:
+                    # An address this machine cannot even set up (IPv6 switched off, a bind
+                    # that the kernel refuses) must not end the connect: try the next one.
+                    if sock is not None:
+                        sock.close()
+                    last = exc
+                    continue
+                if code == 0:
+                    sock.settimeout(limit)
+                    return sock
+                if code not in _CONNECT_PENDING:
+                    sock.close()
+                    last = OSError(code, os.strerror(code))
+                    continue
+                pending.append(sock)
+                next_start = time.monotonic() + HAPPY_EYEBALLS_DELAY
+            if not pending:
+                if index >= len(infos):
+                    if last is not None:
+                        raise last
+                    raise OSError(f"no address of {host} could be dialled")
+                continue
+            wait = _CANCEL_POLL
+            if index < len(infos):
+                wait = min(wait, max(0.0, next_start - time.monotonic()))
+            if deadline is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("timed out")
+                wait = min(wait, left)
+            # poll, not select: Nadare raises its own file limit (fdlimit), and select()
+            # refuses a descriptor numbered 1024 or higher.
+            poller = select.poll()
+            for item in pending:
+                poller.register(item, select.POLLOUT)
+            done = {fd for fd, _mask in poller.poll(wait * 1000)}
+            for sock in [item for item in pending if item.fileno() in done]:
+                code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                pending.remove(sock)
+                if code == 0:
+                    sock.settimeout(limit)
+                    return sock
+                sock.close()
+                last = OSError(code, os.strerror(code))
+    finally:
+        for sock in pending:
+            sock.close()
+
+
 def _cancellable_connect(cancel: Cancel) -> Callable[..., socket.socket]:
     """A ``socket.create_connection`` that Stop can end while it is still connecting (#1918).
 
-    A host that never answers held ``connect()`` for the whole socket timeout: the socket
-    does not exist for the caller yet, so the read watcher cannot shut it. Here each address
-    is dialled non-blocking and the wait checks the token every :data:`_CANCEL_POLL` seconds.
-    The socket handed back is a normal one with the caller's timeout. (A name lookup itself
-    still runs to the resolver's own timeout.)
+    The dialling is :func:`_happy_connect`, so a token is watched and the host's addresses are
+    tried side by side (#2007). The socket handed back is a normal one with the caller's
+    timeout.
     """
 
     def connect(
@@ -517,60 +638,10 @@ def _cancellable_connect(cancel: Cancel) -> Callable[..., socket.socket]:
         *args: Any,
         **kwargs: Any,
     ) -> socket.socket:
-        _check_cancel(cancel)
-        host, port = address
         limit = None if timeout is socket._GLOBAL_DEFAULT_TIMEOUT else timeout  # type: ignore[attr-defined]
-        last: BaseException | None = None
-        for family, kind, proto, _name, target in socket.getaddrinfo(
-            host, port, 0, socket.SOCK_STREAM
-        ):
-            sock = socket.socket(family, kind, proto)
-            try:
-                if source_address:
-                    sock.bind(source_address)
-                sock.setblocking(False)
-                _wait_connected(sock, target, limit, cancel)
-                sock.settimeout(limit)
-                return sock
-            except BaseException as exc:
-                sock.close()
-                if not isinstance(exc, OSError):
-                    raise  # Stop
-                last = exc
-        if last is not None:
-            raise last
-        raise OSError(f"getaddrinfo returned nothing for {host}")
+        return _happy_connect(address, limit, source_address, cancel)
 
     return connect
-
-
-def _wait_connected(
-    sock: socket.socket, target: Any, limit: float | None, cancel: Cancel
-) -> None:
-    """Finish a non-blocking connect, checking Stop between short waits."""
-    import select
-
-    code = sock.connect_ex(target)
-    if code == 0:
-        return
-    if code not in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY):
-        raise OSError(code, os.strerror(code))
-    deadline = None if limit is None else time.monotonic() + limit
-    while True:
-        if cancel.cancelled:
-            raise _cancelled()
-        wait = _CANCEL_POLL
-        if deadline is not None:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError("timed out")
-            wait = min(wait, left)
-        _r, writable, failed = select.select([], [sock], [sock], wait)
-        if writable or failed:
-            break
-    code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-    if code:
-        raise OSError(code, os.strerror(code))
 
 
 #: The Stop token the current connect watches (#1918). Set by :func:`_watch_connect` around
@@ -601,12 +672,15 @@ def _dial(
     *args: Any,
     **kwargs: Any,
 ) -> socket.socket:
-    """The ``_create_connection`` of Nadare's connections: watched when a Stop token is set."""
+    """The ``_create_connection`` of Nadare's connections (#1918, #2007).
+
+    One implementation with and without a Stop token: every address of the host is dialled
+    side by side, so a dropped family no longer costs the caller its whole timeout.
+    """
     cancel = _DIAL_CANCEL.get()
+    limit = None if timeout is socket._GLOBAL_DEFAULT_TIMEOUT else timeout  # type: ignore[attr-defined]
     try:
-        if cancel is None:
-            return socket.create_connection(address, timeout, source_address, *args, **kwargs)
-        return _cancellable_connect(cancel)(address, timeout, source_address)
+        return _happy_connect(address, limit, source_address, cancel)
     except ServerNotResponding:
         raise
     except TimeoutError as exc:  # the connect itself timed out: say which host (#1919)
@@ -737,6 +811,46 @@ def http_post(
         data=body,
     ) as resp:
         return _read_bounded(resp, url, max_bytes, cancel)
+
+
+def http_range(
+    url: str,
+    start: int,
+    end: int,
+    *,
+    headers: Mapping[str, str] | None = None,
+    timeout: int = DEFAULT_TIMEOUT,
+    redirect_allowed: Callable[[str], bool] | None = None,
+    cancel: Cancel | None = None,
+) -> tuple[bytes, int]:
+    """Fetch inclusive bytes ``start..end`` via HTTP Range; return ``(data, total_size)`` (#2131).
+
+    Refuses any status other than ``206 Partial Content`` or a mismatched ``Content-Range``
+    before reading the body, so a server that ignores ``Range`` never transfers the full object.
+    """
+    if start < 0 or end < start:
+        raise ValueError(f"invalid byte range: {start}-{end}")
+    _check_cancel(cancel)
+    req_headers = dict(headers or {})
+    req_headers["Range"] = f"bytes={start}-{end}"
+    expected = end - start + 1
+    with _watch_connect(cancel), http_open(
+        url, headers=req_headers, timeout=timeout, redirect_allowed=redirect_allowed
+    ) as resp:
+        status = getattr(resp, "status", None)
+        if status != 206:
+            raise DownloadError(
+                f"server did not honour Range (HTTP {status}) for {public_url(url)}"
+            )
+        parsed = _parse_content_range(resp.headers.get("Content-Range", ""))
+        if parsed is None or parsed[0] != start or parsed[1] != end or parsed[2] <= end:
+            raise DownloadError(f"malformed Content-Range for {public_url(url)}")
+        data = _read_bounded(resp, url, expected, cancel)
+        if len(data) != expected:
+            raise DownloadError(
+                f"incomplete range response for {public_url(url)}: {len(data)} of {expected} bytes"
+            )
+        return data, parsed[2]
 
 
 def fetch_json(
@@ -1023,7 +1137,63 @@ def _clear_ranges(part: Path, *, force: bool = False) -> None:
     for path in _range_paths(part, _MAX_RANGE_WORKERS):
         path.unlink(missing_ok=True)
         path.with_name(path.name + ".done").unlink(missing_ok=True)
+    metadata.with_name(metadata.name + ".tmp").unlink(missing_ok=True)
     metadata.unlink(missing_ok=True)
+
+
+def join_room(url: str, size: int | None, range_workers: int | None = None) -> int:
+    """Extra free bytes a download of ``size`` needs beyond the file: one span for a ranged one.
+
+    A ranged download appends its spans to the first one, and each span file goes only after
+    its bytes are in the part file, so for a moment one span exists twice (audit 11-30).
+    """
+    if size is None or size <= RANGE_THRESHOLD or not _pool_can_serve(url):
+        return 0
+    measurement = transfer.current_transfer()
+    count = range_workers if range_workers is not None else getattr(
+        measurement, "range_workers", 4
+    )
+    count = max(1, min(_MAX_RANGE_WORKERS, count))
+    return 0 if count <= 1 else -(-size // count)
+
+
+def _read_range_state(metadata: Path, identity: str) -> tuple[int, int] | None:
+    """``(spans, joined)`` saved for ``identity``, or ``None`` (absent, other, unreadable)."""
+    try:
+        if metadata.is_symlink() or not metadata.is_file():
+            return None
+        state = json.loads(metadata.read_text())
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not isinstance(state, dict) or state.get("identity") != identity:
+        return None
+    spans, joined = state.get("spans"), state.get("joined", 0)
+    if (
+        not isinstance(spans, int) or isinstance(spans, bool)
+        or not 1 <= spans <= _MAX_RANGE_WORKERS
+        or not isinstance(joined, int) or isinstance(joined, bool)
+        or not 0 <= joined <= spans
+    ):
+        return None
+    return spans, joined
+
+
+def _write_range_state(
+    metadata: Path,
+    identity: str,
+    spans: int,
+    joined: int,
+    before_write: Callable[[Path], None] | None,
+) -> None:
+    _run_before_write(before_write, metadata)
+    if metadata.is_symlink():
+        metadata.unlink()
+    metadata.parent.mkdir(parents=True, exist_ok=True)
+    temporary = metadata.with_name(metadata.name + ".tmp")
+    if temporary.is_symlink():
+        temporary.unlink()
+    temporary.write_text(json.dumps({"identity": identity, "spans": spans, "joined": joined}))
+    os.replace(temporary, metadata)
 
 
 def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
@@ -1049,10 +1219,11 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
 
     combined = RangeCancel()
     req_headers = {**dict(headers or {}), "Accept-Encoding": "identity"}
-    paths = _range_paths(part, workers)
     metadata = part.with_name(part.name + ".ranges.json")
+    # The worker count is not part of the identity: it is saved next to it, and a resume keeps
+    # the saved span layout whatever the count is now, so finished spans survive (audit 11-30).
     identity = hashlib.sha256(
-        json.dumps([url, expected_size, workers, req_headers], sort_keys=True).encode()
+        json.dumps([url, expected_size, req_headers], sort_keys=True).encode()
     ).hexdigest()
     try:
         with _watch_connect(combined), _open_pooled(
@@ -1073,25 +1244,44 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
         _run_before_write(before_write, metadata)
         if metadata.is_symlink():
             metadata.unlink()
-        try:
-            saved_identity = metadata.read_text() if metadata.exists() else None
-        except UnicodeError:
-            saved_identity = None
-        if saved_identity != identity:
-            # An absent identity also invalidates any orphaned spans.
+        saved = _read_range_state(metadata, identity)
+        if saved is None:
+            # An absent or other identity also invalidates any orphaned spans.
             _clear_ranges(part, force=True)
-            _run_before_write(before_write, metadata)
-            metadata.parent.mkdir(parents=True, exist_ok=True)
-            metadata.write_text(identity)
-        resumed = any(p.exists() or p.with_name(p.name + ".done").exists() for p in paths)
+            spans, joined = workers, 0
+            _write_range_state(metadata, identity, spans, joined, before_write)
+        else:
+            spans, joined = saved
+        paths = _range_paths(part, spans)
+        bounds = [
+            (expected_size * i // spans, expected_size * (i + 1) // spans - 1)
+            for i in range(spans)
+        ]
+        if joined:
+            # The first ``joined`` spans were already appended to the part file (and their
+            # span files removed): only a part file holding at least those bytes proves it.
+            try:
+                have = part.lstat().st_size if not part.is_symlink() else -1
+            except OSError:
+                have = -1
+            if have < bounds[joined - 1][1] + 1:
+                joined = 0
+                _write_range_state(metadata, identity, spans, joined, before_write)
+        resumed = joined > 0 or any(
+            p.exists() or p.with_name(p.name + ".done").exists() for p in paths
+        )
         progress_lock = threading.Lock()
-        amounts = [0] * workers
+        amounts = [0] * spans
 
         def fetch(index):
             ok = False
             try:
-                start = expected_size * index // workers
-                end = expected_size * (index + 1) // workers - 1
+                start, end = bounds[index]
+                if index < joined:
+                    with progress_lock:
+                        amounts[index] = end - start + 1
+                    ok = True
+                    return
                 path = paths[index]
                 done_path = path.with_name(path.name + ".done")
                 _run_before_write(before_write, path)
@@ -1161,13 +1351,14 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
                     release_thread(reuse=ok)
 
         executor = ThreadPoolExecutor(
-            max_workers=workers,
+            # A saved layout may hold more spans than the connections allowed now.
+            max_workers=max(1, min(workers, spans)),
             initializer=transfer.inherit_transfer,
             initargs=(transfer.current_transfer(),),
         )
         futures = []
         try:
-            futures = [executor.submit(fetch, i) for i in range(workers)]
+            futures = [executor.submit(fetch, i) for i in range(spans)]
             pending = set(futures)
             poll_timeout = 0.05 if cancel is not None else None
             while pending:
@@ -1193,22 +1384,46 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
         # All parts are on disk and the bar says 100%; joining and hashing the whole file
         # takes a while on a large runner, so name it instead of leaving a finished bar.
         emit(Event("step", "Checking the download…", data={"stage": "verify"}))
-        _run_before_write(before_write, part)
-        _drop_symlinked_part(part)
         hashers = (
             {alg: hashlib.new(alg) for alg in ("sha256", "sha512", "md5")}
             if digests_out is not None
             else None
         )
-        with open(part, "wb") as output:
-            for path in paths:
-                with open(path.with_name(path.name + ".done"), "rb") as source:
+
+        def take(block: bytes) -> None:
+            if hashers is not None:
+                for hasher in hashers.values():
+                    hasher.update(block)
+
+        # Join in place: the first span file becomes the part file and every later span is
+        # appended, made durable, recorded and only then removed. Writing a fresh copy needed
+        # the whole file's room twice; this needs one span more than the file (audit 11-30).
+        # A Stop here keeps what is joined: the saved state says how many spans the part holds.
+        done_paths = [p.with_name(p.name + ".done") for p in paths]
+        if joined == 0:
+            _run_before_write(before_write, part)
+            _drop_symlinked_part(part)
+            _run_before_write(before_write, done_paths[0])
+            os.replace(done_paths[0], part)
+            joined = 1
+            _write_range_state(metadata, identity, spans, joined, before_write)
+        _run_before_write(before_write, part)
+        _drop_symlinked_part(part)
+        with open(part, "r+b") as output:
+            output.truncate(bounds[joined - 1][1] + 1)
+            while block := output.read(chunk):
+                _check_cancel(cancel)
+                take(block)
+            for index in range(joined, spans):
+                with open(done_paths[index], "rb") as source:
                     while block := source.read(chunk):
                         _check_cancel(cancel)
                         output.write(block)
-                        if hashers is not None:
-                            for hasher in hashers.values():
-                                hasher.update(block)
+                        take(block)
+                output.flush()
+                os.fsync(output.fileno())
+                _write_range_state(metadata, identity, spans, index + 1, before_write)
+                done_paths[index].unlink()
             output.flush()
             os.fsync(output.fileno())
         if hashers is not None and digests_out is not None:

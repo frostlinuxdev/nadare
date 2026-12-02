@@ -32,7 +32,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core import backends, flatpakfs, libraries, paths, prefixguard, relink
+from ..core import backends, flatpakfs, fstype, libraries, paths, prefixguard, relink
 from ..core.backends import BackendError
 from ..core.config import MAX_PROFILE_NAME, Config, valid_profile_name
 from ..core.directkinds import (
@@ -1105,6 +1105,12 @@ class AddGameDialog(QDialog):
             out_of_reach = flatpakfs.unreachable_reason(value) if value else None
             if out_of_reach:
                 self.error_label.setText(out_of_reach)
+                return None
+        if prefix_value and kind in PREFIX_KINDS:
+            # FAT/exFAT (a USB stick, an SD card) cannot hold a Wine prefix (#2006).
+            no_prefix = fstype.prefix_problem(prefix_value)
+            if no_prefix:
+                self.error_label.setText(no_prefix)
                 return None
 
         if kind in PREFIX_ONLY_KINDS and prefix_value:

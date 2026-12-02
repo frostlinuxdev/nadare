@@ -294,6 +294,10 @@ def move_tree(
             raise RelocateError("The unfinished copy changed identity; it was kept.")
         if journal is not None:
             _check_move_identity(journal, src, dst)
+        # The read-back above came from memory: put the copy on disk before it becomes the
+        # game's folder, or a power cut can leave zeros that the next start's size-and-time
+        # check accepts before it deletes the original (audit 11-30 P09 F5).
+        os.sync()
         os.rename(partial, dst)
     except BaseException as exc:
         if created and partial_identity is not None and _identity(partial) == partial_identity:

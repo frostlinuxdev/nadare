@@ -538,6 +538,20 @@ class Config:
                 return True
         return any(key not in KNOWN_TOP_KEYS for key in raw)
 
+    def _keep_library_copy(self) -> Path | None:
+        """Write this process's config, games included, to ``<config>.library-<stamp>``."""
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = self.path.with_name(f"{self.path.name}.library-{stamp}-{uuid.uuid4().hex[:8]}")
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self.data, fh, indent=2, sort_keys=True, default=str)
+                fh.flush()
+                os.fsync(fh.fileno())
+            return target
+        except (OSError, TypeError, ValueError):
+            return None
+
     @staticmethod
     def _quarantine(p: Path, *, keep: bool = False) -> Path | None:
         """Move (or, with ``keep``, copy) a malformed config aside.
@@ -1037,6 +1051,12 @@ class Config:
             # Loaded from disk, gone from it now: another process removed this game. Its local
             # edit must not bring it back (r3b05 F1). Raised before anything is written.
             raise ProfileRemovedElsewhere(edited)
+        if not disk and any(name in self._snapshot for name in self.profiles):
+            # Every game this process loaded is gone on disk at once: more likely a writer
+            # that started empty than a player removing them all. Removals still win below,
+            # so keep this library beside the config first (audit 11-30 P09 F3).
+            kept = self._keep_library_copy()
+            log.warning("config on disk lists no games; kept this window's list at %s", kept)
         for name in list(self.profiles):
             # Loaded from disk and gone from it now: removed elsewhere, whatever this process
             # wrote into it since (play time, favourite, art, a recorded folder). Keeping a

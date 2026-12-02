@@ -5,12 +5,18 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
+import stat
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
-from .. import directdl
+from .. import directdl, paths
 from . import Fetch, default_fetch, ungzip
+
+log = logging.getLogger(__name__)
 
 #: Games that ship as Sophon chunk manifests, keyed by their branch API game id.
 _SOPHON_GAME_IDS: dict[str, str] = {
@@ -36,6 +42,23 @@ _BRANCHES_URL = (
 _BUILD_URL = (
     "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"
     "?branch={branch}&package_id={package_id}&password={password}"
+)
+_CONFIGS_URL = (
+    "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getGameConfigs"
+    "?launcher_id=VYTpXlbWo8"
+)
+
+#: The in-game deleted-content list is a small file of paths; anything this large is not it.
+_MAX_BLACKLIST_BYTES = 4 << 20
+#: The game writes the list as one JSON object per line and names the deleted file in
+#: ``fileName``. This layout is as observed in the file the game itself keeps, not a
+#: published format (#1959).
+_BLACKLIST_FIELD = "fileName"
+#: Star Rail mirrors these two folders: a name under one is the same asset under the other,
+#: and the list may name either (#1959).
+_MIRRORED_ASSET_DIRS = (
+    "StarRail_Data/StreamingAssets/",
+    "StarRail_Data/Persistent/",
 )
 
 #: A predownload version tag ("3.4.0"); it becomes part of file and folder names.
@@ -133,21 +156,30 @@ def _sophon_plan(
     manifests = _items(build.get("manifests"), "manifests")
     extra_fields = _SOPHON_EXTRA_MANIFESTS[biz]
     game_entry: Mapping[str, Any] | None = None
-    extra_entries: dict[str, Mapping[str, Any]] = {}
+    #: Required field name -> every manifest of it, keyed by ``matching_field``. A language
+    #: can be split over several manifests: ZZZ 3.4.0 names its chapter voice packs
+    #: ``en-us-10100``, ``en-us-10101``, ... and keeps only the shared files in ``en-us``.
+    extra_entries: dict[str, dict[str, Mapping[str, Any]]] = {}
     for entry in manifests:
         field = entry.get("matching_field")
         if field == "game" and game_entry is None:
             game_entry = entry
             continue
         for required in extra_fields:
-            wanted = language if required == "audio" else required
-            if field == wanted and required not in extra_entries:
-                extra_entries[required] = entry
-                break
+            if required == "audio":
+                if not isinstance(field, str):
+                    continue
+                if field != language and not field.startswith(f"{language}-"):
+                    continue
+            elif field != required:
+                continue
+            extra_entries.setdefault(required, {}).setdefault(field, entry)
+            break
     if game_entry is None:
         raise directdl.DirectError(f"no hoyo game manifest for {biz}")
     for required in extra_fields:
-        if required not in extra_entries:
+        wanted = language if required == "audio" else required
+        if wanted not in extra_entries.get(required, {}):
             if required == "audio":
                 raise directdl.DirectError(
                     f"no hoyo audio manifest for language {language}"
@@ -160,15 +192,26 @@ def _sophon_plan(
         )
     ]
     for required in extra_fields:
+        entries = extra_entries[required]
+        wanted = language if required == "audio" else required
+        # The split packs go before the base one: when the installed version kept a single
+        # receipt for the whole language, each pack's own receipt then protects the files
+        # the base manifest no longer lists, rather than the base pack pruning them first.
+        for field in sorted(field for field in entries if field != wanted):
+            packages.append(
+                _sophon_package(
+                    entries[field],
+                    f"{game_tag}-{version}-audio-{field}",
+                    _supersedes(game_tag, field),
+                )
+            )
         if required == "audio":
             name = f"{game_tag}-{version}-audio-{language}"
             supersedes = _supersedes(game_tag, language)
         else:
             name = f"{game_tag}-{version}-{required}"
             supersedes = _supersedes(game_tag, None, extra=required)
-        packages.append(
-            _sophon_package(extra_entries[required], name, supersedes)
-        )
+        packages.append(_sophon_package(entries[wanted], name, supersedes))
     return directdl.Plan(
         game_tag=game_tag,
         version=version,
@@ -181,6 +224,132 @@ def _sophon_plan(
 def _branches(biz: str, fetch: Fetch) -> list[Mapping[str, Any]]:
     branch = _load_from(_BRANCHES_URL + _SOPHON_GAME_IDS[biz], fetch, "hoyo branches")
     return _items(branch.get("game_branches"), "game_branches")
+
+
+# ------------------------------------------------- the player's deleted in-game content
+def blacklist_path(biz: str, fetch: Fetch | None = None) -> str | None:
+    """Where ``biz`` records the files the player deleted in the game, or ``None``.
+
+    The launcher's ``getGameConfigs`` names the file (``blacklist_dir``); only a plain
+    relative path inside the game folder is accepted, so a changed or hostile reply can
+    never point the reader outside the install (#1959).
+    """
+    game_id = _SOPHON_GAME_IDS.get(biz)
+    if game_id is None:
+        return None
+    configs = _load_from(_CONFIGS_URL, fetch or default_fetch, "hoyo configs")
+    for config in _items(configs.get("launch_configs"), "launch_configs"):
+        game = config.get("game")
+        if not isinstance(game, Mapping) or game.get("id") != game_id:
+            continue
+        value = config.get("blacklist_dir")
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return _game_relative(value)
+    return None
+
+
+def _game_relative(value: str) -> str | None:
+    """``value`` as a plain path inside the game folder, or ``None``.
+
+    A path with a ``..`` segment is refused outright, whatever it would normalise to: the
+    launcher never names the deleted-content list that way (#1959).
+    """
+    if ".." in value.replace("\\", "/").split("/"):
+        return None
+    try:
+        return paths.check_relative(value, paths.MANIFEST_PATHS)
+    except paths.PathProblem:
+        return None
+
+
+def read_blacklist(install_dir: Path | str, relative: str) -> frozenset[str] | None:
+    """The game paths listed in the game's own deleted-content file, or ``None``.
+
+    The file has one JSON object per line, as the game writes it (not a published format);
+    each row names a path in ``fileName``. A line that does not parse, or has no string
+    ``fileName``, is skipped without losing the other lines. Every path is kept relative to
+    the game folder and inside it, and a symlink, a directory or an oversized file is never
+    read (#1959).
+    """
+    if not install_dir or not relative:
+        return None
+    try:
+        fd = os.open(
+            Path(install_dir) / relative,
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+        )
+    except OSError:
+        return None  # a player who deleted nothing has no file: nothing to say
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BLACKLIST_BYTES:
+            return None
+        raw = os.read(fd, _MAX_BLACKLIST_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(raw) > _MAX_BLACKLIST_BYTES:
+        log.info("ignoring %s: it is larger than %d bytes", relative, _MAX_BLACKLIST_BYTES)
+        return None
+    text = raw.decode("utf-8-sig", errors="replace")
+    excluded: set[str] = set()
+    rows = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        rows += 1
+        path = _blacklist_row(line)
+        if path is not None:
+            excluded.update(_asset_twins(path))
+    if rows and not excluded:
+        log.info("ignoring %s: it lists no game paths", relative)
+    return frozenset(excluded)
+
+
+def _blacklist_row(line: str) -> str | None:
+    """The game path on one line of the game's list, or ``None`` when the line is not a row."""
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(row, Mapping):
+        return None
+    value = row.get(_BLACKLIST_FIELD)
+    if not isinstance(value, str):
+        return None
+    return _game_relative(value)
+
+
+def _asset_twins(path: str) -> tuple[str, ...]:
+    """``path`` plus the same asset under the folder Star Rail mirrors it with (#1959)."""
+    lowered = path.lower()
+    for first, second in (_MIRRORED_ASSET_DIRS, _MIRRORED_ASSET_DIRS[::-1]):
+        prefix = first.lower()
+        if lowered == prefix.rstrip("/"):
+            return path, second.rstrip("/")
+        if lowered.startswith(prefix):
+            return path, second + path[len(first) :]
+    return (path,)
+
+
+def excluded_paths(
+    biz: str, install_dir: Path | str, fetch: Fetch | None = None
+) -> frozenset[str]:
+    """The game paths ``biz`` must not download again, for Update and Repair (#1959).
+
+    Any problem (the API, an unreadable or unknown file) means no exclusions: the update
+    then runs exactly as it did before.
+    """
+    try:
+        relative = blacklist_path(biz, fetch)
+    except directdl.DirectError as exc:
+        log.debug("%s: no in-game deleted-content list from the launcher (%s)", biz, exc)
+        return frozenset()
+    if not relative:
+        return frozenset()
+    return read_blacklist(install_dir, relative) or frozenset()
 
 
 #: The only compression the Sophon reader decodes (zstd); anything else is a format change.

@@ -953,6 +953,33 @@ def _wrapper_folders(
     return [str(home)]
 
 
+def record_pending(config, name: str, delete_trees: Iterable[str]) -> None:
+    """Note in ``name``'s profile which folders an Uninstall is about to delete.
+
+    Saved before the first delete, it lets a later start say the Uninstall did not finish and
+    lets the next Uninstall treat a folder already gone as done. The GUI calls this before its
+    worker starts (the worker cannot save); the CLI path calls it in :func:`remove_game`
+    (audit 11-30, #2010). The caller saves.
+    """
+    profile = config.profiles[name]
+    requested = list(dict.fromkeys(delete_trees))
+    by_key = {t.key: t for t in removable_trees(config, name)} if requested else {}
+    pending = {
+        key: str(by_key[key].path) for key in requested if key in by_key and by_key[key].safe
+    }
+    if pending:
+        profile[_PENDING_REMOVAL] = pending
+    else:
+        profile.pop(_PENDING_REMOVAL, None)
+
+
+def clear_pending(config, name: str) -> None:
+    """Forget the record of :func:`record_pending` (an Uninstall refused before any delete)."""
+    profile = config.profiles.get(name)
+    if isinstance(profile, dict):
+        profile.pop(_PENDING_REMOVAL, None)
+
+
 def remove_game(
     config,
     name: str,
@@ -1135,15 +1162,7 @@ def _remove_locked(
     # disk. A no-op save is the cheapest such preflight.
     if drop_profile and save and not keep_profile:
         profile = config.profiles[name]
-        pending = {
-            key: str(by_key[key].path)
-            for key in requested
-            if key in by_key and by_key[key].safe
-        }
-        if pending:
-            profile[_PENDING_REMOVAL] = pending
-        else:
-            profile.pop(_PENDING_REMOVAL, None)
+        record_pending(config, name, requested)
         try:
             config.save()  # also records the pending deletion before the first one starts
         except OSError as exc:

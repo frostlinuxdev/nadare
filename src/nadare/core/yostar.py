@@ -232,6 +232,13 @@ class ManifestFile:
 
 @dataclass(frozen=True)
 class Manifest:
+    """One game's file list and where its files live.
+
+    ``backup_base_url`` is the publisher's backup CDN for the same files, published by
+    the manifest generator when the launcher's signed config names one (#2083). It is
+    optional: an older manifest simply has none.
+    """
+
     game_tag: str
     version: str
     base_url: str
@@ -239,6 +246,7 @@ class Manifest:
     files: tuple[ManifestFile, ...]
     source: str = ""
     schema: int = SCHEMA
+    backup_base_url: str = ""
 
 
 class MediaError(RuntimeError):
@@ -326,6 +334,19 @@ def _parse_manifest(payload: Any, source: str = "") -> Manifest:
     parsed = urllib.parse.urlparse(base_url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ManifestError(f"manifest base_url is not an http(s) URL: {base_url!r}")
+    backup_base_url = payload.get("backup_base_url", "")
+    if backup_base_url is None:  # an explicit null means "no backup"
+        backup_base_url = ""
+    if not isinstance(backup_base_url, str):
+        raise ManifestError(
+            f"manifest backup_base_url is not a string: {backup_base_url!r}"
+        )
+    if backup_base_url:
+        parsed_backup = urllib.parse.urlparse(backup_base_url)
+        if parsed_backup.scheme not in ("http", "https") or not parsed_backup.netloc:
+            raise ManifestError(
+                f"manifest backup_base_url is not an http(s) URL: {backup_base_url!r}"
+            )
     if not isinstance(files_raw, list):
         raise ManifestError("manifest files is not a list")
     files: list[ManifestFile] = []
@@ -354,6 +375,7 @@ def _parse_manifest(payload: Any, source: str = "") -> Manifest:
         files=tuple(files),
         source=source,
         schema=schema,
+        backup_base_url=backup_base_url,
     )
 
 
@@ -753,10 +775,32 @@ def plan(
     return [entry for entry in results if entry is not None]
 
 
+def _url_under(base: str, path: str) -> str:
+    """``path`` under ``base``, quoted the same way for the primary and the backup."""
+    return base.rstrip("/") + "/" + urllib.parse.quote(path, safe="/")
+
+
 def file_url(manifest: Manifest, entry: ManifestFile) -> str:
     """Build the CDN URL for one manifest file under ``base_url``."""
-    quoted = urllib.parse.quote(entry.path, safe="/")
-    return manifest.base_url.rstrip("/") + "/" + quoted
+    return _url_under(manifest.base_url, entry.path)
+
+
+def _backup_base(manifest: Manifest, allowed_hosts: set[str] | None) -> str:
+    """``manifest.backup_base_url`` when it may be used as a mirror, else ``""``.
+
+    Held to the same rule as ``base_url`` (#2083): a trusted https host, and no loopback
+    for a manifest that came from a remote host. An unusable backup is ignored rather
+    than refused, so an install that would work from the primary base still does.
+    """
+    backup = manifest.backup_base_url.strip()
+    if not backup or backup.rstrip("/") == manifest.base_url.rstrip("/"):
+        return ""
+    if not base_url_trusted(backup, allowed_hosts):
+        return ""
+    host = (urllib.parse.urlparse(backup).hostname or "").lower()
+    if host in _LOOPBACK_HOSTS and not _source_is_local(manifest.source):
+        return ""
+    return backup
 
 
 def check_base_url(manifest: Manifest, allowed_hosts: set[str] | None = None) -> None:
@@ -792,9 +836,14 @@ def to_plan(
 ) -> directdl.Plan:
     """The manifest as a :class:`directdl.Plan`: one file per entry, checked by size and
     CRC-64 (#1452). Applies :func:`check_base_url` first, so a refused manifest never
-    becomes a plan, and carries the same per-hop redirect guard :func:`sync` uses."""
+    becomes a plan, and carries the same per-hop redirect guard :func:`sync` uses.
+
+    When the manifest publishes a usable ``backup_base_url``, each file also names the
+    same relative path there as a mirror, so the shared downloader retries on it after a
+    host/transport error (#2083, #2118)."""
     check_base_url(manifest, allowed_hosts)
     base_host = urllib.parse.urlparse(manifest.base_url).hostname
+    backup = _backup_base(manifest, allowed_hosts)
     return directdl.Plan(
         game_tag=manifest.game_tag,
         version=manifest.version,
@@ -804,6 +853,7 @@ def to_plan(
                 url=file_url(manifest, entry),
                 size=entry.size,
                 crc64=entry.crc64,
+                mirrors=(_url_under(backup, entry.path),) if backup else (),
             )
             for entry in manifest.files
         ),

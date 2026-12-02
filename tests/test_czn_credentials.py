@@ -666,7 +666,8 @@ class TestRestore:
         calls: list[list[str]] = []
         monkeypatch.setattr(backend, "_run_module", _auth_runner(calls, None, code=4))
 
-        assert backend.restore() is False
+        # One network call per restore, no automatic retry; the next Launch may try
+        # again, since being offline passes (#2090).
         assert backend.restore() is False
         assert len(calls) == 1
         # Logged out in memory, but the keyring entry is kept for another start.

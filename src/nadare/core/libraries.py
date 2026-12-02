@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import backends, flatpakfs, location, paths, prefixguard, relocate
+from . import backends, flatpakfs, fstype, location, paths, prefixguard, relocate
 from .config import MAX_PROFILE_NAME, valid_profile_name
 from .paths import inside as _inside
 from .paths import real as _real
@@ -227,6 +227,10 @@ def add_library(config, path: str | os.PathLike[str]) -> Path:
         raise LibraryError(out_of_reach)
     if root.exists() and not root.is_dir():
         raise LibraryError(f"{root} is a file, not a folder.")
+    # The games' Wine prefixes live in the library (#2006).
+    no_prefix = fstype.prefix_problem(root)
+    if no_prefix:
+        raise LibraryError(no_prefix)
     if root in library_roots(config):
         raise LibraryError(f"{root} is already a library.")
     for other in library_roots(config):

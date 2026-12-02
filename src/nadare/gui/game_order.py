@@ -17,7 +17,11 @@ from ..core.gamefacts import InstallFacts, display_state, update_available
 
 def is_installed(status: Status | None) -> bool:
     """True when ``status`` means the game is on disk / running / updatable."""
-    if status is None or InstallFacts.from_status(status).offers_resume():
+    if status is None:
+        return False
+    if (status.data or {}).get("update_interrupted") is True:
+        return True  # a paused or interrupted update: the game is on disk (#2140)
+    if InstallFacts.from_status(status).offers_resume():
         return False
     state = display_state(status).strip().lower()
     if state in ("installed", "running") or status.running:  # running is on disk (#1207 b232)

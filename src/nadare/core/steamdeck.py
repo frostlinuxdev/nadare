@@ -47,6 +47,23 @@ def detected(dmi: Path = DMI, environ: Mapping[str, str] | None = None) -> bool:
     return env.get("SteamDeck", "").strip() == "1"
 
 
+def in_game_mode(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether this process runs inside Steam's Game Mode (gamescope session)."""
+    env = os.environ if environ is None else environ
+    if env.get("SteamDeck", "").strip() == "1":
+        return True
+    if env.get("SteamGamepadUI", "").strip() == "1":
+        return True
+    if env.get("GAMESCOPE_WAYLAND_DISPLAY", "").strip():
+        return True
+    for key in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"):
+        for part in env.get(key, "").split(":"):
+            token = part.strip().lower()
+            if token == "gamescope" or token.startswith("gamescope-"):
+                return True
+    return False
+
+
 def mode_on(data: Mapping[str, Any] | None, *, is_deck: bool | None = None) -> bool:
     """Whether Steam Deck mode applies: only on a Deck, on unless the player turned it off.
 

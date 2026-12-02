@@ -213,6 +213,10 @@ def _decode_blocks(value: Any, size: int, block_size: int) -> tuple[bytes, ...]:
     return tuple(raw[offset : offset + 32] for offset in range(0, len(raw), 32))
 
 
+def _is_md5(value: str) -> bool:
+    return len(value) == 32 and all(c in "0123456789abcdefABCDEF" for c in value)
+
+
 def _parse_archive(name: Any, value: Any) -> ArchivePin:
     if not isinstance(name, str) or not name:
         raise PinError("archive names must be non-empty strings")
@@ -226,6 +230,9 @@ def _parse_archive(name: Any, value: Any) -> ArchivePin:
     publisher_md5 = value.get("publisher_md5")
     if publisher_md5 is not None and not isinstance(publisher_md5, str):
         raise PinError(f"archive {name!r} has a non-string publisher md5")
+    if publisher_md5 is not None and not _is_md5(publisher_md5):
+        # As strict as pinbuild: a typo must not refuse every install as a publisher change.
+        raise PinError(f"archive {name!r} has a publisher md5 that is not 32 hex digits")
     raw_parts = value.get("parts")
     if not isinstance(raw_parts, list) or not raw_parts:
         raise PinError(f"archive {name!r} has no parts")

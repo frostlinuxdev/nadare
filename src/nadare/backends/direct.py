@@ -15,7 +15,6 @@ installer keys.
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import json
 import logging
@@ -46,6 +45,7 @@ from ..core.config import as_bool, profile_value
 from ..core.events import Cancelled
 from ..core.sandboxed import SANDBOX_EXEMPTION_OPTIONS
 from ..core.sources import Fetch, fetch_cancel, patch_list_fetch
+from .direct_display import says_auto_wayland, x11_display_option
 from .wine import profile_setting
 from .winegame import (
     INSTALLED_PREFIX_KEY,
@@ -109,8 +109,7 @@ SKIP_INTRO_OPTION = Option(
     "skip_intro",
     "Skip intro videos",
     "bool",
-    "Starts the game without its logo videos. Turn it off if the game misbehaves after an "
-    "update.",
+    "Starts the game without its logo videos. Turn it off if the game misbehaves after an update.",
     default=False,
 )
 
@@ -183,7 +182,7 @@ class DirectBackend(WineGameBackend):
         # A game whose own help already names X11 (Stella Sora's swipe) keeps it.
         if getattr(cls, "default_display", "wayland") == "x11":
             cls.options = tuple(
-                _x11_display_option(o) if _says_auto_wayland(o) else o for o in cls.options
+                x11_display_option(o) if says_auto_wayland(o) else o for o in cls.options
             )
         # One table entry is all a new game needs: the same id gets the Settings switch and
         # the launch flag (see ``skip_intro_args``).
@@ -285,15 +284,21 @@ class DirectBackend(WineGameBackend):
         with fetch_cancel(self.ctx.cancel):  # Stop ends a retry wait (#1816)
             return patch_list_fetch(url, headers)
 
+    #: Paths the player deleted inside the game itself: never fetched by a plan (#1959).
+    def plan_exclusions(self) -> frozenset[str]:
+        return frozenset()
+
     def plan(self) -> directdl.Plan:
         try:
             with fetch_cancel(self.ctx.cancel):
                 plan = type(self).plan_factory(None, **self.plan_kwargs())
+                excluded = self.plan_exclusions()
         except directdl.DirectError as exc:
             raise BackendError(
                 f"{self.display_name}: could not read the publisher's download "
                 f"information ({exc}). Check your connection or try again later."
             ) from exc
+        plan = directdl.exclude_sophon_paths(plan, excluded)
         try:
             loaded = archivepins.load_state(self.game_tag)
         except Exception:  # noqa: BLE001 - published pins are optional
@@ -1128,20 +1133,6 @@ def update_receipt(
             "report so we can fix it."
         )
     return text, ""
-
-
-def _says_auto_wayland(option: Option) -> bool:
-    return option.key == "display" and ("Auto (Wayland)", "auto") in (option.choices or ())
-
-
-def _x11_display_option(option: Option) -> Option:
-    return dataclasses.replace(
-        option,
-        help="X11 (XWayland) is the default for this game: on native Wayland its windows "
-        "misbehave (a sign-in window on another screen, or a blank window). Wayland is there "
-        "to try.",
-        choices=(("Auto (X11)", "auto"), ("Wayland", "wayland"), ("X11 (XWayland)", "x11")),
-    )
 
 
 def game_subdir(name: str) -> Path:

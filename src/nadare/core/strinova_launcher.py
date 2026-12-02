@@ -16,13 +16,12 @@ import re
 import shutil
 import stat
 import subprocess
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import atomicfile, process, sevenzip
 from . import download as _dl
-from . import process, sevenzip
 from .events import Cancelled, Event
 
 #: Official Strinova launcher installer: the ``downloadUrl`` of the publisher's
@@ -643,15 +642,8 @@ def _merge_config(path: Path, version: str, *, verified: bool = False) -> bool:
     try:
         # The launcher writes CRLF; keep one style throughout, including a new/empty file.
         payload = bom + ("\r\n".join(lines) + "\r\n").encode(encoding)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(payload)
-            os.replace(name, path)
-        except BaseException:
-            _discard(Path(name))
-            raise
+        # Synced before the rename (a power cut must not leave it empty) and keeps its mode.
+        atomicfile.write(path, payload, make_parent=True, sync_dir=True)
     except UnicodeEncodeError as exc:
         raise StrinovaLauncherError(
             f"cannot write {path}: the installed game version has characters the file's "

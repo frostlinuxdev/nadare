@@ -147,15 +147,17 @@ class VersionsMixin:
             return None
         return {"version": version, "game_tag": str(self.game_tag), "imported": True}
 
-    def _write_version_file(self, version: str, game_tag: str) -> None:
-        _atomic_write_json(
-            self._version_path(),
-            {
-                "version": str(version),
-                "game_tag": str(game_tag),
-                "synced_at": datetime.now(UTC).isoformat(),
-            },
-        )
+    def _write_version_file(
+        self, version: str, game_tag: str, extra: Mapping[str, Any] | None = None
+    ) -> None:
+        payload: dict[str, Any] = {
+            "version": str(version),
+            "game_tag": str(game_tag),
+            "synced_at": datetime.now(UTC).isoformat(),
+        }
+        if extra:
+            payload.update(extra)
+        _atomic_write_json(self._version_path(), payload)
 
     def _latest_variant(self) -> str:
         """What besides the game decides the version published to this profile (default: nothing).
@@ -192,10 +194,18 @@ class VersionsMixin:
         """Numbers to cache beside the published version (a direct game: its plan's size)."""
         return {}
 
+    def _version_record_extra(self, manifest: Any) -> dict[str, Any]:
+        """Fields a game adds to the version record beside version and game tag."""
+        return {}
+
     def _record_synced_version(self, manifest: Any) -> None:
         """Remember what a finished sync installed and publish it as latest."""
         try:
-            self._write_version_file(manifest.version, manifest.game_tag)
+            self._write_version_file(
+                manifest.version,
+                manifest.game_tag,
+                extra=self._version_record_extra(manifest),
+            )
             self._write_latest(manifest.version, self._published_sizes(manifest))
         except OSError as exc:
             # A read-only install tree must not turn a finished update into a failure.

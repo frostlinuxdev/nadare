@@ -23,6 +23,13 @@ Start it from a terminal, so you see what it prints, and run its own check:
   `environment.systemPackages` too (NixOS has no `/usr/bin/python3` for Nadare's own copy).
 - **"Vulkan unavailable" or "software-only":** install your GPU's Vulkan driver, including its
   32-bit part (games need it); `doctor` prints the command for Debian/Ubuntu, Fedora and Arch.
+- **The Flatpak does nothing, and the terminal shows `bwrap: Can't bind mount /oldroot/run ...
+  remount "/run/media/<name>": No such device`:** a network share or drive listed under
+  `/run/media` cannot be reached (for example a share in `/etc/fstab` whose server is on another
+  network). Every Flatpak with access to `/run/media` stops on it, not only Nadare. Mount or
+  remove that entry, or limit Nadare to your own folder there (replace `<user>` with your login
+  name):
+  `flatpak override --user --nofilesystem=/run/media --filesystem=/run/media/<user> io.github.frostlinuxdev.Nadare`
 - **Two copies:** the Flatpak and the AppImage keep separate folders. Settings → **Move to the
   Flatpak…** moves your games and settings over.
 

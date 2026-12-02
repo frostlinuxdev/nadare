@@ -933,6 +933,10 @@ def flock_unavailable(exc: OSError) -> bool:
     return exc.errno in _FLOCK_UNAVAILABLE
 
 
+#: Seconds a non-blocking ``acquire`` retries, enough to outlast a status probe.
+_PROBE_GRACE = 0.05
+
+
 class ProfileLock:
     """An advisory ``flock`` guarding mutating operations on one profile.
 
@@ -958,22 +962,26 @@ class ProfileLock:
     def acquire(self) -> ProfileLock:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+            # Never through a symlink: acquire truncates the file (audit 11-30 P07 F8).
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         except OSError as exc:
             raise ProfileLockError(
                 f"cannot use the lock folder {self.path.parent}: {exc.strerror or exc}",
                 unusable=True,
             ) from None
-        deadline = time.monotonic() + max(self.wait, 0.0)
+        # A status probe holds the lock for an instant (``_lock_in_progress``); a short
+        # grace keeps it from refusing a real operation (audit 11-30 P07 F3).
+        deadline = time.monotonic() + max(self.wait, _PROBE_GRACE)
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError:
-                if time.monotonic() >= deadline:
+                now = time.monotonic()
+                if now >= deadline:
                     os.close(fd)
                     raise ProfileLockError(f"profile {self.profile!r} is busy") from None
-                time.sleep(self.poll)
+                time.sleep(self.poll if self.wait > 0 else min(0.01, deadline - now))
         try:
             os.ftruncate(fd, 0)
             os.write(fd, f"{os.getpid()}\n".encode())
@@ -1044,12 +1052,13 @@ def _lock_in_progress(profile: str, lock_class: type[ProfileLock]) -> bool:
     """
     lock = lock_class(profile)
     try:
-        fd = os.open(lock.path, os.O_RDWR)
+        fd = os.open(lock.path, os.O_RDWR | os.O_NOFOLLOW)
     except OSError:
         return False  # no lock file means nobody ever took the lock
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Shared: two probes never see each other, a real holder still blocks it.
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except OSError as exc:
             # Only "somebody holds it" counts. A filesystem that cannot lock at all
             # (ENOLCK, ENOTSUP...) must not make every launch look refused forever.

@@ -339,10 +339,20 @@ def test_a_wrong_game_build_says_english_is_not_ready_and_changes_nothing(tori, 
     assert (tori.root / POOL).read_bytes() == b"jp"
 
 
-def test_files_changed_by_something_else_pass_the_patchers_words(tori, tmp_path):
+def test_files_changed_by_something_else_say_what_to_do_in_nadare(tori, tmp_path):
+    """The patcher only names "the in-game resource check"; Nadare's Repair does not cover the
+    files the game downloads itself, so the player gets the steps from Nadare (#2147)."""
     tori.game.kind = "unknown"
-    with pytest.raises(BackendError, match="words"):
+    with pytest.raises(BackendError) as info:
         externalops.run(tori, TORI.id, consent=True, **_fakes(tmp_path))
+    assert str(info.value) == (
+        "torikushiii found game text it does not know: the game downloaded new files itself, "
+        "or another patcher changed them, and Nadare's Repair does not cover those. Press "
+        "Launch, run the game's own resource check, close the game, then choose English "
+        "(torikushiii) again. If CPDD's English is still in the game, open CPDD and choose "
+        "Restore Japanese instead."
+    )
+    assert any("words" in line for line in tori.said)  # the patcher's own words, in the log
     assert _actions(tori) == ["status"]
 
 

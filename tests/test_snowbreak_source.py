@@ -37,7 +37,8 @@ def test_plan_lists_every_file_by_md5():
     manifest = _manifest()
     fetch = Fetch(json.dumps(manifest).encode())
     plan = snowbreak.resolve(fetch)
-    assert fetch.urls == [BASE + "manifest.json"]
+    manifests = [url for url in fetch.urls if url.endswith("/manifest.json")]
+    assert manifests and set(manifests) == {BASE + "manifest.json"}
     assert plan.game_tag == "snowbreak"
     assert plan.version == manifest["version"]
     assert plan.exe == "Game/Binaries/Win64/Game.exe"
@@ -154,7 +155,8 @@ def test_a_removed_branch_falls_through_to_the_next(monkeypatch):
         return body
 
     plan = snowbreak.resolve(fetch)
-    assert [u.split("/")[3] for u in seen] == [old, new]
+    manifests = [u for u in seen if u.endswith("/manifest.json")]
+    assert [u.split("/")[3] for u in manifests] == [old, new]
     assert all(f"/{new}/PC/updates/assets/" in f.url for f in plan.files)
 
 

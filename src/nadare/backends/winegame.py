@@ -473,6 +473,10 @@ class WineGameBackend(
                 message = f"{self.display_name} is not installed yet"
             if incomplete:
                 additions["incomplete"] = True
+            if interrupted is not None:
+                # The game was installed and is part-way through an update: views keep it
+                # looking installed (the sidebar does not dim it, #2140).
+                additions["update_interrupted"] = True
             return (
                 additions,
                 version,

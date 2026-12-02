@@ -44,6 +44,16 @@ SUPPORTED_RUNTIME_APPIDS: dict[int, str] = {
     4183110: "Steam Linux Runtime 4.0",
 }
 
+#: Steam Runtime folder names under ``<umu root>/`` for each known ``require_tool_appid``.
+_RUNTIME_FOLDERS: dict[int, str] = {
+    1070560: "steamrt1",
+    1391110: "steamrt2",
+    1628350: "steamrt3",
+    4183110: "steamrt4",
+}
+
+_APPID_RE = re.compile(r'"require_tool_appid"\s+"(\d+)"')
+
 #: Oldest system umu-run that understands Steam Runtime 4 (the recommended Proton
 #: builds need it; 1.2.x, as older Bazzite images shipped, fails with "Failed to match ...
 #: with a container runtime"). Bazzite 45.20261112 ships 1.4.4 (checked 2026-11-14, #1341).
@@ -582,6 +592,29 @@ FIRST_RUNTIME_NOTE = (
     "umu needs to download the Steam Runtime once (a few "
     "hundred MB). The game starts when it is done; this can take a few minutes."
 )
+
+
+def required_runtime_folder(proton_path: str | Path | None) -> str | None:
+    """The umu runtime folder (e.g. ``'steamrt4'``) ``proton_path`` needs, or ``None``."""
+    if not proton_path:
+        return None
+    manifest = Path(proton_path) / "toolmanifest.vdf"
+    try:
+        with manifest.open("r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read(65536)
+    except OSError:
+        return None
+    match = _APPID_RE.search(text)
+    if not match:
+        return None
+    return _RUNTIME_FOLDERS.get(int(match.group(1)))
+
+
+def runtime_variant_downloaded(variant: str, umu_folders_path: str | Path | None = None) -> bool:
+    """Whether ``variant`` (e.g. ``'steamrt4'``) is already on disk in the active umu root(s)."""
+    roots = [Path(umu_folders_path) / "umu"] if umu_folders_path else shared_runtime_roots()
+    rel = Path(variant) / "pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap"
+    return any((root / rel).is_file() for root in roots)
 
 
 def runtime_downloaded(executable: str | None = None) -> bool:

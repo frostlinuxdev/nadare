@@ -3,7 +3,7 @@
 The Sandbox runs a game with your real home folder hidden from it. It was called "Secure mode"
 before b21; the name changed because it does not make a game secure, it limits what the game can
 read (see "What it does not do"). It is on by default for every game that offers it, except Chaos
-Zero Nightmare, Azur Promilia, Heaven Burns Red and Stella Sora, which are off until you switch
+Zero Nightmare, Azur Promilia, Heaven Burns Red, Stella Sora and Zenless Zone Zero, which are off until you switch
 it on. Every game that runs a publisher's
 launcher (NIKKE, NTE, the GFL2 Haoplay launcher) and every game Nadare downloads itself (the
 direct games) offers it, as a switch on the game's page and as "Sandbox" under Settings, Game
@@ -15,7 +15,7 @@ not yet. It needs `bubblewrap`
 ## On by default
 
 A game you never set it for (no `secure_mode` in its profile) plays in the Sandbox, unless its
-kind is off by default (Chaos Zero Nightmare; Azur Promilia, Heaven Burns Red and Stella Sora,
+kind is off by default (Chaos Zero Nightmare; Azur Promilia, Heaven Burns Red, Stella Sora and Zenless Zone Zero,
 whose own downloaders see the hidden home folder's small in-memory disk as the game's free
 space and stop, until the Sandbox reports the real free space). Turning the
 switch off saves `secure_mode: false` and that game stays off. When the Sandbox is on only by
@@ -45,11 +45,30 @@ replaced by an empty folder and only what the game needs is put back.
   With Sandbox on, a missing Visual C++ runtime needs Repair files before Play; its installer
   runs during Install or Repair, outside the Sandbox. QR sign-in uses Nadare's Python helper
   outside the Sandbox and does not start Wine
-- the umu runtime (`~/.local/share/umu`, writable; the runtime's own `srt-bwrap` is read only so a
-  game cannot replace the program Nadare starts it with, and Nadare only starts copies it
-  recorded the first time you used the Sandbox, so a newer one a game planted is ignored; if umu
-  later replaces its runtime, delete `~/.local/state/nadare/sandbox-runtime.json` to record the
-  new one) and a cache folder of its own
+- the umu runtime (`~/.local/share/umu`, read only, with `umu.lock` and each existing runtime
+  folder writable, and every top-level tool file and folder inside a runtime except `var` and
+  `*_platform_*` overlaid read only). Because the umu root is read only, a game cannot create a
+  new top-level runtime folder to match the AppArmor `srt-bwrap` pattern
+  (`<umu>/*/pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap`); each existing runtime's
+  `pressure-vessel` folder is a read-only mount point (cannot be written, renamed or replaced), and
+  anything created deeper inside a runtime (`<rt>/x/pressure-vessel/...`, `<rt>/var/...`) has an
+  extra path segment that `*` does not match. The runtime's platform files (`*_platform_*`) stay
+  writable inside the Sandbox as before this change so pressure-vessel can hard-link `var` into
+  them and lock `.ref`. A runtime folder itself is still writable, so a game could add new
+  top-level files there or replace the `umu` link inside it. Every umu launch therefore checks
+  each runtime folder first (#2094): `umu` must be absent or umu's own link to
+  `_v2-entry-point`, and no top-level name may be missing from the folder's `mtree.txt.gz` (umu
+  replaces a runtime folder whole, so a real one never has extra names). Otherwise the launch
+  stops and asks you to remove the runtime in Settings > Disk space. The platform folder's files
+  are checked too (#2099): every launch in the Sandbox marks them unchecked, and the next launch
+  outside it verifies each file against the platform's `usr-mtree.txt.gz`, whose own hash is in
+  the read-only `mtree.txt.gz` (no unlisted files, same sha256, same links; about 1-3 s). A
+  launch outside the Sandbox while a sandboxed game is still running is not protected by
+  this. Nadare also only starts
+  `srt-bwrap` copies it recorded the first time you used the Sandbox, so a newer one a game planted
+  is ignored; if umu later replaces its runtime, delete
+  `~/.local/state/nadare/sandbox-runtime.json` to record the new one. The Sandbox also binds a
+  cache folder of its own
   (`~/.cache/nadare/sandbox-cache`), which holds the shader caches: the shared Mesa cache at
   `shader-cache/mesa` and each game's VKD3D cache at `shader-cache/games/<profile>/vkd3d`.
   DXVK's cache stays in the game's prefix (`drive_c/users/<user>/AppData/Local/dxvk`)

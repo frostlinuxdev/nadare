@@ -1,0 +1,9 @@
+<?xml version="1.0" ?>
+<PatchList>
+	<Patch oldfile="d41d8cd98f00b204e9800998ecf8427e.0" newfile="5d41402abc4b2a76b9719d911017c592.5" patch="0123456789abcdef0123456789abcdef.272" v="aaaaaa"/>
+	<Patch oldfile="bfa99df33b137bc8fb5f5407d7e58da8.3" newfile="bfa99df33b137bc8fb5f5407d7e58da8.3" patch="fedcba9876543210fedcba9876543210.9" v="aaaaaa">
+		<Block index="0" start="0" size="3" md5="bfa99df33b137bc8fb5f5407d7e58da8"/>
+	</Patch>
+	<Patch oldfile="d41d8cd98f00b204e9800998ecf8427e.0" newfile="7d793037a0760186574b0282f2f435e7.1" patch="00112233445566778899aabbccddeeff.11" v="bbbbbb"/>
+	<Section resversion="0.104.3"/>
+</PatchList>

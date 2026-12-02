@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from nadare.core import directdl as dd
-from nadare.core import directslices
+from nadare.core import directslices, lastdiff
 from nadare.core.sources import _aes, nte, tof
 
 # The live 6.4.3 feed's game exe (a Res row).
@@ -63,26 +63,28 @@ def encrypted(xml):
     return nte.MAGIC + struct.pack("<I", len(xml.encode())) + output
 
 
-def reslist_zip(xml=XML, container=None) -> bytes:
+def reslist_zip(xml=XML, container=None, diff=b"unused") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         archive.writestr("ResList.bin", encrypted(xml) if container is None else container)
-        archive.writestr("lastdiff.bin", b"unused")
+        archive.writestr("lastdiff.bin", diff)
     return buf.getvalue()
 
 
-def routes(xml=XML, config=CFG, container=None) -> dict:
+def routes(xml=XML, config=CFG, container=None, diff=b"unused") -> dict:
     version = (
         ET.fromstring(config).findtext("ResVersion") if config.startswith(b"<config>") else "?"
     )
     return {
         CONFIG: config,
-        ROOT + f"/Version/Windows/version/{version}/ResList.bin.zip": reslist_zip(xml, container),
+        ROOT + f"/Version/Windows/version/{version}/ResList.bin.zip": reslist_zip(
+            xml, container, diff
+        ),
     }
 
 
-def resolve(xml=XML, config=CFG, container=None):
-    r = routes(xml, config, container)
+def resolve(xml=XML, config=CFG, container=None, diff=b"unused"):
+    r = routes(xml, config, container, diff)
     calls = []
 
     def fetch(url, headers=None):
@@ -259,6 +261,37 @@ def test_rejects_missing_zip_member():
         tof.resolve(lambda url, headers: CFG if url == CONFIG else buf.getvalue())
 
 
+# --- the patch list beside the file list (#1961) ----------------------------------------------
+
+TOF_LASTDIFF = (FIX / "tof_lastdiff.xml").read_text()
+
+
+def md5(data: bytes) -> str:
+    return hashlib.md5(data).hexdigest()
+
+
+def test_the_patch_list_of_the_zip_is_planned_per_object():
+    # The rows join only <Res> objects: a Pak member is not something the publisher
+    # patches on its own, so the fixture's Pak members are not joined here.
+    extra = (
+        f'<Res filename="data/c.bin" filesize="5" md5="{md5(b"hello")}"/>'
+        f'<Res filename="data/d.bin" filesize="3" md5="{md5(b"bye")}"/>'
+    )
+    plan, _ = resolve(XML.replace("</ResList>", extra + "</ResList>"), diff=encrypted(TOF_LASTDIFF))
+    rows = plan.extra[lastdiff.EXTRA_KEY]
+    assert [(row.path, row.new_size, row.patch.size) for row in rows] == [
+        ("data/c.bin", 5, 272),
+        ("data/d.bin", 3, 9),
+    ]
+    assert all(row.patch.url.startswith(ROOT + "/Res/") for row in rows)
+    assert plan.extra["installed_size"] == 18
+
+
+def test_a_lastdiff_that_does_not_decode_only_means_whole_objects():
+    plan, _ = resolve(diff=b"garbage")
+    assert lastdiff.EXTRA_KEY not in plan.extra
+
+
 class MemoryTransport:
     """Only replace byte transfer; directdl verifies and installs the real payloads."""
 
@@ -275,6 +308,8 @@ class MemoryTransport:
             Path(dest).write_bytes(self.objects[path])
 
         monkeypatch.setattr(dd, "download", download)
+        # MemoryTransport only mocks dd.download (no HTTP server listens on port 9999).
+        monkeypatch.setattr(dd, "_stream_slices_archive", lambda *a, **k: None)
 
     def close(self):
         pass

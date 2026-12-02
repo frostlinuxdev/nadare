@@ -12,14 +12,16 @@ which it derives from the entry's ``Exe`` and ``AppName`` (see :func:`shortcut_a
 * ``<appid>.png`` - the wide header
 
 The originals are copied, never linked: Steam may run as a Flatpak and cannot follow a
-link into the host's folders. A small marker per appid records the files Nadare copied, so
-a user's own grid image (a file that was already there) is never overwritten or removed.
+link into the host's folders. A small marker per appid records the files Nadare copied and
+their SHA-256, so a user's own grid image (one that was already there, or one the player set
+in Steam over Nadare's since, audit 11-30 P10 F4) is never overwritten or removed.
 Everything here is best effort: a missing image or an unwritable folder must never stop
 the shortcut from being added.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import zlib
@@ -55,9 +57,7 @@ def shortcut_appid(exe: str, app_name: str) -> int:
     return zlib.crc32((str(exe) + str(app_name)).encode()) | 0x80000000
 
 
-def write_grid(
-    shortcuts_vdf: str | Path, appid: int, art: Mapping[str, Path | None]
-) -> list[Path]:
+def write_grid(shortcuts_vdf: str | Path, appid: int, art: Mapping[str, Path | None]) -> list[Path]:
     """Copy ``art`` next to ``shortcuts_vdf`` as this ``appid``'s grid images.
 
     ``art`` maps ``cover``/``hero``/``logo``/``header`` to existing images; a missing
@@ -75,23 +75,26 @@ def write_grid(
     except OSError as exc:
         log.debug("cannot make the Steam grid folder %s: %s", grid, exc)
         return written
-    owned = _marker_files(grid, appid)
-    added = False
+    recorded = _marker(grid, appid)
+    owned = {name: digest for name, digest in recorded.items() if _still_ours(grid / name, digest)}
+    changed = owned != recorded
     for name, source in jobs:
         dest = grid / name
         if (dest.exists() or dest.is_symlink()) and dest.name not in owned:
             log.debug("Steam grid image %s is not Nadare's; left alone", dest)
             continue
         try:
-            atomicfile.write(dest, source.read_bytes(), mode=0o644)
+            data = source.read_bytes()
+            atomicfile.write(dest, data, mode=0o644)
         except OSError as exc:
             log.debug("cannot write the Steam grid image %s: %s", dest, exc)
             continue
         written.append(dest)
-        if dest.name not in owned:
-            owned.add(dest.name)
-            added = True
-    if added:
+        digest = hashlib.sha256(data).hexdigest()
+        if owned.get(dest.name) != digest:
+            owned[dest.name] = digest
+            changed = True
+    if changed:
         _write_marker(grid, appid, owned)
     return written
 
@@ -100,8 +103,11 @@ def remove_grid(shortcuts_vdf: str | Path, appid: int) -> list[Path]:
     """Remove the grid images Nadare wrote for ``appid``; others in that folder stay."""
     grid = Path(shortcuts_vdf).parent / "grid"
     removed: list[Path] = []
-    for name in sorted(_marker_files(grid, appid)):
+    for name, digest in sorted(_marker(grid, appid).items()):
         path = grid / name
+        if not _still_ours(path, digest):
+            log.debug("Steam grid image %s was changed since Nadare wrote it; kept", path)
+            continue
         try:
             path.unlink()
         except FileNotFoundError:
@@ -158,27 +164,49 @@ def _marker_path(grid: Path, appid: int) -> Path:
     return grid / f".nadare-{appid}.json"
 
 
-def _marker_files(grid: Path, appid: int) -> set[str]:
-    """Names the marker says Nadare wrote for ``appid`` (empty when unreadable)."""
+def _marker(grid: Path, appid: int) -> dict[str, str | None]:
+    """Names the marker says Nadare wrote for ``appid`` and their SHA-256 (empty when unreadable).
+
+    A marker from before the hashes were recorded gives ``None``: that file is still trusted.
+    """
     try:
         data = json.loads(_marker_path(grid, appid).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return set()
+        return {}
     names = data.get("files") if isinstance(data, dict) else None
     if not isinstance(names, list):
-        return set()
-    return {
-        name
-        for name in names
-        if isinstance(name, str) and _SAFE_NAME.match(name) and ".." not in name
-    }
+        return {}
+    hashes = data.get("sha256")
+    if not isinstance(hashes, dict):
+        hashes = {}
+    found: dict[str, str | None] = {}
+    for name in names:
+        if isinstance(name, str) and _SAFE_NAME.match(name) and ".." not in name:
+            digest = hashes.get(name)
+            found[name] = digest if isinstance(digest, str) else None
+    return found
 
 
-def _write_marker(grid: Path, appid: int, owned: set[str]) -> None:
+def _still_ours(path: Path, digest: str | None) -> bool:
+    """Whether ``path`` still holds what Nadare wrote (a missing file is still ours to rewrite)."""
+    if digest is None:
+        return True
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def _write_marker(grid: Path, appid: int, owned: dict[str, str | None]) -> None:
+    hashes = {name: digest for name, digest in owned.items() if digest is not None}
     try:
         atomicfile.write(
             _marker_path(grid, appid),
-            json.dumps({"files": sorted(owned)}, separators=(",", ":")),
+            json.dumps(
+                {"files": sorted(owned), "sha256": hashes}, separators=(",", ":"), sort_keys=True
+            ),
             mode=0o644,
         )
     except OSError as exc:

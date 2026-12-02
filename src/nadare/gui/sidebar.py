@@ -44,6 +44,9 @@ def _running(status: Status | None) -> bool:
 
 
 def _updatable(status: Status | None) -> bool:
+    """An update is available, or a paused or interrupted update waits to finish (#2140)."""
+    if status is not None and (status.data or {}).get("update_interrupted") is True:
+        return True
     return update_available(status)
 
 

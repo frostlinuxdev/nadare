@@ -85,6 +85,10 @@ class TermsNotAccepted(RuntimeError):
     """STOVE wants the account to accept the game's terms of service first (exit 5)."""
 
 
+class UnderMaintenance(RuntimeError):
+    """STOVE will not start the game until its maintenance ends (exit 7, #2090)."""
+
+
 class TermsNotConfirmed(RuntimeError):
     """STOVE still reports the terms as not agreed right after they were accepted (exit 6)."""
 
@@ -96,6 +100,9 @@ RELOGIN_CODE = "44010"
 
 #: ``gc/check`` answer for an account that never agreed to the game's terms of service.
 TERMS_NOT_ACCEPTED_CODE = "406401"
+
+#: ``gc/check`` answer while the game is under maintenance (#2090).
+MAINTENANCE_CODE = "503100"
 
 #: The viewarea STOVE's own policy page sends to list and to agree to a game's terms.
 TERMS_AGREE_VIEWAREA = "SVC_AG"
@@ -758,6 +765,11 @@ class StoveAuth:
                     raise TermsNotAccepted(
                         "this STOVE account has not accepted the game's terms of service yet"
                     )
+                if code == MAINTENANCE_CODE:
+                    raise UnderMaintenance(
+                        f"the game is under maintenance (gc/check code={code} "
+                        f"msg={data.get('message')})"
+                    )
                 raise RuntimeError(f"gc/check failed code={code} msg={data.get('message')}")
             v = data.get("value")
             v = v if isinstance(v, dict) else {}
@@ -1155,6 +1167,8 @@ def main(argv=None) -> int:
         return fail("terms_not_confirmed", 6, e)
     except TermsNotAccepted as e:
         return fail("terms_required", 5, e)
+    except UnderMaintenance as e:
+        return fail("maintenance", 7, e)
     except RequestException as e:
         return fail("network", 4, e)
     except RuntimeError as e:

@@ -241,7 +241,7 @@ def test_sandbox_binds_owned_base_without_exposing_other_data(tmp_path):
     flags, _ = gamesandbox.wrap(
         ["umu-run"], {"UMU_FOLDERS_PATH": str(base)}, prefix=prefix, home=Path.home()
     )
-    assert ["--bind", str(base), str(base)] == flags[
+    assert ["--ro-bind", str(base), str(base)] == flags[
         flags.index(str(base)) - 1 : flags.index(str(base)) + 2
     ]
     assert str(paths.data_dir()) not in flags

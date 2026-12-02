@@ -32,7 +32,7 @@ from urllib.parse import urlparse
 from . import diskspace, download, ownerlease, paths
 from .config import profile_value  # the one reader (#1455 R4-11)
 from .directkinds import CATALOG_KINDS
-from .events import Cancel, Emitter, Event, emitter
+from .events import Cancel, Cancelled, Emitter, Event, emitter
 
 log = logging.getLogger("nadare.runners")
 
@@ -803,6 +803,13 @@ def _published_sha512(sum_asset: Mapping[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # install
 # ---------------------------------------------------------------------------
+def _drop(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def install(
     runner_id: str,
     *,
@@ -896,11 +903,13 @@ def install(
 
         try:
             dest = _extract(result.path, cancel=cancel, emit=say)
-        finally:
-            try:
-                result.path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        except Cancelled:
+            # Keep the verified tarball: _reuse_verified takes it on the retry (audit 11-30).
+            raise
+        except BaseException:
+            _drop(result.path)
+            raise
+        _drop(result.path)
 
     source = "pinned sha256" if pinned else ("asset digest" if expected_sha256 else "sha512")
     say(Event("log", f"checksum ok ({source})"))
@@ -1223,6 +1232,7 @@ def runner_usage(profiles: Mapping[str, Mapping[str, Any]]) -> dict[str, list[st
             wanted = value.lower()
             if not candidate.exists() and os.sep not in value:
                 targets.extend(p for p in installed.values() if wanted in p.name.lower())
+        targets.append(_runner_holding(profile, by_resolved))  # P05 F1: a custom wine_binary
         for target in targets:
             if target is None:
                 continue
@@ -1245,6 +1255,27 @@ def _on_a_deck() -> bool:
     from . import steamdeck
 
     return steamdeck.detected()
+
+
+def _runner_holding(
+    profile: Mapping[str, Any], by_resolved: Mapping[str, list[str]]
+) -> Path | None:
+    """The installed runner a profile's ``wine_binary`` lives in, or ``None``.
+
+    A custom Wine inside a runner tree (``…/dwproton-11.0-15/files/bin/wine``) needs that runner
+    just as a profile that names it does.
+    """
+    wine = str(profile_value(profile, "wine_binary") or "").strip()
+    if not wine:
+        return None
+    try:
+        resolved = Path(wine).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return None
+    for parent in resolved.parents:
+        if str(parent) in by_resolved:
+            return parent
+    return None
 
 
 def unused_old_runners(profiles: Mapping[str, Mapping[str, Any]]) -> list[Path]:

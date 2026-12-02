@@ -38,6 +38,8 @@ AUTH_EXIT_MESSAGES: dict[int, str] = {
     "Read and accept them in Nadare when it asks, or open " + TERMS_URL + " in your browser "
     "while signed in to the same STOVE account, then try again.",
     6: "STOVE did not confirm the terms yet. Try Play again in a minute.",
+    7: "Chaos Zero Nightmare is under maintenance, and STOVE will not start it until the "
+    "maintenance ends. Press Launch again after it ends; no new login is needed.",
 }
 
 

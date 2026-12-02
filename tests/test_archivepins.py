@@ -54,6 +54,9 @@ def test_the_published_form_is_compact_base64():
         lambda d: d["archives"]["g"]["parts"][0].update(url="ftp://x/g.zip"),
         lambda d: d["archives"]["g"].update(parts=[]),
         lambda d: d.update(archives=["not", "a", "mapping"]),
+        # P08 F7 (audit 11-30): a typo'd md5 blamed the publisher's CDN for every install
+        lambda d: d["archives"]["g"].update(publisher_md5="0" * 31),
+        lambda d: d["archives"]["g"].update(publisher_md5="z" * 32),
     ],
 )
 def test_a_malformed_document_is_refused(mutate):

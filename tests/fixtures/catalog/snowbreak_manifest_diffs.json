@@ -1,0 +1,36 @@
+{
+ "version": "3.6.0.187",
+ "projectVersion": "3.6.0",
+ "pathOffset": "assets",
+ "bUserCache": false,
+ "bOnlyPatches": true,
+ "paks": [
+  {
+   "name": "Game/Binaries/Win64/Game.exe",
+   "hash": "faab350ea1acc63fa71ae7e9ab12f205",
+   "sizeInBytes": 9,
+   "bPrimary": 0,
+   "base": "",
+   "diff": "",
+   "diffSizeBytes": 0
+  },
+  {
+   "name": "Game/Content/Paks/APP_Game_Blueprints_0-WindowsNoEditor.pak",
+   "hash": "617adcc8d8d89479727405516294d011",
+   "sizeInBytes": 99904,
+   "bPrimary": 1,
+   "base": "f9466f234ed381b8f2251760bd88c0f8",
+   "diff": "200d2a04f0b3ed3342ab88f1a4723f7e",
+   "diffSizeBytes": 10052
+  },
+  {
+   "name": "Game/Content/Paks/PAK_Game_Blueprints_3-WindowsNoEditor.pak",
+   "hash": "c014a921ec22edfbca5f9b791b4bca52",
+   "sizeInBytes": 22,
+   "bPrimary": 0,
+   "base": "",
+   "diff": "",
+   "diffSizeBytes": 0
+  }
+ ]
+}

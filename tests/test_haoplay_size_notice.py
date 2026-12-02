@@ -29,5 +29,8 @@ def test_the_page_notice_gives_the_full_size_not_the_old_estimate(tmp_path):
     assert not any(token.endswith("GB") for token in text.split())
 
 
-def test_the_notice_says_other_voice_packs_make_it_bigger(tmp_path):
-    assert "more with others" in _backend(tmp_path).page_notice[0].lower()
+def test_the_notice_says_one_voice_language_is_installed(tmp_path):
+    text = _backend(tmp_path).page_notice[0].lower()
+    assert "one voice language" in text
+    # #2080: you switch language; you do not download the others as well.
+    assert "more with others" not in text

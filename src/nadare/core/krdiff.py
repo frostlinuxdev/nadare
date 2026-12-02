@@ -134,20 +134,32 @@ def _section(f: BinaryIO, raw: int, comp: int, limit: int) -> io.BytesIO:
     return io.BytesIO(out)
 
 
-def _files(paths_: list[str], offsets: list[int], sizes: list[int]) -> tuple[list, list]:
+def _files(
+    paths_: list[str],
+    offsets: list[int],
+    sizes: list[int],
+    *,
+    skip: set[int] | frozenset[int] = frozenset(),
+) -> tuple[list[FileEntry], list[str]]:
     """Split HDiffPatch's path list into files and folders.
 
-    The ``offsets`` name the files that carry data. A folder's path ends with ``/`` (the root
-    is ``""``); any other path the offsets skip is an *empty* file, not a folder."""
+    The ``offsets`` name the files that carry data. Indices in ``skip`` belong to
+    ``sameFilePairs`` (copied from the old tree, not written by the diff body). A folder's path
+    ends with ``/`` (the root is ``""``); any other path the offsets skip is an *empty* file,
+    not a folder."""
     files: list[FileEntry] = []
     dirs: list[str] = []
     want = offsets[0] if offsets else -1
     k = 0
     for i, path in enumerate(paths_):
         if i == want:
+            if i in skip:
+                raise KrDiffError("the patch's file list overlaps copied files")
             files.append(FileEntry(path, sizes[k]))
             k += 1
             want = want + offsets[k] + 1 if k < len(offsets) else -1
+        elif i in skip:
+            continue
         elif path == "" or path.endswith("/"):
             dirs.append(path)
         else:
@@ -174,49 +186,150 @@ class DirHead:
     old_size: int
     new_size: int
     compression: str
+    old_ref_paths: tuple[str, ...] = ()
+    same_file_pairs: tuple[tuple[str, str], ...] = ()
+    same_file_size: int = 0
+    checksum_type: str = ""
+    checksum_old_ref: bytes = b""
+    checksum_new_ref: bytes = b""
+    checksum_copy_file: bytes = b""
+    checksum_diff_data: bytes = b""
 
 
-def read_dir_head(f: BinaryIO, *, allow_old: bool = True) -> DirHead:
+def read_dir_head(
+    f: BinaryIO, *, allow_old: bool = True, vanilla: bool = False
+) -> DirHead:
     """Parse the ``HDIFF19`` head; ``f`` is left at the start of the body that follows.
 
-    Shared by Kuro's ``.krpdiff`` (``HDIFF13`` body, :func:`read_header`) and a full install
-    diff (``HDIFFSF20`` body, :mod:`nadare.core.hdiffsf`). Kuro's variant stores the old
-    files' sizes in the head and upstream HDiffPatch does not, so the two layouts only agree
-    when there are no old files: ``allow_old=False`` (a full install) refuses any before the
-    head is read."""
+    Shared by Kuro's ``.krpdiff`` (``HDIFF13`` body, :func:`read_header`) and vanilla
+    HDiffPatch directory diffs (:mod:`nadare.core.hdiffsf`). Kuro's variant stores the old
+    files' sizes in the head; vanilla HDiffPatch omits them and appends ``sameFilePairs`` and
+    ``newExecuteList`` after ``new_sizes``, so pass ``vanilla=True`` for upstream patches with
+    old files. ``allow_old=False`` (a full install) refuses any old files before the head is
+    read."""
     if _delim(f, ord("&"), 10) != "HDIFF19":
         raise KrDiffError("not an HDiffPatch directory patch (no HDIFF19)")
     compression = _delim(f, ord("&"), 10)
-    _delim(f, 0, 15)  # checksum name; Kuro's md5 list is what outputs are checked against
+    checksum_type = _delim(f, 0, 15)
     if compression not in ("zstd", ""):
         raise KrDiffError(f"unsupported patch compression {compression!r}")
     _byte(f)
     _byte(f)
     fields = [_varint(f) for _ in range(17)]
-    (old_count, _, new_count, _, old_refs, old_size, new_refs, new_size) = fields[:8]
-    if not allow_old and (old_refs or old_size or fields[8]):
+    (
+        old_count,
+        old_utf8_len,
+        new_count,
+        new_utf8_len,
+        old_refs,
+        old_size,
+        new_refs,
+        new_size,
+        same_pairs,
+        same_size,
+        new_exec_count,
+        _private_reserved,
+        private_extern,
+        extern,
+        head_raw,
+        head_comp,
+        checksum_bytes,
+    ) = fields
+    if not allow_old and (old_refs or old_size or same_pairs):
         raise KrDiffError("this diff needs old files; only a full install is supported")
-    private_extern, extern, head_raw, head_comp, checksum_bytes = fields[12:17]
-    if max(old_count, new_count, old_refs, new_refs) > MAX_PATHS:
+    if max(old_count, new_count, old_refs, new_refs, same_pairs, new_exec_count) > MAX_PATHS:
         raise KrDiffError("the patch lists too many files")
-    f.seek(checksum_bytes * 4, os.SEEK_CUR)
+    if checksum_bytes > 64:
+        raise KrDiffError("the patch's checksum size is larger than allowed")
+    if vanilla and bool(checksum_type) != bool(checksum_bytes):
+        raise KrDiffError("the patch's checksum header does not add up")
+    checksum_blob = f.read(checksum_bytes * 4)
+    if len(checksum_blob) != checksum_bytes * 4:
+        raise KrDiffError("the patch ends early")
+    c_old = checksum_blob[0:checksum_bytes]
+    c_new = checksum_blob[checksum_bytes : checksum_bytes * 2]
+    c_copy = checksum_blob[checksum_bytes * 2 : checksum_bytes * 3]
+    c_diff = checksum_blob[checksum_bytes * 3 : checksum_bytes * 4]
     head = _section(f, head_raw, head_comp, MAX_HEAD_BYTES)
     old_paths = [_delim(head, 0, 1024) for _ in range(old_count)]
+    if vanilla and head.tell() != old_utf8_len:
+        raise KrDiffError("the patch's old path list does not match its declared size")
     new_paths = [_delim(head, 0, 1024) for _ in range(new_count)]
+    if vanilla and head.tell() != old_utf8_len + new_utf8_len:
+        raise KrDiffError("the patch's new path list does not match its declared size")
     old_offsets = [_varint(head) for _ in range(old_refs)]
     new_offsets = [_varint(head) for _ in range(new_refs)]
-    old_sizes = [_varint(head) for _ in range(old_refs)]
+    if not vanilla:
+        old_sizes = [_varint(head) for _ in range(old_refs)]
+        new_sizes = [_varint(head) for _ in range(new_refs)]
+        old_files, _ = _files(old_paths, old_offsets, old_sizes)
+        new_files, new_dirs = _files(new_paths, new_offsets, new_sizes)
+        if sum(e.size for e in old_files) != old_size or sum(e.size for e in new_files) != new_size:
+            raise KrDiffError("the patch's file sizes do not add up")
+        old_files = [FileEntry(_safe(e.path), e.size) for e in old_files]
+        new_files = [FileEntry(_safe(e.path), e.size) for e in new_files]
+        new_dirs = [_safe(d) for d in new_dirs if d.strip("/")]
+        f.seek(private_extern + extern, os.SEEK_CUR)
+        return DirHead(
+            tuple(old_files), tuple(new_files), tuple(new_dirs), old_size, new_size, compression
+        )
+
     new_sizes = [_varint(head) for _ in range(new_refs)]
-    old_files, _ = _files(old_paths, old_offsets, old_sizes)
-    new_files, new_dirs = _files(new_paths, new_offsets, new_sizes)
-    if sum(e.size for e in old_files) != old_size or sum(e.size for e in new_files) != new_size:
+    old_ref_paths: list[str] = []
+    idx = -1
+    for delta in old_offsets:
+        idx += delta + 1
+        if idx < 0 or idx >= old_count:
+            raise KrDiffError("the patch's old file list does not add up")
+        raw_path = old_paths[idx]
+        if not raw_path or raw_path.endswith("/"):
+            raise KrDiffError("the patch references a folder as an old file")
+        old_ref_paths.append(_safe(raw_path))
+    same_file_pairs: list[tuple[str, str]] = []
+    same_new_indices: set[int] = set()
+    bn, bo = -1, -1
+    for _ in range(same_pairs):
+        bn += 1 + _varint(head)
+        first = _byte(head)
+        delta = _varint(head, 1, first)
+        bo += 1 + (-delta if first & 0x80 else delta)
+        if not (0 <= bn < new_count) or not (0 <= bo < old_count):
+            raise KrDiffError("the patch's copied file list does not add up")
+        np, op = new_paths[bn], old_paths[bo]
+        if not np or np.endswith("/") or not op or op.endswith("/"):
+            raise KrDiffError("the patch copies a folder as a file")
+        if bn in same_new_indices:
+            raise KrDiffError("the patch copies the same new file twice")
+        same_new_indices.add(bn)
+        same_file_pairs.append((_safe(np), _safe(op)))
+    exec_idx = -1
+    for _ in range(new_exec_count):
+        exec_idx += 1 + _varint(head)
+        if not (0 <= exec_idx < new_count):
+            raise KrDiffError("the patch's executable list does not add up")
+    if head.tell() != head_raw:
+        raise KrDiffError("the patch head has trailing data")
+    new_files, new_dirs = _files(new_paths, new_offsets, new_sizes, skip=same_new_indices)
+    if sum(e.size for e in new_files) != new_size:
         raise KrDiffError("the patch's file sizes do not add up")
-    old_files = [FileEntry(_safe(e.path), e.size) for e in old_files]
     new_files = [FileEntry(_safe(e.path), e.size) for e in new_files]
     new_dirs = [_safe(d) for d in new_dirs if d.strip("/")]
     f.seek(private_extern + extern, os.SEEK_CUR)
     return DirHead(
-        tuple(old_files), tuple(new_files), tuple(new_dirs), old_size, new_size, compression
+        (),
+        tuple(new_files),
+        tuple(new_dirs),
+        old_size,
+        new_size,
+        compression,
+        old_ref_paths=tuple(old_ref_paths),
+        same_file_pairs=tuple(same_file_pairs),
+        same_file_size=same_size,
+        checksum_type=checksum_type,
+        checksum_old_ref=c_old,
+        checksum_new_ref=c_new,
+        checksum_copy_file=c_copy,
+        checksum_diff_data=c_diff,
     )
 
 

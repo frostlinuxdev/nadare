@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote
 
@@ -19,6 +20,8 @@ from ..directdl import require_https
 from . import Fetch, default_fetch, ungzip
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]{8,64}")
+#: ``Plan.extra`` key carrying the live byte size declared in ``config.size`` (#2081).
+INDEX_SIZE_KEY = "index_size"
 
 
 def _json(data: bytes, what: str) -> dict[str, Any]:
@@ -42,9 +45,50 @@ def _patch_extra(root: str, configs: dict[str, Any]) -> dict[str, Any]:
 
 
 
-def _cdn_root(
+def config_size(config: Mapping[str, Any]) -> int | None:
+    """Positive byte size declared in a Kuro ``config`` object, or ``None`` (#2081)."""
+    raw = config.get("size")
+    if isinstance(raw, bool) or raw is None:
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def ordered_cdns(cdns: Any) -> tuple[str, ...]:
+    """Order Kuro's ``cdnList`` by priority ``P`` descending, highest first (#2081).
+
+    Ties preserve the publisher's order; duplicate URLs keep their highest-``P`` position.
+    """
+    if not isinstance(cdns, (list, tuple)) or not cdns:
+        raise directdl.DirectError("index is missing a valid CDN list")
+    entries: list[tuple[int, str]] = []
+    for item in cdns:
+        if not isinstance(item, Mapping) or "P" not in item or "url" not in item:
+            raise directdl.DirectError("index is missing a valid CDN list")
+        priority = item["P"]
+        if isinstance(priority, bool):
+            raise directdl.DirectError("index is missing a valid CDN list")
+        try:
+            score = int(priority)
+        except (TypeError, ValueError) as exc:
+            raise directdl.DirectError("index is missing a valid CDN list") from exc
+        entries.append((score, require_https(str(item["url"]))))
+    entries.sort(key=lambda pair: pair[0], reverse=True)
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for _score, url in entries:
+        if url not in seen:
+            seen.add(url)
+            ordered.append(url)
+    return tuple(ordered)
+
+
+def _cdn_roots(
     index: dict[str, Any], block: dict[str, Any] | None = None
-) -> tuple[dict[str, Any], str]:
+) -> tuple[dict[str, Any], tuple[str, ...]]:
     try:
         if block is None:
             default = index["default"]
@@ -53,12 +97,52 @@ def _cdn_root(
         else:
             config = block["config"]
             cdns = block["cdnList"] if "cdnList" in block else index["default"]["cdnList"]
-        root = max(cdns, key=lambda cdn: int(cdn["P"]))["url"]
     except (KeyError, TypeError, ValueError) as exc:
         raise directdl.DirectError("index is missing the CDN list or config") from exc
     if not isinstance(config, dict):
         raise directdl.DirectError("index config is not an object")
-    return config, require_https(str(root))
+    return config, ordered_cdns(cdns)
+
+
+def _mirrors(roots: tuple[str, ...], used: str, rel: str) -> tuple[str, ...]:
+    """The same object on every other CDN of the list, in priority order (#2081, #2118).
+
+    The download falls over to them per file when ``used`` stops answering.
+    """
+    return tuple(require_https(root + rel) for root in roots if root != used)
+
+
+def _fetch_manifest(
+    fetch: Fetch, roots: tuple[str, ...], index_file: str
+) -> tuple[dict[str, Any], str]:
+    """Fetch an ``indexFile`` across ``roots`` in priority order, failing over on error (#2081)."""
+    quoted = quote(index_file, safe="/")
+    last: directdl.DirectError | None = None
+    for root in roots:
+        list_url = require_https(root + quoted)
+        try:
+            return _json(fetch(list_url, None), "indexFile"), root
+        except directdl.DirectError as exc:
+            last = exc
+    if last is None:  # pragma: no cover - roots is always non-empty
+        raise directdl.DirectError("index is missing a valid CDN list")
+    raise last
+
+
+def resolve_size(
+    index_url: str,
+    *,
+    fetch: Fetch | None = None,
+    predownload: bool = False,
+) -> int | None:
+    """Read live ``config.size`` from Kuro's ``index.json`` without ``indexFile`` (#2081)."""
+    fetch = fetch or default_fetch
+    index = _json(fetch(index_url, None), "index")
+    block = index.get("predownload") if predownload else None
+    if predownload and not isinstance(block, dict):
+        return None
+    config, _roots = _cdn_roots(index, block if isinstance(block, dict) else None)
+    return config_size(config)
 
 
 def _index_url(group: str, prefix: str, token: str) -> str:
@@ -159,7 +243,7 @@ def resolve_game(
     block = index.get("predownload") if predownload else None
     if predownload and not isinstance(block, dict):
         return None
-    config, root = _cdn_root(index, block if isinstance(block, dict) else None)
+    config, roots = _cdn_roots(index, block if isinstance(block, dict) else None)
 
     try:
         version = str(config["version"])
@@ -168,8 +252,7 @@ def resolve_game(
     except KeyError as exc:
         raise directdl.DirectError(f"index config is missing {exc.args[0]!r}") from exc
 
-    list_url = require_https(root + quote(index_file, safe="/"))
-    manifest = _json(fetch(list_url, None), "indexFile")
+    manifest, root = _fetch_manifest(fetch, roots, index_file)
 
     resources = manifest.get("resource")
     if not isinstance(resources, list):
@@ -187,21 +270,31 @@ def resolve_game(
             raise directdl.DirectError(f"resource is missing {exc.args[0]!r}") from exc
         except (TypeError, ValueError) as exc:
             raise directdl.DirectError("resource has an invalid size") from exc
-        url = require_https(root + quote(base_url + path, safe="/"))
-        files.append(directdl.RemoteFile(path=path, url=url, size=size, md5=md5))
+        rel = quote(base_url + path, safe="/")
+        url = require_https(root + rel)
+        files.append(
+            directdl.RemoteFile(
+                path=path, url=url, size=size, md5=md5, mirrors=_mirrors(roots, root, rel)
+            )
+        )
+
+    extra = _patch_extra(root, {"": config.get("patchConfig")})
+    declared_size = config_size(config)
+    if declared_size is not None:
+        extra[INDEX_SIZE_KEY] = declared_size
 
     return directdl.Plan(
         game_tag=game_tag,
         version=version,
         files=tuple(files),
         exe=exe,
-        extra=_patch_extra(root, {"": config.get("patchConfig")}),
+        extra=extra,
     )
 
 
 def _bundle_files(
     fetch: Fetch,
-    root: str,
+    roots: tuple[str, ...],
     names: list[Any],
     packs: dict[str, Any],
     *,
@@ -213,6 +306,7 @@ def _bundle_files(
     seen: set[str] = set()
     pack_versions: list[tuple[str, str]] = []
     patch_configs: dict[str, Any] = {}
+    active_root = roots[0]
     for name in names:
         pack = packs.get(name)
         if not isinstance(pack, dict):
@@ -224,8 +318,8 @@ def _bundle_files(
             raise directdl.DirectError(f"pack {name!r} is missing {exc.args[0]!r}") from exc
         pack_versions.append((str(name), str(pack.get("version") or "")))
         patch_configs[str(name)] = pack.get("patchConfig")
-        index_url = require_https(root + quote(index_file, safe="/"))
-        manifest = _json(fetch(index_url, None), "indexFile")
+        manifest, pack_root = _fetch_manifest(fetch, roots, index_file)
+        active_root = pack_root
         resources = manifest.get("resource")
         if not isinstance(resources, list):
             raise directdl.DirectError(f"pack {name!r} is missing its resource list")
@@ -243,8 +337,17 @@ def _bundle_files(
             if path in seen:
                 raise directdl.DirectError(f"{path} is listed in more than one pack")
             seen.add(path)
-            url = require_https(root + quote(base_url + path, safe="/"))
-            files.append(directdl.RemoteFile(path=path, url=url, size=size, md5=md5))
+            rel = quote(base_url + path, safe="/")
+            url = require_https(pack_root + rel)
+            files.append(
+                directdl.RemoteFile(
+                    path=path,
+                    url=url,
+                    size=size,
+                    md5=md5,
+                    mirrors=_mirrors(roots, pack_root, rel),
+                )
+            )
 
     # The first pack's version is the plan's; a pack that moved on its own is added, so a
     # tier pack updated alone is seen as an update too (#905). Equal versions stay plain.
@@ -254,7 +357,7 @@ def _bundle_files(
         version += "+" + "+".join(moved)
     return directdl.Plan(
         game_tag=game_tag, version=version, files=tuple(files), exe=exe,
-        extra=_patch_extra(root, patch_configs),
+        extra=_patch_extra(active_root, patch_configs),
     )
 
 
@@ -303,10 +406,10 @@ def resolve_bundle(
     try:
         source: dict[str, Any] = block if isinstance(block, dict) else index
         cdns = source["cdnList"] if "cdnList" in source else index["cdnList"]
-        root = require_https(str(max(cdns, key=lambda cdn: int(cdn["P"]))["url"]))
         packs = source["resourcePacks"]
     except (KeyError, TypeError, ValueError) as exc:
         raise directdl.DirectError("index is missing the CDN list, packs or bundles") from exc
+    roots = ordered_cdns(cdns)
     if not isinstance(packs, dict):
         raise directdl.DirectError("index packs or bundles are not objects")
 
@@ -337,4 +440,4 @@ def resolve_bundle(
             raise directdl.DirectError("index is missing the CDN list, packs or bundles") from exc
         names = _bundle_names(bundles, tier)
 
-    return _bundle_files(fetch, root, names, packs, game_tag=game_tag, exe=exe)
+    return _bundle_files(fetch, roots, names, packs, game_tag=game_tag, exe=exe)

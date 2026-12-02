@@ -21,8 +21,9 @@ import json
 import os
 import re
 import shutil
+import time
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,27 @@ class ExternalToolError(RuntimeError):
 
 class ReleaseLookupError(ExternalToolError):
     """GitHub could not be asked for the newest release (offline, DNS, rate limit)."""
+
+
+#: A tool that exits non-zero this soon after its command started, changed no game file and
+#: left its patch as it was, crashed at start rather than failing later (#2131). CPDD's bad
+#: 0.6.22/0.6.23 releases die about 4 s in; a real session lasts minutes, so 60 s separates
+#: the two without waiting on a slow start.
+CRASH_AT_START_SECONDS = 60.0
+
+
+class ExternalToolCrashedAtStart(ExternalToolError):
+    """The tool exited non-zero right after starting, changing nothing: try an older release.
+
+    ``tag`` and ``code`` let the caller record the version and say which one it tried next
+    (#2131). The message is the same as a late exit without changes, so callers that do not
+    fall back still show today's words.
+    """
+
+    def __init__(self, message: str, *, tag: str, code: int) -> None:
+        super().__init__(message)
+        self.tag = tag
+        self.code = code
 
 
 class ExternalToolUnchanged(ExternalToolError):
@@ -99,6 +121,9 @@ class ExternalTool:
     #: The site's how-to for this game's Language row (picking, switching, after an update);
     #: empty: the row shows no guide link.
     guide_url: str = ""
+    #: Native 64-bit Windows DLL stems (e.g. ``"d3dcompiler_47"``) placed beside the exe and
+    #: merged as ``<name>=n,b`` into ``WINEDLLOVERRIDES`` for this tool only (#2131).
+    native_dlls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -125,6 +150,8 @@ class ExternalRecord:
     #: Pre-patch markers from before game updates (newest first, at most 4): a restore may put
     #: one of these back instead of ``marker_sha256`` (Neon review6, 12-01).
     earlier_markers: tuple[str, ...] = ()
+    #: Relative paths in ``files`` that did not exist before the tool ran (created by it, #2066).
+    created: tuple[str, ...] = ()
 
 
 #: The site's Azur Promilia how-to: picking a translation, switching, after a game update (b29).
@@ -169,6 +196,7 @@ CPDD_EN = ExternalTool(
         "close it, then press Launch."
     ),
     guide_url=LANGUAGE_GUIDE_URL,
+    native_dlls=("d3dcompiler_47",),
 )
 
 TORIKUSHIII_EN = ExternalTool(
@@ -285,9 +313,12 @@ def _zip_digest(release: dict[str, Any], tool: ExternalTool) -> tuple[str, str] 
     return None
 
 
-def pick_release(releases: list[dict[str, Any]], tool: ExternalTool) -> Release | None:
-    """The newest published patcher release that carries the exe and its checksum."""
-    best: tuple[tuple[int, ...], Release] | None = None
+def usable_releases(releases: list[dict[str, Any]], tool: ExternalTool) -> list[Release]:
+    """Every published patcher release that carries the exe and its checksum, newest first.
+
+    #2131 needs the older ones too, to step back from a release that crashes at start.
+    """
+    found: list[tuple[tuple[int, ...], Release]] = []
     for rel in releases:
         if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
             continue
@@ -298,17 +329,25 @@ def pick_release(releases: list[dict[str, Any]], tool: ExternalTool) -> Release 
             continue
         key = _version_key(tag, tool.tag_prefix)
         if tool.zip_asset:
-            found = _zip_digest(rel, tool)
-            if found is not None and (best is None or key > best[0]):
-                best = (key, Release(tag=tag, exe_url=found[0], sums_url="", sha256=found[1]))
+            found_zip = _zip_digest(rel, tool)
+            if found_zip is not None:
+                found.append(
+                    (key, Release(tag=tag, exe_url=found_zip[0], sums_url="", sha256=found_zip[1]))
+                )
             continue
         exe = _asset_url(rel, tool.exe_asset, tool)
         sums = _asset_url(rel, tool.sums_asset, tool)
         if exe is None or sums is None:
             continue
-        if best is None or key > best[0]:
-            best = (key, Release(tag=tag, exe_url=exe, sums_url=sums))
-    return None if best is None else best[1]
+        found.append((key, Release(tag=tag, exe_url=exe, sums_url=sums)))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [release for _key, release in found]
+
+
+def pick_release(releases: list[dict[str, Any]], tool: ExternalTool) -> Release | None:
+    """The newest published patcher release that carries the exe and its checksum."""
+    usable = usable_releases(releases, tool)
+    return usable[0] if usable else None
 
 
 def parse_sums(text: str, name: str) -> str:
@@ -363,11 +402,12 @@ def _relabel_progress(tool: ExternalTool, emit: Callable[[Event], None]) -> Call
     return forward
 
 
-def fetch_release(
+def fetch_releases(
     tool: ExternalTool,
     *,
     fetch_json: Callable[..., Any] = download.fetch_json,
-) -> Release:
+) -> list[Release]:
+    """The usable releases, newest first (the first is what :func:`fetch_release` returns)."""
     try:
         data = fetch_json(
             f"https://api.github.com/repos/{tool.repo}/releases?per_page=30",
@@ -377,10 +417,18 @@ def fetch_release(
         raise ReleaseLookupError(
             f"could not look up the latest {tool.short} release: {exc}"
         ) from exc
-    release = pick_release(data if isinstance(data, list) else [], tool)
-    if release is None:
+    releases = usable_releases(data if isinstance(data, list) else [], tool)
+    if not releases:
         raise ExternalToolError(f"no usable {tool.short} release was found")
-    return release
+    return releases
+
+
+def fetch_release(
+    tool: ExternalTool,
+    *,
+    fetch_json: Callable[..., Any] = download.fetch_json,
+) -> Release:
+    return fetch_releases(tool, fetch_json=fetch_json)[0]
 
 
 def sha256_file(path: Path) -> str:
@@ -468,23 +516,36 @@ def _cached_tags(tool: ExternalTool, cache_dir: Path) -> list[Path]:
         for p in entries
         if p.is_dir()
         and not p.is_symlink()
+        and p.name not in tool.native_dlls
         and p.name.startswith(tool.tag_prefix)
         and _TAG_RE.fullmatch(p.name)
         and _version_key(p.name, tool.tag_prefix)  # a version, not e.g. "patcher-v-backup"
     ]
 
 
-def cached_exe(tool: ExternalTool, cache_dir: Path) -> tuple[str, Path] | None:
+def cached_exe(
+    tool: ExternalTool,
+    cache_dir: Path,
+    *,
+    prefer: str = "",
+    skip: tuple[str, ...] = (),
+) -> tuple[str, Path] | None:
     """The newest cached exe that still matches the checksum it was verified against.
 
-    Used when GitHub cannot be reached. An exe cached before this note existed counts only
-    after an online run has checked it again.
+    Used when GitHub cannot be reached. ``prefer`` (the last release that started, #2131) is
+    tried before a newer copy Nadare has never run; ``skip`` (releases that crashed at start)
+    is passed over. An exe cached before this note existed counts only after an online run has
+    checked it again.
     """
-    for folder in sorted(
+    folders = sorted(
         _cached_tags(tool, cache_dir),
         key=lambda p: _version_key(p.name, tool.tag_prefix),
         reverse=True,
-    ):
+    )
+    ordered = [p for p in folders if p.name == prefer] + [p for p in folders if p.name != prefer]
+    for folder in ordered:
+        if folder.name in skip:
+            continue
         exe = folder / tool.exe_asset
         note = exe.with_name(exe.name + _CHECKED_SUFFIX)
         try:
@@ -498,12 +559,116 @@ def cached_exe(tool: ExternalTool, cache_dir: Path) -> tuple[str, Path] | None:
     return None
 
 
+#: Next to the version folders in a tool's cache: which releases crashed at start, and the
+#: last one that did (#2131). Missing or corrupt means "nothing recorded", never a failed run.
+VERSIONS_NAME = "versions.json"
+
+
+@dataclass(frozen=True)
+class ToolHistory:
+    """What Nadare has learned about a tool's releases, kept per tool in its cache folder."""
+
+    #: The last release that ran without crashing at start; never pruned (#2131).
+    last_good: str = ""
+    #: Release tag -> the newest release tag at the time it crashed at start. A newer release
+    #: than that stops the skip, so a version can start working again after an upstream fix.
+    bad: dict[str, str] = field(default_factory=dict)
+
+    def skipped(self, tool: ExternalTool, newest: str) -> tuple[str, ...]:
+        """The recorded-bad tags still worth skipping: none once a newer release exists."""
+        if not self.bad:
+            return ()
+        if not _is_version_tag(tool, newest):
+            return tuple(self.bad)
+        newest_key = _version_key(newest, tool.tag_prefix)
+        return tuple(
+            tag
+            for tag, seen in self.bad.items()
+            if _version_key(seen, tool.tag_prefix) >= newest_key
+        )
+
+
+def _is_version_tag(tool: ExternalTool, tag: object) -> bool:
+    return (
+        isinstance(tag, str)
+        and tag.startswith(tool.tag_prefix)
+        and _TAG_RE.fullmatch(tag) is not None
+        and bool(_version_key(tag, tool.tag_prefix))
+    )
+
+
+def version_label(tool: ExternalTool, tag: str) -> str:
+    """``0.6.23`` for ``patcher-v0.6.23``: how a crash message names the release (#2131)."""
+    return tag.removeprefix(tool.tag_prefix) or tag
+
+
+def load_history(tool: ExternalTool, cache_dir: Path) -> ToolHistory:
+    """The tool's release record; a missing or unreadable file reads as an empty one."""
+    try:
+        data = json.loads((Path(cache_dir) / VERSIONS_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ToolHistory()
+    if not isinstance(data, dict):
+        return ToolHistory()
+    raw = data.get("bad")
+    bad: dict[str, str] = {}
+    if isinstance(raw, dict):
+        for tag, seen in raw.items():
+            if _is_version_tag(tool, tag) and _is_version_tag(tool, seen):
+                bad[tag] = seen
+    last_good = data.get("last_good")
+    return ToolHistory(
+        last_good=last_good if _is_version_tag(tool, last_good) else "",
+        bad=bad,
+    )
+
+
+def save_history(tool: ExternalTool, cache_dir: Path, history: ToolHistory) -> None:
+    """Write the release record; a folder Nadare cannot write must not fail the run."""
+    try:
+        atomicfile.write(
+            Path(cache_dir) / VERSIONS_NAME,
+            json.dumps(
+                {"last_good": history.last_good, "bad": history.bad},
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+            make_parent=True,
+        )
+    except OSError:
+        pass
+
+
+def mark_good(tool: ExternalTool, cache_dir: Path, tag: str) -> None:
+    """Remember ``tag`` as the last release that started without crashing (#2131)."""
+    if not _is_version_tag(tool, tag):
+        return
+    history = load_history(tool, cache_dir)
+    bad = {bad_tag: seen for bad_tag, seen in history.bad.items() if bad_tag != tag}
+    save_history(tool, cache_dir, ToolHistory(last_good=tag, bad=bad))
+
+
+def mark_crashed_at_start(
+    tool: ExternalTool, cache_dir: Path, tag: str, *, newest: str
+) -> None:
+    """Record ``tag`` as crashed at start, with the newest release seen at the time (#2131)."""
+    if not _is_version_tag(tool, tag):
+        return
+    history = load_history(tool, cache_dir)
+    bad = dict(history.bad)
+    bad[tag] = newest if _is_version_tag(tool, newest) else tag
+    last_good = "" if history.last_good == tag else history.last_good
+    save_history(tool, cache_dir, ToolHistory(last_good=last_good, bad=bad))
+
+
 def prune_cache(tool: ExternalTool, cache_dir: Path, *, keep: str | tuple[str, ...]) -> int:
-    """Remove cached versions other than ``keep``; return the bytes freed.
+    """Remove cached versions other than ``keep`` (and the last good one); return bytes freed.
 
     Only ``<tag_prefix>*`` folders are touched; anything else in ``cache_dir`` stays.
     """
     kept = {keep} if isinstance(keep, str) else set(keep)
+    kept.add(load_history(tool, cache_dir).last_good)  # never prune the last one that ran (#2131)
     freed = 0
     for folder in _cached_tags(tool, cache_dir):
         if folder.name in kept:
@@ -661,6 +826,7 @@ def make_record(
     changed: list[str],
     game_build: str | None,
     marker_sha256: str | None = None,
+    created: Iterable[str] = (),
 ) -> ExternalRecord:
     root = Path(root)
     if not changed:
@@ -675,6 +841,7 @@ def make_record(
     return ExternalRecord(
         tool_id=tool.id, tag=tag, exe_sha256=exe_sha256, game_build=game_build, files=files,
         marker_sha256=marker_sha256,
+        created=tuple(sorted(rel for rel in set(created) if rel in files)),
     )
 
 
@@ -703,6 +870,8 @@ def save_record(root: Path, record: ExternalRecord) -> None:
         data[record.tool_id]["complete"] = False
     if record.earlier_markers:
         data[record.tool_id]["earlier_markers"] = list(record.earlier_markers)
+    if record.created:
+        data[record.tool_id]["created"] = list(record.created)
     atomicfile.write(
         _state_path(root), json.dumps(data, indent=2, sort_keys=True), make_parent=True
     )
@@ -725,6 +894,9 @@ def load_record(root: Path, tool_id: str) -> ExternalRecord | None:
     earlier = item.get("earlier_markers")
     if not isinstance(earlier, list):
         earlier = []
+    created = item.get("created")
+    if not isinstance(created, list):
+        created = []
     return ExternalRecord(
         tool_id=tool_id,
         tag=tag,
@@ -736,6 +908,7 @@ def load_record(root: Path, tool_id: str) -> ExternalRecord | None:
         earlier_markers=tuple(
             m for m in earlier if isinstance(m, str) and _HASH_RE.fullmatch(m)
         )[:_EARLIER_MAX],
+        created=tuple(dict.fromkeys(c for c in created if isinstance(c, str) and c in files)),
     )
 
 
@@ -748,6 +921,56 @@ def mark_incomplete(root: Path, tool_id: str) -> None:
     record = load_record(root, tool_id)
     if record is not None and record.complete and state(root, record) == "applied":
         save_record(root, dataclasses.replace(record, complete=False))
+
+
+def forget_missing(root: Path, record: ExternalRecord) -> ExternalRecord:
+    """Drop the recorded files that no longer exist, and save the record if any were dropped.
+
+    A game update can delete or rename files the tool once changed: a file that is gone is not
+    the original text coming back, so it must not make the record read as partial (#2144).
+    Nothing is dropped when every recorded file is gone (the record is then all there is).
+    """
+
+    def exists(rel: str) -> bool:
+        try:
+            return _safe_rel(Path(root), rel).is_file()
+        except ExternalToolError:
+            return False
+
+    present = {rel: digest for rel, digest in record.files.items() if exists(rel)}
+    if not present or len(present) == len(record.files):
+        return record
+    kept = dataclasses.replace(record, files=present)
+    save_record(root, kept)
+    return kept
+
+
+def trust_marker(root: Path, tool: ExternalTool, record: ExternalRecord) -> ExternalRecord:
+    """After the tool closed without changes: with its marker still patched, take the recorded
+    files that now have other bytes as they are, and save the record if any changed.
+
+    The tool looked at the game and found nothing to apply, so asking the player to apply
+    again would loop (#2144). Those files stay on record with their bytes now: whatever wrote
+    them, they are not the game's originals for sure, and an undo or a switch to another
+    patcher must still put them back. A marker back to other bytes keeps the record as it is.
+    """
+    if not tool.marker or record.files.get(tool.marker) is None:
+        return record
+    if not _still_has(root, tool.marker, record.files[tool.marker]):
+        return record
+    files = dict(record.files)
+    for rel, digest in record.files.items():
+        if _still_has(root, rel, digest):
+            continue
+        try:
+            files[rel] = sha256_file(_safe_rel(Path(root), rel))
+        except (OSError, ExternalToolError):
+            continue
+    if files == record.files:
+        return record
+    trusted = dataclasses.replace(record, files=files)
+    save_record(root, trusted)
+    return trusted
 
 
 def drop_undone(root: Path, *, keep: str = "") -> None:
@@ -793,6 +1016,17 @@ def _marker_sha(tool: ExternalTool | None, root: Path) -> str | None:
         return sha256_file(path)
     except (OSError, ExternalToolError):
         return None
+
+
+def marker_matches_original(tool: ExternalTool, root: Path, record: ExternalRecord) -> bool:
+    """Whether ``tool.marker`` on disk matches ``record.marker_sha256`` or ``earlier_markers``."""
+    if not tool.marker:
+        return False
+    expected = {m for m in (record.marker_sha256, *record.earlier_markers) if m}
+    if not expected:
+        return False
+    now = _marker_sha(tool, root)
+    return now is not None and now in expected
 
 
 def state(root: Path, record: ExternalRecord | None) -> str:
@@ -845,6 +1079,7 @@ def run_tool(
     consent: bool,
     game_build: str | None | Callable[[], str | None],
     args: tuple[str, ...] = (),
+    started: Callable[[], float | None] | None = None,
 ) -> ExternalRecord | None:
     """Run the verified exe in the game's prefix and record the files it changed.
 
@@ -853,12 +1088,17 @@ def run_tool(
     then dropped. ``game_build`` may be a probe: it is then read after the run, because a tool
     can download an official game update before it patches. ``args`` follow the exe.
 
+    ``started`` reports when the command really started (the prefix setup can copy the Steam
+    Runtime first): a non-zero exit within :data:`CRASH_AT_START_SECONDS` of it, with no game
+    file changed and the patch still on, raises :class:`ExternalToolCrashedAtStart` (#2131).
+
     A re-run that rewrites only some files (a repair put back a few) keeps the earlier files
     that still carry the tool's bytes in the record.
     """
     if not consent:
         raise ExternalToolError(f"{tool.short} runs only after you accept the notice")
     root = Path(root)
+    began = time.monotonic()
     prior = load_record(root, tool.id)
     on_before = prior is not None and state(root, prior) in IN_PLACE
     # The tool's own bytes for the marker, while its patch is on.
@@ -876,8 +1116,10 @@ def run_tool(
     )
     before = snapshot(root, tool.scan_paths)
     kept: dict[str, str] = {}
+    prior_created: set[str] = set()
     if on_before:
         kept = {rel: d for rel, d in prior.files.items() if _still_has(root, rel, d)}
+        prior_created = set(prior.created)
     # Every pre-patch marker this patch has known, newest first: the one from its first run and
     # the ones from before each game update since. A restore may put any of them back, also
     # after an update replaced all its files (the prior record reads "undone"; Neon review7).
@@ -896,6 +1138,7 @@ def run_tool(
         changed = changed_files(before, snapshot(root, tool.scan_paths))
         if not changed:
             return changed, False
+        newly_created = {rel for rel in changed if rel not in before}
         now = _marker_sha(tool, root)
         # Back to a pre-patch marker: this one's, or one from before a game update (CPDD may
         # put its older backup back over the updated file; Neon review5/6, 12-01).
@@ -914,6 +1157,7 @@ def run_tool(
                         marker_sha256=None,
                         complete=False,
                         earlier_markers=tuple(markers)[:_EARLIER_MAX],
+                        created=tuple(sorted(rel for rel in prior_created if rel in left)),
                     ),
                 )
                 left_on.append(len(left))
@@ -924,6 +1168,7 @@ def run_tool(
             tool, root, tag=tag, exe_sha256=exe_sha256, changed=changed,
             game_build=game_build() if callable(game_build) else game_build,
             marker_sha256=original,
+            created=newly_created,
         )
         record = dataclasses.replace(record, earlier_markers=earlier)
         if marker_back:  # died before the marker: the marker cannot tell whether it is on
@@ -936,8 +1181,12 @@ def run_tool(
             for rel, d in kept.items()
             if rel not in record.files and _still_has(root, rel, d)
         }
-        if still:
-            record = dataclasses.replace(record, files={**still, **record.files})
+        merged_files = {**still, **record.files} if still else record.files
+        all_created = tuple(
+            sorted(rel for rel in merged_files if rel in newly_created or rel in prior_created)
+        )
+        if still or all_created != record.created:
+            record = dataclasses.replace(record, files=merged_files, created=all_created)
         save_record(root, record)
         return changed, False
 
@@ -961,6 +1210,17 @@ def run_tool(
             raise ExternalToolError(
                 f"{tool.short} exited with code {code} after changing {len(changed)} game "
                 f"files. {tool.undo_hint} to undo them."
+            )
+        start = began
+        if started is not None:
+            reported = started()
+            if reported is not None:
+                start = reported
+        if time.monotonic() - start <= CRASH_AT_START_SECONDS:
+            raise ExternalToolCrashedAtStart(
+                f"{tool.short} exited with code {code} without changing game files",
+                tag=tag,
+                code=code,
             )
         raise ExternalToolError(f"{tool.short} exited with code {code} without changing game files")
     if not changed:

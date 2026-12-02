@@ -58,19 +58,58 @@ def test_pull_rebases_a_local_generated_commit_onto_newer_origin(tmp_path):
     assert _git(b, "status", "--porcelain") == ""
 
 
-def test_pull_that_cannot_rebase_aborts_and_fails(tmp_path):
-    origin, a, b = _setup(tmp_path)
+def _conflict(a: Path, b: Path) -> str:
     (b / "one.txt").write_text("mine\n")
     _git(b, "commit", "-qam", "generated")
+    mine = _git(b, "rev-parse", "HEAD")
     (a / "one.txt").write_text("theirs\n")
     _git(a, "commit", "-qam", "ci")
     _git(a, "push", "-q", "origin", "HEAD:main")
+    return mine
+
+
+def test_a_conflicting_generated_commit_is_set_aside_not_left_to_wedge(tmp_path):
+    """Audit 11-30 P14 F4: the conflict used to abort and fail on every later run, forever."""
+    origin, a, b = _setup(tmp_path)
+    mine = _conflict(a, b)
+
+    result = _sh("index_pull", b)
+
+    assert result.returncode == 0, result.stderr
+    assert "refs/nadare-dropped/" in result.stderr
+    assert not (b / ".git" / "rebase-merge").exists()
+    assert not (b / ".git" / "rebase-apply").exists()
+    assert (b / "one.txt").read_text() == "theirs\n"
+    assert _git(b, "rev-parse", "HEAD") == _git(origin, "rev-parse", "main")
+    kept = _git(b, "for-each-ref", "--format=%(objectname)", "refs/nadare-dropped/")
+    assert kept == mine  # nothing is lost
+    assert _sh("index_pull", b).returncode == 0  # and the next run is fine too
+
+
+def test_a_pull_that_fails_without_a_conflict_still_fails_and_keeps_the_commit(tmp_path):
+    origin, a, b = _setup(tmp_path)
+    (b / "gen.json").write_text("{}\n")
+    _git(b, "add", ".")
+    _git(b, "commit", "-qm", "generated")
+    mine = _git(b, "rev-parse", "HEAD")
+    _git(b, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
 
     result = _sh("index_pull", b)
 
     assert result.returncode != 0
-    assert not (b / ".git" / "rebase-merge").exists()
-    assert not (b / ".git" / "rebase-apply").exists()
+    assert _git(b, "rev-parse", "HEAD") == mine
+    assert _git(b, "for-each-ref", "refs/nadare-dropped/") == ""
+
+
+def test_a_push_that_had_to_set_its_commit_aside_reports_failure(tmp_path):
+    origin, a, b = _setup(tmp_path)
+    _conflict(a, b)
+
+    result = _sh("index_push", b)
+
+    assert result.returncode != 0  # this run published nothing: the heartbeat must see it
+    assert _git(origin, "show", "main:one.txt") == "theirs"
+    assert _sh("index_push_pending", b).returncode == 0  # the next run starts clean
 
 
 def test_push_retries_once_after_rebasing_when_origin_moved(tmp_path):

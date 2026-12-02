@@ -13,13 +13,12 @@ from ..core import atomicfile, directdl, process, strinova_launcher
 from ..core.backends import BackendError
 from ..core.config import profile_value
 from ..core.sources import strinova
-from . import winegame
 from .direct import GB, DirectBackend, game_subdir, log, publish_game_exports
+from .launcher_guard import PublisherLauncherGuard
 from .webview2_signin import WebView2SignInMixin
-from .wine import ProcessQuery
 
 
-class StrinovaBackend(WebView2SignInMixin, DirectBackend):
+class StrinovaBackend(WebView2SignInMixin, PublisherLauncherGuard, DirectBackend):
     """Downloaded direct; started through the publisher launcher, which signs the player in.
 
     The launcher asks for WebView2 before it starts the game (AMD test desktop, 2026-11-27). As for
@@ -58,24 +57,6 @@ class StrinovaBackend(WebView2SignInMixin, DirectBackend):
             # The launcher may have updated the game while it ran: follow it now, so the
             # page and the next Play agree with the files.
             self._adopt_after_launcher_exit()
-
-    def _launcher_running(self) -> bool:
-        return bool(
-            winegame.scan_pids(
-                ProcessQuery(
-                    prefix=str(self.prefix()),
-                    names=self.launcher_process_names,
-                    require_name=True,
-                )
-            )
-        )
-
-    def _refuse_if_running(self, what: str) -> None:
-        super()._refuse_if_running(what)
-        # The launcher patches the same files in place; two writers would corrupt them.
-        # Another Flatpak window's launcher is invisible to the scan, but holds the run lock.
-        if self._launcher_running() or self._running_elsewhere():
-            raise BackendError(f"Close the Strinova launcher before {what}", 8)
 
     def _adopt_after_launcher_exit(self) -> str | None:
         try:

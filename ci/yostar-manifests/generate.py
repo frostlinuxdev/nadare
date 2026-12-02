@@ -9,15 +9,21 @@ three launcher endpoints, and publishes a plain, normalised manifest per game::
 
     index.json                    -> {tag: {"version", "url", "sha256"}}
     <GameTag>.json                -> {"game_tag", "version", "base_url",
-                                      "generated_at", "files": [
+                                      "backup_base_url"?, "generated_at", "files": [
                                           {"path", "size", "crc64"}]}
 
-Three-step launcher flow (under ``api_base(tag)``, the game tag's own host):
+Launcher flow (under ``api_base(tag)``, the game tag's own host):
 
 1. ``GET /api/launcher/game/config``            -> ``data.game_latest_version``,
                                                     ``data.game_latest_file_path``
 2. ``GET /api/launcher/game/config/json?version=..&file_path=..`` -> ``data.url``
 3. ``GET <data.url>`` (unsigned, public CDN)    -> raw ``{"source", "file": [...]}``
+
+A fourth, optional signed call (``/api/launcher/advanced/game/download/cdn``)
+names the publisher's ``primary_cdn`` / ``back_up_cdn``; the backup, with the
+same asset source appended, is published as ``backup_base_url`` so the client
+can retry a failed file there (#2083). It is best effort: a failure or a missing
+field publishes the manifest without it, exactly as before.
 
 Errors come back as HTTP 200 with ``{"code": ..., "msg": ...}``; any response
 without ``data`` is treated as a failure and the code/message is surfaced.
@@ -78,6 +84,10 @@ def api_base(tag: str) -> str:
     """The launcher API base for ``tag``; every signed call uses this."""
     return API_BASES.get(tag, API_BASE)
 
+
+#: Signed launcher call that names the publisher's package CDNs (``primary_cdn`` /
+#: ``back_up_cdn``). The client retries a failed file on the backup one (#2083).
+CDN_CONFIG_PATH = "/api/launcher/advanced/game/download/cdn"
 
 #: Exit code for "no game could be generated this run" (nothing to publish).
 #: Distinct from 1 (a real error) so ``scripts/publish_index.py`` can tell a
@@ -141,11 +151,53 @@ def _parse_authorization(header: str) -> dict[str, Any]:
     return json.loads(header)
 
 
+def _cdn_base(value: Any) -> str:
+    """A package CDN base from the launcher config, when it is a plain http(s) URL.
+
+    Anything else (missing, not a string, another scheme, a query or credentials) is
+    dropped: the backup base is optional, so a strange value must not fail the tag.
+    """
+    text = str(value or "").strip().rstrip("/")
+    if not text:
+        return ""
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    if parsed.query or parsed.fragment or parsed.username or parsed.password:
+        return ""
+    return text
+
+
+def download_bases(
+    tag: str, version: str, salt: str, *, fetch=None
+) -> tuple[str, str]:
+    """The launcher's own ``(primary_cdn, back_up_cdn)`` package bases (#2083).
+
+    Best effort: the endpoint is signed like the other launcher calls, but when it is
+    unavailable or does not name the CDNs, both values are empty and the manifest is
+    published without a backup base, exactly as before.
+    """
+    fetch = fetch or _http_get
+    try:
+        data = _api_get(CDN_CONFIG_PATH, tag, version, salt, fetch)
+    except Exception:  # noqa: BLE001 - like media: a manifest without a fallback is correct
+        return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    return _cdn_base(data.get("primary_cdn")), _cdn_base(data.get("back_up_cdn"))
+
+
 # ---------------------------------------------------------------------------
 # one game
 # ---------------------------------------------------------------------------
 def build_manifest(
-    tag: str, version: str, raw: dict[str, Any], url: str, *, generated_at: str | None = None
+    tag: str,
+    version: str,
+    raw: dict[str, Any],
+    url: str,
+    *,
+    backup_cdn: str = "",
+    generated_at: str | None = None,
 ) -> dict[str, Any]:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -180,13 +232,18 @@ def build_manifest(
     if not files:
         raise YostarApiError(None, "manifest lists no files (empty or malformed payload)")
     stamp = generated_at or (_dt.datetime.now(_dt.UTC).replace(microsecond=0).isoformat())
-    manifest = {
+    manifest: dict[str, Any] = {
         "game_tag": tag,
         "version": str(version),
         "base_url": base_url,
         "generated_at": stamp,
         "files": files,
     }
+    # The backup CDN mirrors the same asset source, so a file's relative path is the
+    # same under both bases (#2083). Left out entirely when there is none.
+    backup = _cdn_base(backup_cdn)
+    if backup:
+        manifest["backup_base_url"] = backup if not source else backup + "/" + source
     # Publishing a document Nadare's own client rejects would replace the last good one and
     # break every install (#923): run it through the client's parser first.
     try:
@@ -201,7 +258,7 @@ def build_manifest(
 def generate_game(
     tag: str, version: str, salt: str, *, fetch=None, generated_at: str | None = None
 ) -> dict[str, Any]:
-    """Run the three signed/unsigned steps for one game tag."""
+    """Run the launcher steps for one game tag, plus the optional CDN config (#2083)."""
     fetch = fetch or _http_get
     config = _api_get("/api/launcher/game/config", tag, version, salt, fetch)
     game_version = str(config["game_latest_version"])
@@ -215,7 +272,15 @@ def generate_game(
     info = _api_get("/api/launcher/game/config/json", tag, version, salt, fetch, query=query)
     manifest_url = str(info["url"])
     raw = json.loads(fetch(manifest_url, {}).decode("utf-8"))
-    return build_manifest(tag, game_version, raw, manifest_url, generated_at=generated_at)
+    _primary, backup = download_bases(tag, version, salt, fetch=fetch)
+    return build_manifest(
+        tag,
+        game_version,
+        raw,
+        manifest_url,
+        backup_cdn=backup,
+        generated_at=generated_at,
+    )
 
 
 def generate_media(

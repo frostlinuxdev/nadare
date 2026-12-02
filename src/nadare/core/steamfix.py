@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import diskspace, vcredist, webview2
+from . import atomicfile, diskspace, sandbox, steamtools, vcredist, webview2
 from .backends import BackendError
 
 #: Prerequisite keys; they are also the installer keys handed to ``run_installer``.
@@ -262,17 +262,34 @@ def running_blockers(
     prefix: Path | None,
     *,
     proc_root: str | os.PathLike[str] = "/proc",
+    run=None,
 ) -> list[Running]:
     """Processes that make editing the prefix unsafe: the game or its wineserver.
 
     ``prefix=None`` looks for the game only. ``proc_root`` is injectable so tests use a
     fake ``/proc``.  Other users' processes, our own process and entries that vanish
     mid-read are ignored.
+
+    Inside the Flatpak the sandbox's ``/proc`` shows nothing of the host's Steam, so the
+    host's process table is asked instead; matched by the arguments alone (the ``AppId=``/
+    launch URI/``-applaunch`` tokens), since the host's environment is not listed. A listing
+    that fails is reported as a blocker, never as "nothing is running" (#2019).
     """
     key = str(app_id).strip()
     me = os.getpid()
     uid = os.getuid()
     hits: list[Running] = []
+    if str(proc_root) == "/proc" and sandbox.in_flatpak():
+        found = steamtools.host_processes(run=run)
+        if found is None:
+            return [Running(0, "unknown")]
+        if not key:
+            return hits
+        return [
+            Running(item.pid, "game")
+            for item in found
+            if item.argv and _game_argv(list(item.argv), key)
+        ]
     try:
         entries = list(Path(proc_root).iterdir())
     except OSError:
@@ -302,12 +319,18 @@ def game_running(
     app_id: str | int,
     *,
     proc_root: str | os.PathLike[str] = "/proc",
+    run=None,
 ) -> bool:
     """Whether the Steam game itself is running (its wineserver does not count)."""
-    return bool(running_blockers(app_id, None, proc_root=proc_root))
+    return bool(running_blockers(app_id, None, proc_root=proc_root, run=run))
 
 
 def _blockers_message(hits: list[Running]) -> str:
+    if hits[0].what == "unknown":
+        return (
+            "Nadare could not check whether the game is running (the Flatpak's process "
+            "listing failed), so the prefix cannot be changed. Try again."
+        )
     what = "the game" if hits[0].what == "game" else "a wineserver for this prefix"
     return (
         f"{what} is still running (PID {hits[0].pid}), so the prefix cannot be changed. "
@@ -370,7 +393,9 @@ def make_backup(prefix: Path, dest: Path) -> Backup:
     staging = dest.with_name(f".{dest.name}.partial-{os.getpid()}-{uuid.uuid4().hex}")
     try:
         shutil.copytree(prefix, staging, symlinks=True)
+        os.sync()  # P10 F6: the copy is on disk before it looks like a finished backup
         staging.rename(dest)
+        atomicfile.sync_folder(dest.parent)
     except OSError as exc:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)

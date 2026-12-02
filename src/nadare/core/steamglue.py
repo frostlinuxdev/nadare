@@ -24,6 +24,7 @@ from . import (
     paths,
     process,
     runners,
+    sandbox,
     steamfix,
     steamrun,
     steamsetup,
@@ -208,7 +209,9 @@ def run(argv: list[str], *, settle: float = 5.0) -> int:
     A command that ends within ``settle`` seconds returns its exit code. One that is still up
     (Steam itself stays running when this command is what starts it) counts as started: it is
     left alone and reaped in the background. A program that cannot be started returns 127.
+    Inside the Flatpak Steam lives on the host, so ``argv`` is wrapped to run there (#2019).
     """
+    argv = sandbox.host_argv(argv)
     env = process.drop_secret_env(launchenv.inherit(os.environ))
     try:
         proc = subprocess.Popen(  # noqa: S603 - argv is a list built by Nadare, no shell

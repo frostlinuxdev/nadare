@@ -4,10 +4,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from ..core import (
+    directdl,
     endfield_shim,
     hoyoconfig,
     launchargs,
@@ -16,6 +18,7 @@ from ..core import (
 )
 from ..core.backends import BackendError, Option
 from ..core.diskspace import free_needed, human_size
+from ..core.sandboxed import FREE_SPACE_SANDBOX_HELP, sandbox_off_by_default
 from ..core.sources import (
     aethergazer,
     bd2,
@@ -23,6 +26,7 @@ from ..core.sources import (
     endfield,
     gfl2,
     hoyo,
+    kuro,
     mongil,
     nte,
     pgr,
@@ -39,8 +43,12 @@ from . import (
     nte_news,
 )
 from .direct import GB, DirectBackend, game_subdir, publish_game_exports
+from .direct_patches import ObjectPatchMixin
+from .launcher_guard import PublisherLauncherGuard
 from .nmlogin import NetmarbleLoginMixin
 from .webview2_signin import WebView2SignInMixin
+from .wine import profile_setting
+from .winegame_parts.sizes import DOWNLOAD_KEY, INSTALL_KEY
 
 
 class BrownDust2Backend(DirectBackend):
@@ -54,6 +62,30 @@ class BrownDust2Backend(DirectBackend):
     launcher_names = (direct_exe,)
     install_size_hint = int(0.86 * GB)
     plan_factory = staticmethod(bd2.resolve)
+
+    #: Set while Repair runs: it re-syncs the whole archive, never a patch chain (#2116).
+    _force_full = False
+
+    def plan_kwargs(self) -> dict[str, Any]:
+        """The installed version, when its ``.tied`` archive was kept for patching (#2116)."""
+        if self._force_full:
+            return {}
+        record = self._read_version_file() or {}
+        version = str(record.get("version") or "")
+        if not version:
+            return {}
+        try:
+            kept = self.install_dir() / bd2.kept_archive(version)
+        except directdl.DirectError:
+            return {}
+        return {"installed_version": version} if kept.is_file() else {}
+
+    def repair(self) -> None:
+        self._force_full = True
+        try:
+            super().repair()
+        finally:
+            self._force_full = False
 
 
 class AetherGazerBackend(DirectBackend):
@@ -131,12 +163,62 @@ class DnaBackend(DirectBackend):
         "Official site",
     )
 
+    _force_full: bool = False
+    _loaded_plan: directdl.Plan | None = None
+
+    def plan_kwargs(self) -> dict[str, Any]:
+        if self._force_full or not self.install_dir().is_dir():
+            return {}
+        if self._install_incomplete():
+            interrupted = self._interrupted_update()
+            if interrupted is None or directdl.versions_equal(interrupted[0], interrupted[1]):
+                return {}
+        record = self._read_version_file()
+        build = dna.build_from_version(str(record.get("version") or "")) if record else None
+        return {"installed_build": build} if build else {}
+
+    def _load_manifest(self) -> directdl.Plan:
+        plan = super()._load_manifest()
+        self._loaded_plan = plan
+        return plan
+
+    def _sync_direct(self) -> dict[str, Any]:
+        self._loaded_plan = None
+        try:
+            return super()._sync_direct()
+        except BackendError as exc:
+            loaded = self._loaded_plan
+            if (
+                self._force_full
+                or exc.code == 4
+                or loaded is None
+                or not isinstance(loaded.extra, dict)
+                or loaded.extra.get("incremental") is not True
+            ):
+                raise
+            self.info(
+                f"{self.display_name}: incremental update failed ({exc}); "
+                "falling back to full download"
+            )
+            self._force_full = True
+            try:
+                return super()._sync_direct()
+            finally:
+                self._force_full = False
+
+    def repair(self) -> None:
+        self._force_full = True
+        try:
+            super().repair()
+        finally:
+            self._force_full = False
+
 
 #: The installed client (the Store's figure and what a fresh install fetches).
 SNOWBREAK_BYTES = int(54.0 * GB)
 
 
-class SnowbreakBackend(DirectBackend):
+class SnowbreakBackend(ObjectPatchMixin, DirectBackend):
     kind = "direct-snowbreak"
     game_tag = "snowbreak"
     display_name = "Snowbreak: Containment Zone"
@@ -189,6 +271,52 @@ class MongilBackend(NetmarbleLoginMixin, DirectBackend):
         "Official site",
     )
 
+    #: Set while Repair runs: it re-syncs the whole zip, whatever build is installed.
+    _force_full = False
+
+    def plan_kwargs(self) -> dict[str, Any]:
+        """The installed build sequence, so the next update can take its delta (#1970)."""
+        if self._force_full or self._resuming_a_repair():
+            return {}
+        record = self._read_version_file() or {}
+        seq = record.get("build_seq")
+        if isinstance(seq, bool) or not isinstance(seq, int):
+            return {}
+        return {"installed_seq": seq}
+
+    def _version_record_extra(self, plan: Any) -> dict[str, Any]:
+        extra = getattr(plan, "extra", None)
+        extra = extra if isinstance(extra, Mapping) else {}
+        seq = extra.get("build_seq")
+        if isinstance(seq, bool) or not isinstance(seq, int):
+            return {}
+        return {"build_seq": seq}
+
+    def _resuming_a_repair(self) -> bool:
+        """An unfinished sync that was not an update from an older build (#1827).
+
+        A Repair re-syncs the installed version ("update from N to N" in the marker), and a
+        delta would leave a damaged file untouched: the full zip finishes it. An interrupted
+        update still resumes with its delta.
+        """
+        if self._force_full or not self._install_incomplete():
+            return False
+        record = self._read_version_file()
+        if record is None:
+            return False  # a first install: no installed sequence is asked for anyway
+        interrupted = self._interrupted_update()
+        if interrupted is None:
+            return True
+        old, new = interrupted
+        return directdl.versions_equal(old, new)
+
+    def repair(self) -> None:
+        self._force_full = True
+        try:
+            super().repair()
+        finally:
+            self._force_full = False
+
 
 class Gfl2Backend(DirectBackend):
     kind = "direct-gfl2"
@@ -201,6 +329,23 @@ class Gfl2Backend(DirectBackend):
     launcher_names = (direct_exe,)
     install_size_hint = int(88.2 * GB)
     plan_factory = staticmethod(gfl2.resolve)
+    options = DirectBackend.options + (
+        Option(
+            "gfl2_voice",
+            "Voice language",
+            "choice",
+            "Nadare downloads this game's voices in one language only (#2080). Changing it "
+            "makes the next Update download the new language and remove the others. A game "
+            "installed before this setting existed keeps every language until you pick one.",
+            default=gfl2.DEFAULT_VOICE,
+            choices=(
+                ("Chinese", "cn"),
+                ("Japanese", "jp"),
+                ("Korean", "kr"),
+                ("All languages", "all"),
+            ),
+        ),
+    )
     page_notice = (
         "This is the Darkwinter build, downloaded from Sunborn's CDN. Girls' Frontline 2 also "
         "has a separate Haoplay global build, listed on its own; the two are different "
@@ -209,8 +354,19 @@ class Gfl2Backend(DirectBackend):
         "Steam page",
     )
 
+    def plan_kwargs(self) -> dict[str, Any]:
+        """The voice language the profile chose (#2080); an unknown value keeps all voices.
 
-#: The client plus its game data, with one voice language.
+        With no choice saved, a game installed before #2080 keeps every voice, so an Update
+        never removes the language a player already uses; a new install gets the default.
+        """
+        voice = profile_setting(self.ctx.profile, "gfl2_voice", None)
+        if voice in (None, ""):
+            voice = "all" if self._read_version_file() else gfl2.DEFAULT_VOICE
+        return {"voice": str(voice)}
+
+
+#: The client plus the whole game data set (every voice language); Nadare installs one.
 GFL2_HAOPLAY_BYTES = int(94.0 * GB)
 
 
@@ -239,9 +395,10 @@ class Gfl2HaoplayBackend(WebView2SignInMixin, Gfl2Backend):
     page_notice = (
         "This is the Haoplay global build; the Darkwinter build is a separate listing. Nadare "
         "downloads the game files and the Haoplay client straight from Haoplay's servers "
-        f"(no launcher), about {human_size(GFL2_HAOPLAY_BYTES)} with one voice language (more "
-        "with others). Nadare installs Microsoft's WebView2 Runtime into this game's prefix for "
-        "sign-in. If the sign-in page misbehaves, try the other Display backend in Settings.",
+        f"(no launcher), about {human_size(GFL2_HAOPLAY_BYTES)} for the whole data set. Nadare "
+        "installs one voice language (Japanese by default); change it in this game's settings. "
+        "Nadare installs Microsoft's WebView2 Runtime into this game's prefix for sign-in. If "
+        "the sign-in page misbehaves, try the other Display backend in Settings.",
         "https://gf2.haoplay.com/",
         "Official site",
     )
@@ -318,8 +475,10 @@ NTE_GAME_BYTES = int(85.9 * GB)
 NTE_PACKS_BYTES = int(2.3 * GB)
 
 
-class NteDirectBackend(DirectBackend):
+class NteDirectBackend(PublisherLauncherGuard, ObjectPatchMixin, DirectBackend):
     game_process_names = ("HTGame.exe",)
+    #: Perfect World's launcher patches the game in place: no Update/Repair while it runs.
+    launcher_process_names = ("NTEGlobalLauncher.exe",)
     kind = "direct-nte"
     news_source = staticmethod(nte_news.fetch_nte_news)
     official_image_hosts = nte_news.IMAGE_HOSTS
@@ -379,8 +538,8 @@ class GenshinBackend(DirectBackend):
     )
 
 
-#: The installed client (the Store's figure and what a fresh install fetches).
-PGR_BYTES = int(71.7 * GB)
+#: The installed client (offline fallback; live ``config.size`` wins when available, #2081).
+PGR_BYTES = int(68.42 * GB)
 
 
 class PgrBackend(DirectBackend):
@@ -422,6 +581,17 @@ class PgrBackend(DirectBackend):
         token = str(self.ctx.profile.get("kuro_token") or "").strip()
         return {"token": token} if token else {}
 
+    def _published_sizes(self, plan: Any) -> dict[str, Any]:
+        """Prefer live ``config.size`` from PGR's index when available (#2081)."""
+        sizes = super()._published_sizes(plan)
+        if isinstance(plan, directdl.Plan):
+            extra = plan.extra if isinstance(plan.extra, Mapping) else {}
+            declared = extra.get(kuro.INDEX_SIZE_KEY)
+            if isinstance(declared, int) and not isinstance(declared, bool) and declared > 0:
+                sizes[DOWNLOAD_KEY] = declared
+                sizes[INSTALL_KEY] = declared
+        return sizes
+
 
 class StarRailBackend(DirectBackend):
     kind = "direct-hsr"
@@ -441,6 +611,14 @@ class StarRailBackend(DirectBackend):
     predownload_factory = staticmethod(
         lambda fetch=None: hoyo.resolve_predownload("hkrpg_global", fetch)
     )
+
+    def plan_exclusions(self) -> frozenset[str]:
+        """Quests the player deleted in the game, so Update and Repair skip them (#1959).
+
+        The launcher names the list; a missing, unreadable or unknown one means no
+        exclusions, never a failed update.
+        """
+        return hoyo.excluded_paths("hkrpg_global", self.install_dir())
 
 
 class Hi3Backend(DirectBackend):
@@ -481,6 +659,10 @@ class ZenlessBackend(DirectBackend):
     predownload_factory = staticmethod(
         lambda fetch=None: hoyo.resolve_predownload("nap_global", fetch)
     )
+    #: Off until the Sandbox reports the real free space (#2045): the game's own resource
+    #: download asks to free up space the disk has.
+    sandbox_default_on = False
+    options = sandbox_off_by_default(DirectBackend.options, FREE_SPACE_SANDBOX_HELP)
 
 
 publish_game_exports(__name__, globals())

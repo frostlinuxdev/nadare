@@ -14,8 +14,10 @@ failed write is logged and dropped.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import logging
+import os
 import threading
 import time
 from collections.abc import Iterator
@@ -40,6 +42,38 @@ HEARTBEAT_SECONDS = 30.0
 
 def _folder() -> Path:
     return paths.state_dir() / "playtime"
+
+
+def _lock_path() -> Path:
+    return _folder() / ".lock"
+
+
+#: One writer at a time: Play's heartbeat, the status probe and another Nadare each load, change
+#: and save a whole file, and the last save won (an end saved open again; audit 11-30, P07 F5).
+_THREAD_LOCK = threading.RLock()
+_depth = threading.local()
+
+
+@contextlib.contextmanager
+def _locked() -> Iterator[None]:
+    """Hold the playtime lock: re-entrant in a thread; the ``flock`` is taken once, outermost."""
+    with _THREAD_LOCK:
+        depth = getattr(_depth, "n", 0)
+        _depth.n = depth + 1
+        fd = -1
+        try:
+            if depth == 0:
+                try:
+                    _folder().mkdir(parents=True, exist_ok=True)
+                    fd = os.open(_lock_path(), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                except OSError as exc:  # an unwritable folder: the save fails and says so
+                    log.debug("playtime lock unavailable: %s", exc)
+            yield
+        finally:
+            _depth.n = depth
+            if fd >= 0:
+                os.close(fd)
 
 
 def _path(name: str) -> Path:
@@ -122,61 +156,65 @@ def _live_session(data: dict[str, Any], now: float) -> tuple[dict[str, Any] | No
 def start(name: str, now: float | None = None) -> None:
     """Open a session for ``name`` unless one is already open."""
     now = time.time() if now is None else now
-    data = _load(name)
-    session, _ = _live_session(data, now)
-    if session is not None:
-        return
-    data["sessions"].append({"start": now, "last_seen": now, "end": None, "status": "open"})
-    _save(name, data)
+    with _locked():
+        data = _load(name)
+        session, _ = _live_session(data, now)
+        if session is not None:
+            return
+        data["sessions"].append({"start": now, "last_seen": now, "end": None, "status": "open"})
+        _save(name, data)
 
 
 def seen(name: str, now: float | None = None) -> None:
     """The game is still running: move the open session's heartbeat (opens one if needed)."""
     now = time.time() if now is None else now
-    data = _load(name)
-    session, healed = _live_session(data, now)
-    if session is None:
-        if healed:
-            _save(name, data)
-        start(name, now)
-        return
-    if now - session["last_seen"] < _HEARTBEAT_WRITE_SECONDS:
-        return
-    session["last_seen"] = now
-    _save(name, data)
+    with _locked():
+        data = _load(name)
+        session, healed = _live_session(data, now)
+        if session is None:
+            if healed:
+                _save(name, data)
+            start(name, now)
+            return
+        if now - session["last_seen"] < _HEARTBEAT_WRITE_SECONDS:
+            return
+        session["last_seen"] = now
+        _save(name, data)
 
 
 def end(name: str, now: float | None = None, status: str = "ended") -> None:
     """Close the open session of ``name`` (``status``: ended, crashed); none open is fine."""
     now = time.time() if now is None else now
-    data = _load(name)
-    session, healed = _live_session(data, now)
-    if session is not None:
-        _close(data, session, now, status)
-    if session is not None or healed:
-        _save(name, data)
+    with _locked():
+        data = _load(name)
+        session, healed = _live_session(data, now)
+        if session is not None:
+            _close(data, session, now, status)
+        if session is not None or healed:
+            _save(name, data)
 
 
 def recover(now: float | None = None, stale: float = STALE_SECONDS) -> list[str]:
     """Close every session whose heartbeat stopped; the games whose sessions were closed."""
     now = time.time() if now is None else now
     closed: list[str] = []
-    try:
-        files = sorted(_folder().glob("*.json"))
-    except OSError:
+    with _locked():
+        try:
+            files = sorted(_folder().glob("*.json"))
+        except OSError:
+            return closed
+        for path in files:
+            name = path.stem
+            if not valid_profile_name(name):
+                continue
+            data = _load(name)
+            session = _open_session(data)
+            if session is None or now - session["last_seen"] < stale:
+                continue
+            _close(data, session, session["last_seen"], "recovered")
+            _save(name, data)
+            closed.append(name)
         return closed
-    for path in files:
-        name = path.stem
-        if not valid_profile_name(name):
-            continue
-        data = _load(name)
-        session = _open_session(data)
-        if session is None or now - session["last_seen"] < stale:
-            continue
-        _close(data, session, session["last_seen"], "recovered")
-        _save(name, data)
-        closed.append(name)
-    return closed
 
 
 def sessions(name: str) -> list[dict[str, Any]]:

@@ -58,6 +58,14 @@ class PublishedSizesMixin:
             # The whole download again; streamed into place, so no free-space figure.
             sizes[PUBLISHER_KEY] = size.download
             sizes[FROM_KEY] = self._installed_version()
+        elif extra.get("incremental") is True and size.download > 0:
+            # Directory diff staged beside the old install: disk peak is old + new + patch,
+            # so free space needed beyond old on disk is new + patch.
+            sizes[PUBLISHER_KEY] = size.download
+            installed_new = _int(extra.get("installed_size")) or size.install
+            if installed_new > 0:
+                sizes[DISK_KEY] = size.download + installed_new
+            sizes[FROM_KEY] = self._installed_version()
         return sizes
 
     def published_install_sizes(self) -> tuple[int, int] | None:

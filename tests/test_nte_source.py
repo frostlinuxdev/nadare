@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from nadare.core import directdl as dd
+from nadare.core import lastdiff
 from nadare.core.sources import nte
 
 FIX = Path(__file__).parent / "fixtures" / "catalog"
@@ -103,6 +104,61 @@ def test_the_optional_tags_and_ignored_files_are_not_in_the_base_plan():
     paths = {x.path for x in plan.files} | {m.path for a in plan.archives for m in a.members}
     assert not any("GameLauncher.config" in p or "patchersdk_serverlist" in p for p in paths)
     assert not any("TagPatchPaks/pakchunk104-Windows.pak" in p for p in paths)
+
+
+# --- the patch list beside the file list (#1961) ----------------------------------------------
+# The same zip carries ``lastdiff.bin``: per-object HDIFF13 patches from older objects to the
+# ones this version installs. Nadare plans them per object; the whole object stays the
+# fallback, so a damaged or unknown patch list only means a bigger download.
+
+
+def zip_with_lastdiff(diff: bytes) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(fx("nte_ResList.bin.zip"))) as source:
+        reslist = source.read("ResList.bin")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("ResList.bin", reslist)
+        archive.writestr("lastdiff.bin", diff)
+    return buf.getvalue()
+
+
+def test_the_patch_list_of_the_zip_is_planned_per_object():
+    plan = nte.resolve(FakeFetch(routes()))
+    rows = plan.extra[lastdiff.EXTRA_KEY]
+    assert len(rows) == 36
+    assert all(row.path in {x.path for x in plan.files} for row in rows)
+    assert all(row.patch.url.startswith(RES + "/Res/") for row in rows)
+
+
+def test_a_lastdiff_that_does_not_decode_only_means_whole_objects():
+    r = routes()
+    r[RES + "/Version/Windows/version/1.4.9/ResList.bin.zip"] = zip_with_lastdiff(b"garbage")
+    plan = nte.resolve(FakeFetch(r))
+    assert lastdiff.EXTRA_KEY not in plan.extra
+    assert plan.files and plan.archives
+
+
+def test_a_zip_without_a_lastdiff_member_still_resolves():
+    with zipfile.ZipFile(io.BytesIO(fx("nte_ResList.bin.zip"))) as source:
+        reslist = source.read("ResList.bin")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("ResList.bin", reslist)
+    r = routes()
+    r[RES + "/Version/Windows/version/1.4.9/ResList.bin.zip"] = buf.getvalue()
+    plan = nte.resolve(FakeFetch(r))
+    assert lastdiff.EXTRA_KEY not in plan.extra
+
+
+def test_a_zip_without_a_file_list_is_refused():
+    """Only ``lastdiff.bin`` is optional; a missing ``ResList.bin`` names the member."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("something-else.bin", b"")
+    r = routes()
+    r[RES + "/Version/Windows/version/1.4.9/ResList.bin.zip"] = buf.getvalue()
+    with pytest.raises(dd.DirectError, match="valid zip with ResList.bin"):
+        nte.resolve(FakeFetch(r))
 
 
 def test_resolve_prefers_the_first_cdn_and_validates_the_config():

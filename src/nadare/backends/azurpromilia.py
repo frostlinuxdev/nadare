@@ -5,7 +5,7 @@
 from collections.abc import Callable
 from pathlib import Path
 
-from ..core import launchargs
+from ..core import launchargs, nativedll
 from ..core.diskspace import human_size
 from ..core.sandboxed import FREE_SPACE_SANDBOX_HELP, sandbox_off_by_default
 from .arknights import ArknightsBackend
@@ -67,6 +67,7 @@ class AzurPromiliaBackend(ArknightsBackend):
         *,
         sandbox: bool = False,
         read_only=(),
+        dll_overrides: tuple[str, ...] = (),
     ) -> int:
         """Run a Windows program inside this game's own prefix and runner; its exit code.
 
@@ -74,6 +75,7 @@ class AzurPromiliaBackend(ArknightsBackend):
         first, with its own step line, so the caller's "now open" line must come after it.
         ``sandbox``: in the Sandbox with no network, whatever the game's own switch says
         (torikushiii's patcher, #2054); ``read_only`` files (its exe) stay readable there.
+        ``dll_overrides``: extra ``WINEDLLOVERRIDES`` entries for this tool only (#2131).
         """
         self.prepare_prefix()  # a pin bump: never build a command on a runner not set up
         if not sandbox:
@@ -82,8 +84,16 @@ class AzurPromiliaBackend(ArknightsBackend):
             cmd, env = self._prefix_command(args, sandboxed=True)
         # umu shares the install path with the Steam Runtime container; left alone it is the
         # tool's own folder (Nadare's cache), and a game outside the home folder, /mnt or
-        # /media was missing in there: CPDD's C: link pointed nowhere (#2101).
-        env = {**env, "STEAM_COMPAT_INSTALL_PATH": str(cwd)}
+        # /media was missing in there: CPDD's C: link pointed nowhere (#2101). The folder above
+        # the game is shared, not the game folder: on the root disk (/data/...) a shared game
+        # folder is a mount point in the container, which Wine reports as a reparse point and
+        # CPDD refuses. Never the root itself, and the Sandbox keeps the game folder only.
+        shared = cwd if sandbox or cwd.parent == Path(cwd.anchor) else cwd.parent
+        env = {**env, "STEAM_COMPAT_INSTALL_PATH": str(shared)}
+        if dll_overrides:
+            env["WINEDLLOVERRIDES"] = nativedll.merge_winedlloverrides(
+                str(env.get("WINEDLLOVERRIDES") or ""), dll_overrides
+            )
         if sandbox:
             cmd, env = self._secure_wrap(
                 cmd,

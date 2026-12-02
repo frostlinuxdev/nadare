@@ -19,6 +19,7 @@ For every configured game tag:
     "game_tag": "StellaSora_EN",
     "version": "7",
     "base_url": "https://cdn.yo-star.com/game/asset",
+    "backup_base_url": "https://cdn-bak.yo-star.com/game/asset",
     "generated_at": "2026-01-01T00:00:00+00:00",
     "files": [{ "path": "StellaSora.exe", "size": 687488, "crc64": 123456789 }]
   }
@@ -26,6 +27,15 @@ For every configured game tag:
 
   `crc64` is CRC-64/XZ (reflected ECMA-182, init/xorout all-ones), stored as a
   decimal integer. Yostar sends it as decimal or hex; both are normalized.
+
+  `backup_base_url` is optional (#2083; the value above is only an example —
+  the real one comes from the launcher config, see call 4 below). It is the
+  launcher's own `back_up_cdn`
+  with the same asset source appended, so every file has the same relative path
+  under both bases; Nadare retries a file there when the primary CDN fails. The
+  key is left out entirely when the launcher config does not name a backup, so a
+  client that does not know the field — or a manifest published before it —
+  behaves exactly as before.
 
 - `index.json` — a lookup for the client:
 
@@ -39,7 +49,7 @@ For every configured game tag:
   }
   ```
 
-## The three launcher calls
+## The launcher calls
 
 Base: `https://api-launcher-en.yo-star.com`, except Azur Promilia (JP), whose
 signed calls go to `https://api-launcher-jp.yo-star.com`.
@@ -48,6 +58,9 @@ signed calls go to `https://api-launcher-jp.yo-star.com`.
    `data.game_latest_file_path`.
 2. `GET /api/launcher/game/config/json?version=..&file_path=..` → `data.url`.
 3. `GET <data.url>` (public CDN, unsigned) → `{"source", "file": [...]}`.
+4. `GET /api/launcher/advanced/game/download/cdn` → `data.primary_cdn`,
+   `data.back_up_cdn` (optional, best effort: the backup becomes
+   `backup_base_url`; a failure only means no backup is published).
 
 Calls 1 and 2 carry a signed `Authorization` header, built by the publishing job from
 per-game signing material that is **not in this repository**. The exact construction

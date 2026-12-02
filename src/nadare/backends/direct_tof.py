@@ -9,6 +9,8 @@ from ..core.backends import BackendError
 from ..core.diskspace import human_size
 from ..core.sources import tof
 from .direct import GB, DirectBackend, game_subdir, publish_game_exports
+from .direct_patches import ObjectPatchMixin
+from .launcher_guard import PublisherLauncherGuard
 
 #: The finished install (the Store's figure).
 TOF_INSTALLED_BYTES = int(131.0 * GB)
@@ -16,8 +18,10 @@ TOF_INSTALLED_BYTES = int(131.0 * GB)
 TOF_DOWNLOAD_BYTES = int(132.8 * GB)
 
 
-class TofBackend(DirectBackend):
+class TofBackend(PublisherLauncherGuard, ObjectPatchMixin, DirectBackend):
     game_process_names = ("QRSL.exe",)
+    #: Perfect World's launcher patches the game in place: no Update/Repair while it runs.
+    launcher_process_names = ("HottaLauncher.exe",)
     kind = "direct-tof"
     game_tag = "tof"
     display_name = "Tower of Fantasy"

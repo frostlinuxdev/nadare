@@ -9,6 +9,7 @@ Sandbox is wanted, checks that bubblewrap can run here, and builds the wrapped c
 from __future__ import annotations
 
 import dataclasses
+import logging
 import os
 import tempfile
 import urllib.parse
@@ -18,6 +19,8 @@ from pathlib import Path
 from . import gamesandbox, hostlibs, linkrelay, paths, sandbox
 from .backends import BackendError, Option
 from .config import as_bool, profile_value
+
+log = logging.getLogger(__name__)
 
 #: Last-resort per-game exemptions from the Sandbox's private /tmp and PID namespace.
 #: Kept out of Settings (config-only): a wrong value gives back isolation the Sandbox
@@ -341,7 +344,18 @@ class SandboxMixin:
             return
         from . import umu
 
-        if umu.runtime_downloaded():
+        proton_path = env.get("PROTONPATH")
+        variant = umu.required_runtime_folder(proton_path)
+        if variant is not None:
+            if umu.runtime_variant_downloaded(variant, env.get("UMU_FOLDERS_PATH")):
+                return
+        elif umu.runtime_downloaded():
+            if proton_path:
+                log.info(
+                    "Sandbox: cannot determine which Steam Runtime %s needs; assuming an existing "
+                    "runtime is enough",
+                    proton_path,
+                )
             return
         from .events import mask
 

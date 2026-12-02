@@ -165,11 +165,15 @@ def test_the_runner_is_read_only(layout):
 
 def test_only_the_umu_runtime_and_a_cache_folder_come_back_of_the_xdg_folders(layout):
     """Nadare's config, data and state stay hidden: the prefix and install dir are bound alone."""
-    binds = {src for src, _ in _pairs(_flags(_wrap(layout)[0]), "--bind")}
+    flags = _flags(_wrap(layout)[0])
+    binds = {src for src, _ in _pairs(flags, "--bind")}
+    ro_binds = {src for src, _ in _pairs(flags, "--ro-bind")}
     home = layout["home"]
     for hidden in (".config/nadare", ".local/share/nadare", ".local/state/nadare"):
         assert str(home / hidden) not in binds
-    assert str(home / ".local/share/umu") in binds
+        assert str(home / hidden) not in ro_binds
+    assert str(home / ".local/share/umu") in ro_binds
+    assert str(home / ".local/share/umu") not in binds
     assert str(layout["prefix"]) in binds
 
 
@@ -206,7 +210,7 @@ def test_the_runtime_bubblewrap_cannot_be_replaced_by_the_game(layout, monkeypat
     assert (str(srt), str(srt)) in _pairs(flags, "--ro-bind")
     order = [(f, flags[i + 1]) for i, f in enumerate(flags) if f in ("--bind", "--ro-bind")]
     umu = str(layout["home"] / ".local/share/umu")
-    assert order.index(("--ro-bind", str(srt))) > order.index(("--bind", umu))
+    assert order.index(("--ro-bind", str(srt))) > order.index(("--ro-bind", umu))
 
 
 def test_the_whole_xdg_folders_stay_hidden(layout):

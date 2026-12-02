@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...core import artwork as artwork_core
-from ...core import flatpakfs, gamefolders, paths, runlog
+from ...core import flatpakfs, fstype, gamefolders, paths, runlog
 from ...core import runners as runners_core
 from ...core.backends import kinds, supports_remake_prefix, supports_remember_me
 from ...core.config import Config, ProfileRemovedElsewhere, as_bool
@@ -255,6 +255,10 @@ class PersistenceMixin:
             out_of_reach = flatpakfs.unreachable_reason(value)
             if out_of_reach:
                 return out_of_reach
+            if key in ("prefix", "wineprefix"):
+                no_prefix = fstype.prefix_problem(value)  # FAT/exFAT, no links (#2006)
+                if no_prefix:
+                    return no_prefix
         return ""
 
     def save(self) -> None:

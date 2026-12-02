@@ -112,9 +112,9 @@ def may_remove(directory: Path, *, unknown_min_age: float, now: float | None = N
         except OSError:
             return False
         pid = int(text[0]) if text and text[0].isdigit() else 0
-        if pid and _alive_here(pid):
-            return False
         if len(text) > 1 and text[1] == _TAG:
+            # The lock decides, before the PID: after a reboot the dead owner's PID often
+            # belongs to some other process, which kept the folder forever (P09 F7).
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -124,6 +124,8 @@ def may_remove(directory: Path, *, unknown_min_age: float, now: float | None = N
                     return False
             else:
                 return True  # the lease was let go: its owner is gone
+        if pid and _alive_here(pid):
+            return False
         # A bare PID (older versions) or no locks here: only age can tell.
         return _age(directory, info.st_mtime, now) >= unknown_min_age
     finally:

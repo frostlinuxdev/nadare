@@ -21,7 +21,7 @@ import zlib
 from typing import Any
 from urllib.parse import urlparse
 
-from .. import directdl
+from .. import directdl, lastdiff
 from . import Fetch, NoAnswer, _aes, default_fetch, host_fetch
 
 ENTRY_CONFIG_URL = (
@@ -98,7 +98,9 @@ def _xml(data: bytes, what: str) -> ET.Element:
         raise directdl.DirectError(f"{what} is not valid XML") from exc
 
 
-def plan_from_xml(xml: str, res_url: str, version: str) -> directdl.Plan:
+def plan_from_xml(
+    xml: str, res_url: str, version: str, *, patches: str | None = None
+) -> directdl.Plan:
     """Build the plan for the base tag from a decoded ResList.
 
     ``res_url`` is the CDN root of the branch (``.../clientRes/PC_140``). Top-level
@@ -107,6 +109,10 @@ def plan_from_xml(xml: str, res_url: str, version: str) -> directdl.Plan:
     are the members (``offset``/``size``/``md5``). ``<BaseVersion>`` (optional tags)
     are left out, and so is every path listed in ``<Ignored>``. Raises
     :class:`directdl.DirectError` on malformed or hostile input.
+
+    ``patches`` is the decoded ``lastdiff.bin`` that came in the same zip: its rows let an
+    update patch the objects already installed instead of downloading them whole (#1961).
+    A list Nadare cannot use only means no patches, never a failed plan.
     """
     if urlparse(res_url).scheme != "https":
         raise directdl.DirectError(f"refusing a non-https URL: {res_url!r}")
@@ -175,18 +181,28 @@ def plan_from_xml(xml: str, res_url: str, version: str) -> directdl.Plan:
                         ),
                         unwrap=("slices",),
                         members=tuple(members),
+                        stream=True,  # Range-fetch only needed <Entry> slices (#2120)
                         # A changed Pak is a new object (pak-<md5>): the slot lets the next
                         # version find this one's record and remove what it dropped (#1824).
                         slot="client",
                     )
                 )
 
+    extra: dict[str, Any] = {}
+    if patches:
+        try:
+            rows = lastdiff.parse(patches, root_url, files)
+        except directdl.DirectError:
+            rows = ()  # a damaged patch list only means whole objects
+        if rows:
+            extra[lastdiff.EXTRA_KEY] = rows
     return directdl.Plan(
         game_tag="nte",
         version=version,
         files=tuple(files),
         archives=tuple(archives),
         exe=EXE,
+        extra=extra,
         prune_files=True,  # #1825: the list is the whole install
     )
 
@@ -227,22 +243,36 @@ def _entry_config(data: bytes) -> tuple[tuple[str, ...], str, str]:
     return roots, app_id, branch
 
 
-def _manifest_zip(data: bytes, what: str) -> bytes:
+def _manifest_zip(data: bytes, what: str) -> tuple[bytes, bytes | None]:
+    """``ResList.bin`` and, when the zip has it, ``lastdiff.bin`` from the same container."""
     limit = 16 * 1024 * 1024
+
+    def member(name: str) -> bytes | None:
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                info = zf.getinfo(name)
+                if info.file_size > limit:
+                    raise directdl.DirectError(f"{what} member is too large")
+                with zf.open(info) as opened:
+                    body = opened.read(limit + 1)
+        except directdl.DirectError:
+            raise
+        except KeyError:
+            return None
+        except (OSError, EOFError, ValueError, zipfile.BadZipFile) as exc:
+            raise directdl.DirectError(f"{what} is not a valid zip with {name}") from exc
+        if len(body) > limit:
+            raise directdl.DirectError(f"{what} member is too large")
+        return body
+
+    body = member("ResList.bin")
+    if body is None:
+        raise directdl.DirectError(f"{what} is not a valid zip with ResList.bin")
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            info = zf.getinfo("ResList.bin")
-            if info.file_size > limit:
-                raise directdl.DirectError(f"{what} member is too large")
-            with zf.open(info) as member:
-                body = member.read(limit + 1)
+        patches = member("lastdiff.bin")
     except directdl.DirectError:
-        raise
-    except (KeyError, OSError, EOFError, ValueError, zipfile.BadZipFile) as exc:
-        raise directdl.DirectError(f"{what} is not a valid zip with ResList.bin") from exc
-    if len(body) > limit:
-        raise directdl.DirectError(f"{what} member is too large")
-    return body
+        patches = None  # a damaged patch list only means whole objects (#1961)
+    return body, patches
 
 
 MAX_BRANCH_HOPS = 4
@@ -305,9 +335,15 @@ def _branch_plan(
                 archive = host_fetch(
                     fetch, f"{root}/Version/Windows/version/{version}/ResList.bin.zip"
                 )
-                container = _manifest_zip(archive, "ResList.bin.zip")
+                container, patch_list = _manifest_zip(archive, "ResList.bin.zip")
                 xml = decode_container(container, app_id)
-                return plan_from_xml(xml, root, version)
+                try:
+                    patches = (
+                        decode_container(patch_list, app_id) if patch_list is not None else None
+                    )
+                except directdl.DirectError:
+                    patches = None  # a damaged patch list only means whole objects (#1961)
+                return plan_from_xml(xml, root, version, patches=patches)
             next_roots, next_app_id, next_branch = nxt
             if next_branch in seen:
                 raise directdl.DirectError(f"branch configs loop back to {next_branch}")

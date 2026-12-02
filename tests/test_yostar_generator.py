@@ -97,6 +97,7 @@ class TestGenerate:
                 },
                 info_url: {"data": {"url": raw_url}},
                 raw_url: raw,
+                EN_API + CDN_PATH: {"data": {}},
             }
         )
         monkeypatch.setattr(gen, "_http_get", fake, raising=False)
@@ -109,13 +110,13 @@ class TestGenerate:
         assert result["files"][0]["size"] == 3
         assert result["files"][0]["crc64"] == yostar.crc64(b"exe")
         assert result["files"][1]["crc64"] == 0x995DC9BBDF1939FA
-        # Step 1 and 2 were signed; step 3 (public CDN) was not.
+        # Steps 1, 2 and the CDN config were signed; step 3 (public CDN) was not.
         auth = fake.auth_headers()
-        assert len(auth) == 2
+        assert len(auth) == 3
         for headers in auth:
             assert headers["Accept"] == "application/json, text/plain, */*"
             assert "test-salt" not in headers["Authorization"]
-        assert fake.requests[-1][1].get("Authorization") is None
+        assert [h for url, h in fake.requests if url == raw_url][0].get("Authorization") is None
 
     def test_signature_binds_the_head(self, gen, monkeypatch):
         cfg_url, info_url, raw_url, raw = _payloads(gen)
@@ -129,6 +130,7 @@ class TestGenerate:
                 },
                 info_url: {"data": {"url": raw_url}},
                 raw_url: raw,
+                EN_API + CDN_PATH: {"data": {}},
             }
         )
         monkeypatch.setattr(gen, "_http_get", fake, raising=False)
@@ -159,6 +161,7 @@ class TestGenerate:
                 },
                 info_url: {"data": {"url": raw_url}},
                 raw_url: raw,
+                EN_API + CDN_PATH: {"data": {}},
             }
         )
         monkeypatch.setattr(gen, "_http_get", fake, raising=False)
@@ -171,6 +174,8 @@ class TestGenerate:
 # ---------------------------------------------------------------------------
 EN_API = "https://api-launcher-en.yo-star.com"
 JP_API = "https://api-launcher-jp.yo-star.com"
+#: The signed call that names the package CDNs (#2083); these tests answer it empty.
+CDN_PATH = "/api/launcher/advanced/game/download/cdn"
 
 
 def _game_routes(api: str, tag: str):
@@ -187,6 +192,7 @@ def _game_routes(api: str, tag: str):
         },
         info_url: {"data": {"url": raw_url}},
         raw_url: raw,
+        api + CDN_PATH: {"data": {}},
     }
     return routes, cfg_url, info_url
 
@@ -202,7 +208,7 @@ class TestPerGameApiHost:
         assert fake.requests[0][0] == cfg_url
         assert fake.requests[1][0] == info_url
         signed = [url for url, headers in fake.requests if "Authorization" in headers]
-        assert signed == [cfg_url, info_url]
+        assert signed == [cfg_url, info_url, JP_API + CDN_PATH]
         assert all(url.startswith(JP_API + "/api/launcher/") for url in signed)
         assert not any("api-launcher-en" in url for url in signed)
 
@@ -233,9 +239,10 @@ class TestPerGameApiHost:
         expected = [
             EN_API + "/api/launcher/game/config",
             EN_API + "/api/launcher/game/config/json?version=7&file_path=pc/manifest.json",
+            EN_API + CDN_PATH,
         ]
         signed = [url for url, headers in fake.requests if "Authorization" in headers]
-        assert signed == expected == [cfg_url, info_url]
+        assert signed == expected == [cfg_url, info_url, EN_API + CDN_PATH]
         assert all(url.startswith(EN_API + "/api/launcher/") for url in signed)
 
     @pytest.mark.parametrize("tag", ["Arknights_EN", "StellaSora_EN", "HBR_EN"])
@@ -274,6 +281,7 @@ class TestOutputs:
                 },
                 info_url: {"data": {"url": raw_url}},
                 raw_url: raw,
+                EN_API + CDN_PATH: {"data": {}},
             }
         )
         monkeypatch.setattr(gen, "_http_get", fake, raising=False)
@@ -302,6 +310,7 @@ class TestOutputs:
                 },
                 info_url: {"data": {"url": raw_url}},
                 raw_url: raw,
+                EN_API + CDN_PATH: {"data": {}},
             }
         )
         monkeypatch.setattr(gen, "_http_get", fake, raising=False)
@@ -466,6 +475,7 @@ class TestGenerateMedia:
                 },
                 info_url: {"data": {"url": raw_url}},
                 raw_url: raw,
+                EN_API + CDN_PATH: {"data": {}},
             }
         )
         monkeypatch.setattr(gen, "_http_get", fake, raising=False)
@@ -657,6 +667,7 @@ class TestMergeInto:
                 },
                 info_url: {"data": {"url": raw_url}},
                 raw_url: raw,
+                EN_API + CDN_PATH: {"data": {}},
             }
         )
         monkeypatch.setattr(gen, "_http_get", good, raising=False)
@@ -671,6 +682,7 @@ class TestMergeInto:
                 },
                 info_url: {"data": {"url": raw_url}},
                 raw_url: {"source": "game/asset", "file": []},
+                EN_API + CDN_PATH: {"data": {}},
             }
         )
         monkeypatch.setattr(gen, "_http_get", empty, raising=False)
@@ -713,6 +725,7 @@ def test_null_file_payload_skips_the_tag(gen, monkeypatch, tmp_path, capsys):
             },
             info_url: {"data": {"url": raw_url}},
             raw_url: {"source": "game/asset", "file": None},
+            EN_API + CDN_PATH: {"data": {}},
         }
     )
     monkeypatch.setattr(gen, "_http_get", fake, raising=False)

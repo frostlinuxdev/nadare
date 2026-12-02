@@ -1062,7 +1062,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         """Inside the Flatpak, let other Nadare windows see this launch and ask it to stop."""
         if not sandbox.in_flatpak():
             return contextlib.nullcontext()
-        return runlock.guard(self._prefix(), self._stop_from_elsewhere)
+        return runlock.guard(self._prefix(), self._stop_from_elsewhere, cancel=self.ctx.cancel)
 
     def _stop_from_elsewhere(self) -> None:
         """Another window asked to stop this game: end its processes, then the wait."""

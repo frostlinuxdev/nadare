@@ -49,6 +49,7 @@ import logging
 import os
 import stat
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,7 @@ from ..core import (
 from ..core.backends import (
     PREFIX_HELP,
     BackendError,
+    BackendNotInstalled,
     Option,
 )
 from ..core.config import profile_value
@@ -403,6 +405,49 @@ class ArknightsBackend(DirectBackend):
             f"{summary.get('skipped', 0)} already up to date"
         )
         return summary
+
+    def repair_files(
+        self, rel_paths: Sequence[str], *, plan: directdl.Plan | None = None
+    ) -> dict[str, int]:
+        """Re-fetch and verify only ``rel_paths`` from the manifest via :func:`directdl.sync`.
+
+        Reuses the same Repair downloader and CRC-64 checks without touching other files,
+        version markers, or the dropped-files ledger (#2066).
+        """
+        self._refuse_if_running("installing, updating or repairing it")
+        if not self.install_dir().is_dir():
+            raise BackendNotInstalled(f"{self.display_name} is not installed")
+        full = plan if plan is not None else self.plan()
+        by_path = {rf.path: rf for rf in full.files}
+        wanted = list(dict.fromkeys(rel_paths))
+        missing = [rel for rel in wanted if rel not in by_path]
+        if missing:
+            listed = ", ".join(missing[:3])
+            if len(missing) > 3:
+                listed += f" (+{len(missing) - 3} more)"
+            raise BackendError(f"{self.display_name}: not in the game's file list: {listed}")
+        if not wanted:
+            return {"downloaded": 0, "skipped": 0}
+        subset = directdl.Plan(
+            game_tag=full.game_tag,
+            version=full.version,
+            files=tuple(by_path[rel] for rel in wanted),
+            exe=full.exe,
+            redirect_allowed=full.redirect_allowed,
+            prune_files=False,
+        )
+        workers = directdl.worker_cap(subset, profile_value(self.ctx.profile, "download_workers"))
+        try:
+            return directdl.sync(
+                subset,
+                self.install_dir(),
+                emit=self.ctx.emit,
+                cancel=self.ctx.cancel,
+                workers=_clamp_workers(workers),
+                verify=True,
+            )
+        except directdl.DirectError as exc:
+            raise self._manifest_error(exc, download=True, installed=True) from exc
 
 __all__ = [
     "KIND",
