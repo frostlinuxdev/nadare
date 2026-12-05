@@ -613,6 +613,10 @@ class LaunchingMixin:
         process.apply_extra_env(env, extra_env, reserved=process.LAUNCH_RESERVED_ENV)
         # After the profile's Environment, so a value the user set is kept.
         protoncmd.play_speedups(env, prefix, proton=kind == "proton", info=self.info)
+        if kind == "proton":
+            protoncmd.hoyo_timeout_fix(
+                env, kind=getattr(self, "kind", None), runner=proton, info=self.info
+            )
         shadercache.log_caches(
             self.ctx.name, prefix, env, lambda line: self.info(self._redacted(line)),
             sandboxed=sandboxed,

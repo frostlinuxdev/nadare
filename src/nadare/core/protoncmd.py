@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import fsr4, paths, pvlocales, runners, sandbox, umu, umucheck, userns, winebus
+from . import directkinds, fsr4, paths, pvlocales, runners, sandbox, umu, umucheck, userns, winebus
 from .backends import BackendError
 from .events import Cancel, Emitter, Event
 
@@ -124,6 +124,28 @@ def note_prefix_upgrade(
             "(once per runner version; this can take a minute)",
         )
     )
+
+
+#: DW-Proton's ws2_32 raises the game's curl timeout only when this is a non-zero number;
+#: unset it is off. HoYoProtect can fail to start (c0000355) on a slow network without it (#2243).
+TIMEOUT_FIX_ENV = "WINE_ENABLE_TIMEOUT_FIX"
+
+
+def hoyo_timeout_fix(
+    env: dict[str, str],
+    *,
+    kind: str | None,
+    runner: str | Path | None,
+    info: Callable[[str], None],
+) -> None:
+    """Turn on DW-Proton's network timeout fix for HoYo's games; call after the profile's
+    Environment, so a value the user set is kept."""
+    if kind not in directkinds.HOYO_KINDS or runner is None:
+        return
+    if runners.runner_family(runner) != "dwproton" or TIMEOUT_FIX_ENV in env:
+        return
+    env[TIMEOUT_FIX_ENV] = "1"
+    info(f"{TIMEOUT_FIX_ENV}=1: DW-Proton's network timeout fix for the anti-cheat (#2243)")
 
 
 def play_speedups(
