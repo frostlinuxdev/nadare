@@ -351,6 +351,14 @@ def _env() -> dict[str, str]:
         # Chromium's sandbox needs namespaces a Flatpak app cannot create; Flatpak's is the
         # sandbox here.
         env["QTWEBENGINE_DISABLE_SANDBOX"] = "1"
+    from . import steamdeck  # not at import time: it reads the config module
+
+    if steamdeck.in_game_mode(env):
+        # Under gamescope the page drew blank with Chromium's GPU on (#2279).
+        flags = env.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split()
+        if "--disable-gpu" not in flags:
+            flags.append("--disable-gpu")
+        env["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
     return env
 
 

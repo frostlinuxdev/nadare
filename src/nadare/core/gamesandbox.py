@@ -4,18 +4,22 @@
 
 A Windows process under Wine can read the whole Linux home through ``Z:`` or the
 ``\\\\?\\unix\\`` path, and drive letters cannot be taken away (measured, #804). What does
-work is a mount namespace: the home folder is replaced by an empty tmpfs and only the folders
-the game needs are bound back. This module builds that command; it never runs anything.
+work is a mount namespace: the home folder and hidden drives are replaced by per-run empty
+folders on disk (falling back to tmpfs if scratch cannot be created) and only the folders
+the game needs are bound back (#2045). This module builds that command; it never runs anything.
 
 Not in ``core/sandbox.py``: that one is about running inside Flatpak.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import fnmatch
 import json
 import logging
 import os
+import secrets
 import shutil
 import stat
 import subprocess
@@ -25,7 +29,18 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import diewithparent, hostlibs, linkrelay, paths, prefixguard, process, sandbox, userns
+from . import (
+    diewithparent,
+    fstype,
+    hostlibs,
+    linkrelay,
+    paths,
+    prefixguard,
+    process,
+    sandbox,
+    sandboxpaths,
+    userns,
+)
 from .config import as_bool
 from .paths import inside as _inside
 
@@ -61,6 +76,334 @@ is_loader_env = _is_loader_env
 #: Where a Sandboxed game's shader caches go: its own folder inside Nadare's cache folder, so
 #: they survive between launches without showing the game the rest of ``~/.cache``.
 _CACHE_FOLDER = "sandbox-cache"
+
+#: Per-run disk-backed scratch root under Nadare's cache/state/data dir (#2045). Never bound back
+#: into the Sandbox, unlike ``_CACHE_FOLDER``.
+_SCRATCH_FOLDER = "sandbox-scratch"
+
+#: Per-run disk-backed scratch folder next to a game folder on a secondary drive (#2045).
+_DISK_SCRATCH_FOLDER = ".nadare-sandbox-scratch"
+
+#: Network filesystems we never place per-run scratch directories on (#2045).
+_NETWORK_FS_TYPES = frozenset(
+    {
+        "nfs",
+        "nfs4",
+        "cifs",
+        "smb",
+        "smb3",
+        "smbfs",
+        "fuse.sshfs",
+        "fuse.rclone",
+        "fuse.s3fs",
+        "fuse.davfs",
+        "fuse.gvfsd-fuse",
+        "9p",
+        "afs",
+        "ceph",
+        "coda",
+        "glusterfs",
+        "lustre",
+        "ncpfs",
+        "ocfs2",
+    }
+)
+
+
+def _same_dev(a: Path, b: Path) -> bool:
+    """True when ``a`` and ``b`` live on the same filesystem (``st_dev``)."""
+    try:
+        return a.stat().st_dev == b.stat().st_dev
+    except OSError:
+        return False
+
+
+def _is_readonly_mount(path: Path) -> bool:
+    """True when ``path`` sits on a read-only mount (or cannot be statvfs'd)."""
+    try:
+        return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+    except OSError:
+        return True
+
+
+def _is_network_fs(path: Path) -> bool:
+    """True when ``path`` sits on a known network filesystem (#2045)."""
+    kind = fstype.fs_type(path)
+    return bool(kind and (kind in _NETWORK_FS_TYPES or kind.startswith(("nfs", "cifs", "smb"))))
+
+
+def _rmtree_force(root: Path) -> None:
+    """Remove ``root`` even when dirs are 0o000/0o500; never follow symlinks (#2045)."""
+    try:
+        st = os.lstat(root)
+    except OSError:
+        return
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        with contextlib.suppress(OSError):
+            os.unlink(root)
+        return
+
+    # Make every real directory inside ``root`` user-accessible before rmtree descends;
+    # symlinks are never followed or chmodded so nothing outside ``root`` can be touched.
+    stack: list[Path] = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            cst = os.lstat(current)
+        except OSError:
+            continue
+        if stat.S_ISLNK(cst.st_mode) or not stat.S_ISDIR(cst.st_mode):
+            continue
+        if (cst.st_mode & 0o700) != 0o700:
+            with contextlib.suppress(OSError):
+                os.chmod(current, (cst.st_mode & 0o7777) | 0o700)
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def _sweep_dead_runs(base: Path) -> None:
+    """Remove leftover ``run-*`` scratch dirs whose flock is no longer held (#2045)."""
+    try:
+        entries = list(base.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if not entry.name.startswith("run-") or entry.is_symlink() or not entry.is_dir():
+            continue
+        lock = entry / ".lock"
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            continue  # another live run holds this scratch dir
+        try:
+            _rmtree_force(entry)
+        finally:
+            os.close(fd)
+
+
+class SandboxScratch:
+    """Per-run disk-backed empty dirs replacing the Sandbox's home and drive tmpfs (#2045).
+
+    Each run creates a mode-0700 ``run-<pid>-<token>`` directory guarded by an exclusive
+    ``flock`` on ``.lock`` (outside the bound subdirs so the game never sees it). On normal exit
+    :meth:`cleanup` deletes every run directory; after a crash or SIGKILL the next launch sweeps
+    any ``run-*`` directory whose lock is free.
+    """
+
+    def __init__(
+        self,
+        *,
+        home_dir: Path | None,
+        mount_dirs: dict[str, Path],
+        run_dirs: list[Path],
+        lock_fds: list[int],
+    ) -> None:
+        self.home_dir = home_dir
+        self.mount_dirs = mount_dirs
+        self._run_dirs = run_dirs
+        self._lock_fds = lock_fds
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        home: Path | None = None,
+        prefix: Path | None = None,
+        install_dir: Path | None = None,
+        bound_paths: Iterable[Path | None] = (),
+    ) -> SandboxScratch:
+        real_home = Path(home or Path.home()).resolve()
+        run_dirs: list[Path] = []
+        lock_fds: list[int] = []
+
+        # Game paths in priority order for secondary-disk scratch under _HIDDEN_MOUNTS:
+        # prefer install_dir (where downloaders write) over prefix.
+        game_paths = [p for raw in (install_dir, prefix) if (p := _existing(raw)) is not None]
+
+        # Never place scratch inside (or containing) any folder that is bound into the Sandbox.
+        forbidden: list[Path] = []
+        for raw in (install_dir, prefix, *bound_paths, paths.cache_dir() / _CACHE_FOLDER):
+            if raw is None:
+                continue
+            resolved = _existing(raw)
+            if resolved is not None:
+                forbidden.append(resolved)
+            else:
+                try:
+                    p = Path(raw).expanduser()
+                    forbidden.append(p.parent.resolve() / p.name)
+                except OSError:
+                    pass
+
+        def _make_run_dir(base: Path) -> Path | None:
+            if base.is_symlink():
+                return None
+            try:
+                base.mkdir(parents=True, exist_ok=True, mode=0o700)
+            except OSError:
+                return None
+            _sweep_dead_runs(base)
+            token = secrets.token_hex(6)
+            # Create and flock in a staging name first so a concurrent sweep never sees an
+            # unlocked ``run-*`` directory (#2045).
+            staging = base / f".tmp-{os.getpid()}-{token}"
+            run_dir = base / f"run-{os.getpid()}-{token}"
+            fd: int | None = None
+            try:
+                staging.mkdir(mode=0o700)
+                with contextlib.suppress(OSError):
+                    os.chmod(staging, 0o700)
+                fd = os.open(staging / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.rename(staging, run_dir)
+            except OSError:
+                if fd is not None:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+                _rmtree_force(staging)
+                return None
+            run_dirs.append(run_dir)
+            lock_fds.append(fd)
+            return run_dir
+
+        def _make_subdir(run_dir: Path, name: str) -> Path | None:
+            sub = run_dir / name
+            try:
+                sub.mkdir(mode=0o700)
+                with contextlib.suppress(OSError):
+                    os.chmod(sub, 0o700)
+            except OSError:
+                return None
+            return sub
+
+        # 1. Home scratch: same filesystem (st_dev) as real_home, trying cache -> state -> data.
+        #    Pass 2 allows a non-tmpfs local XDG dir if all three sit on another local disk.
+        home_run: Path | None = None
+        home_dir: Path | None = None
+        candidates = (
+            paths.cache_dir() / _SCRATCH_FOLDER,
+            paths.state_dir() / _SCRATCH_FOLDER,
+            paths.data_dir() / _SCRATCH_FOLDER,
+        )
+        for require_same_dev in (True, False):
+            if home_dir is not None:
+                break
+            for cand in candidates:
+                try:
+                    cand.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    parent = cand.parent.resolve()
+                except OSError:
+                    continue
+                if cand.is_symlink():
+                    continue
+                cand_resolved = parent / cand.name
+                if any(_inside(cand_resolved, b) or _inside(b, cand_resolved) for b in forbidden):
+                    continue
+                if _is_readonly_mount(parent):
+                    continue
+                if require_same_dev and not _same_dev(parent, real_home):
+                    continue
+                if not require_same_dev and (
+                    fstype.fs_type(parent) == "tmpfs" or _is_network_fs(parent)
+                ):
+                    continue
+                made = _make_run_dir(cand_resolved)
+                if made is None:
+                    continue
+                sub = _make_subdir(made, "home")
+                if sub is not None:
+                    home_run = made
+                    home_dir = sub
+                    break
+        if home_dir is None:
+            log.warning(
+                "Sandbox: could not create disk-backed scratch for home; falling back to tmpfs"
+            )
+
+        # 2. Hidden mounts (/mnt, /media, /run/media): place scratch on the game's disk when
+        #    install_dir (else prefix) lies under that mount; otherwise on home's disk.
+        mount_dirs: dict[str, Path] = {}
+        disk_runs: dict[int, Path] = {}
+        for idx, mount in enumerate(_HIDDEN_MOUNTS):
+            target_path = Path(mount).resolve()
+            target = str(target_path)
+            if not target_path.is_dir() or target in mount_dirs:
+                continue
+            chosen: Path | None = None
+            for bp in game_paths:
+                if bp == target_path or not _inside(bp, target_path):
+                    continue
+                try:
+                    dev = bp.stat().st_dev
+                except OSError:
+                    continue
+                if dev not in disk_runs:
+                    parent = bp.parent
+                    cand = parent / _DISK_SCRATCH_FOLDER
+                    # Never write to mount roots (/mnt, /media, /run/media), read-only mounts,
+                    # network mounts, or inside any bound folder (#2045).
+                    if (
+                        parent != bp
+                        and parent != target_path
+                        and _inside(parent, target_path)
+                        and not parent.is_symlink()
+                        and _same_dev(parent, bp)
+                        and not _is_readonly_mount(parent)
+                        and not _is_network_fs(parent)
+                        and not any(_inside(cand, b) or _inside(b, cand) for b in forbidden)
+                    ):
+                        disk_run = _make_run_dir(cand)
+                        if disk_run is not None:
+                            disk_runs[dev] = disk_run
+                if dev in disk_runs:
+                    sub = _make_subdir(disk_runs[dev], f"mnt-{idx}")
+                    if sub is not None:
+                        chosen = sub
+                        break
+            if chosen is None and home_run is not None:
+                chosen = _make_subdir(home_run, f"mnt-{idx}")
+            if chosen is not None:
+                mount_dirs[target] = chosen
+            else:
+                log.warning(
+                    "Sandbox: could not create disk-backed scratch for %s; falling back to tmpfs",
+                    target,
+                )
+
+        return cls(
+            home_dir=home_dir,
+            mount_dirs=mount_dirs,
+            run_dirs=run_dirs,
+            lock_fds=lock_fds,
+        )
+
+    def cleanup(self) -> None:
+        """Delete all per-run scratch directories while holding their locks, then release locks."""
+        for run_dir in self._run_dirs:
+            _rmtree_force(run_dir)
+            if run_dir.parent.name == _DISK_SCRATCH_FOLDER:
+                with contextlib.suppress(OSError):
+                    run_dir.parent.rmdir()
+        self._run_dirs.clear()
+        for fd in self._lock_fds:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        self._lock_fds.clear()
 
 
 class BroadBindError(ValueError):
@@ -569,6 +912,16 @@ def game_drive(
     return "/"
 
 
+def _shared_temp_dirs() -> list[Path]:
+    """The host's /dev/shm and /var/tmp, resolved (bwrap cannot mount on a symlink), if present."""
+    found: list[Path] = []
+    for raw in ("/dev/shm", "/var/tmp"):
+        target = Path(raw).resolve()
+        if target.is_dir() and target not in found and target != Path("/tmp"):
+            found.append(target)
+    return found
+
+
 def wrap(
     argv: list[str],
     env: Mapping[str, str],
@@ -583,23 +936,48 @@ def wrap(
     share_pid: bool = False,
     host_tmp: bool = False,
     network: bool = True,
+    scratch_home: Path | None = None,
+    scratch_mounts: Mapping[str, Path] | None = None,
+    user_paths: Iterable[sandboxpaths.Entry] = (),
+    on_refused: Callable[[str], None] | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Return ``([bwrap, ...flags, "--", *argv], env)`` with the real home hidden.
 
     The home is resolved first (``readlink -f``): on Fedora Atomic ``/home`` is a symlink and
     bubblewrap cannot mount over it, but it can over what it points to, which hides the home
-    through both paths. Paths that do not exist are skipped rather than failing the launch.
-    ``read_only`` files (an installer Nadare downloaded) are bound back read-only after the
-    other mounts, so they stay visible inside the hidden home.
+    through both paths. When ``scratch_home`` / ``scratch_mounts`` are supplied (#2045), empty
+    disk-backed directories are bound onto the home and hidden drives so games see real disk free
+    space and stray writes stay off RAM; omitting them (or any missing mount) falls back to tmpfs.
+    Paths that do not exist are skipped rather than failing the launch. ``read_only`` files (an
+    installer Nadare downloaded) are bound back read-only after the other mounts, so they stay
+    visible inside the hidden home.
 
     By default the game gets its own ``/tmp`` and PID namespace, and the session runtime is
     hidden except for the display and sound sockets. ``share_pid`` and ``host_tmp`` are the
     per-game opt-outs (``sandbox_share_pid`` / ``sandbox_host_tmp`` in the profile): the
     first is for a game that needs to see host processes, the second for a game that needs
     something Nadare cannot know about in the host's ``/tmp``.
+
+    ``user_paths`` are the game's own path tables (#1955, :mod:`sandboxpaths`): each entry is
+    checked and its flags go after Nadare's own; with none, the command line is unchanged.
+    A refused entry is logged and also given to ``on_refused`` (the game's log panel).
     """
     real_home = Path(home or Path.home()).resolve()
-    flags: list[str] = ["--die-with-parent", "--dev-bind", "/", "/", "--tmpfs", str(real_home)]
+    home_mask = (
+        ["--bind", str(scratch_home), str(real_home)]
+        if scratch_home is not None
+        else ["--tmpfs", str(real_home)]
+    )
+    flags: list[str] = ["--die-with-parent", "--dev-bind", "/", "/"]
+    if not host_tmp:
+        # The host's shared memory and persistent temp folder go private too (#2015 P06 F4):
+        # nothing of the host's is read there, and what the game leaves (Endfield's umu fix
+        # links 64 files into /dev/shm, #1954) goes when it quits. Wine's esync files there
+        # come from the wineserver in this same namespace, as its /tmp server dir does.
+        # First, so a home or folder bound below that lives under them is not covered.
+        for shared in _shared_temp_dirs():
+            flags += ["--tmpfs", str(shared)]
+    flags += home_mask
     if not share_pid:
         # The game (and umu, pressure-vessel, Wine's .wine-UID server before it) lives in its
         # own PID namespace. The fresh procfs is not optional: the bind above exposes the
@@ -623,7 +1001,11 @@ def wrap(
         target = str(Path(mount).resolve())
         if Path(target).is_dir() and target not in hidden:
             hidden.append(target)
-            flags += ["--tmpfs", target]
+            disk_dir = scratch_mounts.get(target) if scratch_mounts else None
+            if disk_dir is not None:
+                flags += ["--bind", str(disk_dir), target]
+            else:
+                flags += ["--tmpfs", target]
 
     runtime, runtime_why = _bind_target(env.get("XDG_RUNTIME_DIR"), real_home, directory=True)
     if runtime_why:
@@ -657,6 +1039,7 @@ def wrap(
     hidden_roots = [real_home, *(Path(h) for h in hidden)]
     if not host_tmp:
         hidden_roots.append(Path("/tmp"))
+        hidden_roots.extend(_shared_temp_dirs())
     if runtime is not None:
         hidden_roots.append(runtime)
 
@@ -856,6 +1239,38 @@ def wrap(
             shown.append(target)
             alias(path, read_only=True)
 
+    # The game's own path tables (#1955), each entry checked; a refused one is left out.
+    checked_paths = sandboxpaths.check_all(list(user_paths), home=real_home, env=env)
+    writable = [real_home, *(p for p in (resolved_prefix, resolved["game folder"]) if p)]
+    writable += [c.place for c in checked_paths if c.ok and c.entry.kind in ("tmpfs", "bind")]
+    for checked in checked_paths:
+        reason = checked.reason
+        if not reason and checked.entry.kind == "symlink" and checked.place is not None:
+            reason = sandboxpaths.link_place_reason(
+                checked.place, sandboxpaths.mounts_of(flags), writable
+            )
+            if not reason and checked.source is not None:
+                reason = sandboxpaths.prepare_link(
+                    checked.place, checked.source, home=real_home, env=env
+                )
+        if reason:
+            line = f"Sandbox: leaving out the {checked.describe()}: {reason}"
+            log.warning("%s", line)
+            if on_refused is not None:
+                on_refused(line)
+            continue
+        kind, source, place = checked.entry.kind, str(checked.source), str(checked.place)
+        if kind == "tmpfs":
+            flags.extend(["--tmpfs", source])
+        elif kind == "symlink":
+            flags.extend(["--symlink", source, place])
+        else:
+            read_only_entry = kind == "read_only"
+            flags.extend(["--ro-bind" if read_only_entry else "--bind", source, source])
+            shown.append(Path(source))
+            # Written through a link in a hidden folder (~/Mods -> a disk): there too.
+            alias(checked.entry.path, read_only=read_only_entry)
+
     wrapped_env = {k: v for k, v in env.items() if k not in _HIDDEN_ENV}
     if cache is not None:
         wrapped_env["XDG_CACHE_HOME"] = str(cache)
@@ -981,6 +1396,8 @@ def wrap_flatpak(
     env_dir: str | Path,
     link_pipe: Path | None = None,
     network: bool = True,
+    user_paths: Iterable[sandboxpaths.Entry] = (),
+    on_refused: Callable[[str], None] | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Return ``([/bin/sh, -c, ..., flatpak-spawn, ...], env)`` with the home hidden.
 
@@ -1049,6 +1466,20 @@ def wrap_flatpak(
 
     for path in read_only:
         _expose(flags, exposed, path, read_only=True)
+
+    # The game's own path tables (#1955): Flatpak can expose paths but has no private folder or
+    # link to make, so those two kinds are left out here with a line each.
+    for checked in sandboxpaths.check_all(list(user_paths), home=real_home, env=env):
+        reason = checked.reason
+        if not reason and checked.entry.kind in ("tmpfs", "symlink"):
+            reason = "not available in the Flatpak"
+        if reason:
+            line = f"Sandbox: leaving out the {checked.describe()}: {reason}"
+            log.warning("%s", line)
+            if on_refused is not None:
+                on_refused(line)
+        else:
+            _expose(flags, exposed, checked.source, read_only=checked.entry.kind == "read_only")
 
     if link_pipe is not None:
         relay_dir = Path(link_pipe).parent
@@ -1120,6 +1551,7 @@ __all__ = [
     "BINARY",
     "DEFAULT_ON",
     "Located",
+    "SandboxScratch",
     "available",
     "die_with_parent",
     "choice",

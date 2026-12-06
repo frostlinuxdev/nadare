@@ -20,6 +20,7 @@ from typing import Any
 
 from ..core import (
     diskspace,
+    fastexit,
     graphics,
     paths,
     prefixmove,
@@ -693,6 +694,8 @@ class WineGameBackend(
 
     #: A launch that ends sooner than this with a runtime failure in its output never ran.
     _QUICK_EXIT_SECONDS = 30
+    #: Files this game writes when it dies at start, with what to try (#1956, core/fastexit).
+    fast_exit_artifacts: tuple[fastexit.Artifact, ...] = ()
 
     def login(self) -> None:
         raise BackendUnsupported(

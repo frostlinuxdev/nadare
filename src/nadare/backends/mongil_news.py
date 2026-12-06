@@ -18,6 +18,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from ..core import maintenance
 from ..core.news import NewsError, NewsResult, http_get_json, https_on
 
 MAX_ITEMS = 12
@@ -80,17 +81,19 @@ def fetch_mongil_news(get_json: Callable[..., Any] | None = None) -> NewsResult:
             title = str(raw.get("title") or "").strip()
             if not news_id or not title:
                 continue
-            items.append(
-                {
-                    "id": news_id,
-                    "title": title,
-                    "summary": "",
-                    "category": category,
-                    "published_at": _published_at(raw.get("regDate")),
-                    "image": https_on(raw.get("thumbnailUrl"), IMAGE_HOSTS),
-                    "url": ARTICLE.format(board=board, id=news_id),
-                }
-            )
+            item = {
+                "id": news_id,
+                "title": title,
+                "summary": "",
+                "category": category,
+                "published_at": _published_at(raw.get("regDate")),
+                "image": https_on(raw.get("thumbnailUrl"), IMAGE_HOSTS),
+                "url": ARTICLE.format(board=board, id=news_id),
+            }
+            window = maintenance.parse_mongil(title, item["published_at"])
+            if window is not None:  # a maintenance notice (#2155)
+                item["maintenance"] = window.to_dict()
+            items.append(item)
 
     if failures == len(BOARDS):
         raise NewsError("all Mongil news boards failed")

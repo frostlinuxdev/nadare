@@ -501,7 +501,8 @@ def _no_network(*_a, **_k):
 def test_the_resumed_part_digest_gets_the_cancel_token(tmp_path, monkeypatch):
     payload = b"resumed bytes" * 16
     dest = tmp_path / "asset.bin"
-    dest.with_name("asset.bin.part").write_bytes(payload)
+    part = dest.with_name("asset.bin.part")
+    part.write_bytes(payload)
     token = Cancel()
     seen: list[tuple[Path, object]] = []
     real_hash = download.hash_file
@@ -519,7 +520,7 @@ def test_the_resumed_part_digest_gets_the_cancel_token(tmp_path, monkeypatch):
         cancel=token,
     )
     assert result.resumed and dest.read_bytes() == payload
-    assert seen[-1][0] == dest, "the promotion digest is the last one"
+    assert seen[-1][0] == part, "the promotion digest runs on the staged file before the rename"
     assert seen[-1][1] is token, "the promotion digest did not get the cancel token"
 
 

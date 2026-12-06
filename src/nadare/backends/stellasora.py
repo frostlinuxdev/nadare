@@ -25,9 +25,10 @@ from pathlib import Path
 
 from ..core import graphics, monitors
 from ..core.backends import PREFIX_HELP, Option
-from ..core.sandboxed import FREE_SPACE_SANDBOX_HELP, SANDBOX_EXEMPTION_OPTIONS
+from ..core.sandboxed import SANDBOX_EXEMPTION_OPTIONS
 from .arknights import ArknightsBackend
 from .arknights_news import IMAGE_HOSTS, fetch_stellasora_news
+from .graphics_api import GraphicsApiMixin
 
 KIND = "stellasora-yostar"
 
@@ -38,7 +39,7 @@ DEFAULT_INSTALL_SUBDIR = Path("drive_c/YostarGames/StellaSora_EN")
 LAUNCHER_NAMES = ("StellaSora.exe",)
 
 
-class StellaSoraBackend(ArknightsBackend):
+class StellaSoraBackend(GraphicsApiMixin, ArknightsBackend):
     install_size_hint = 21 * 1024**3
     kind = KIND
     game_tag = "StellaSora_EN"
@@ -51,9 +52,6 @@ class StellaSoraBackend(ArknightsBackend):
     #: with ``display: wayland`` opts back in.
     default_display = "x11"
     dxvk_config = ""  # Stella Sora presents fine with DXVK 3.1.1
-    #: Off until the Sandbox reports the real free space (#2045): Yostar's in-game
-    #: downloader checks it, like Azur Promilia's.
-    sandbox_default_on = False
 
     options = (
         Option("prefix", "Wine prefix", "path_dir", PREFIX_HELP),
@@ -104,7 +102,14 @@ class StellaSoraBackend(ArknightsBackend):
             advanced=True,
         ),
         Option("launch_args", "Launch arguments", "args"),
-        Option("secure_mode", "Sandbox", "bool", FREE_SPACE_SANDBOX_HELP, default=False),
+        Option(
+            "secure_mode",
+            "Sandbox",
+            "bool",
+            "Hides your home folder from the game (needs bubblewrap). The game can still use "
+            "the network. See docs/SECURE-MODE.md.",
+            default=True,
+        ),
         Option("wine_binary", "Wine binary", "path_file", advanced=True),
         Option("umu_binary", "umu-run binary", "path_file", advanced=True),
         Option("extra_env", "Environment", "env", "One KEY=VALUE per line.", advanced=True),

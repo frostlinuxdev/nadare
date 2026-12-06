@@ -244,9 +244,14 @@ class NewsCard(QFrame):
         self._url = str(item.get("url") or "")
         self._title = str(item.get("title") or "")
         summary = str(item.get("summary") or "").strip()
-        # Qt reads a tooltip as rich text when it looks like markup: escape the feed's text (#1973).
-        tip = f"<p>{html.escape(summary)}</p><p>{html.escape(self._url)}</p>"
-        self.setToolTip(tip if summary else self._url)
+        # Qt reads markup-like tooltips as rich text: escape feed text (#1973, #2268).
+        if summary:
+            tip = f"<p>{html.escape(summary)}</p><p>{html.escape(self._url)}</p>"
+        elif self._url:
+            tip = f"<p>{html.escape(self._url)}</p>"
+        else:
+            tip = ""
+        self.setToolTip(tip)
         if self._url:
             _make_keyboard_link(
                 self, "QFrame#NewsCard", self._title or "Open the article in your browser"
@@ -326,6 +331,12 @@ _REMEMBER_TIP = (
 _SANDBOX_TIP = (
     "Hides your home folder from the game, so it cannot read your files. The game can "
     "still use the network. Needs bubblewrap, which comes with the game runtime."
+)
+
+_GRAPHICS_TIP = (
+    "The graphics API the game is told to use; the same setting as in the game's Settings. "
+    "Automatic starts the game as Nadare always has. Try the other one if the game hangs, "
+    "crashes or stutters. It applies from the next launch."
 )
 
 _PATCH_TIP = (

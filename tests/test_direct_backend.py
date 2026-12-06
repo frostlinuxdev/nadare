@@ -484,8 +484,8 @@ def test_tiers_mark_only_the_launched_games_as_verified():
     not_verified = sorted(k for k in dk.CATALOG_KINDS if dk.tier_of(k) != dk.TIER_VERIFIED)
     # New Experimental games: list each here on purpose.
     assert not_verified == [
-        "direct-bpsr", "direct-dna", "direct-r1999", "direct-snowbreak", "direct-strinova",
-        "direct-tof",
+        "direct-bpsr", "direct-dna", "direct-petit-planet", "direct-r1999", "direct-snowbreak",
+        "direct-strinova", "direct-tof",
     ]
     assert dk.tier_of("direct-bd2") == "Verified"
     assert dk.tier_of("direct-endfield") == "Verified"
@@ -543,7 +543,7 @@ def test_hoyo_games_are_offered_unless_hidden(monkeypatch):
 
     monkeypatch.delenv("NADARE_HIDE_HOYO", raising=False)
     shown = {g.kind for g in add_game.available_catalog()}
-    assert dk.HOYO_KINDS <= shown
+    assert (dk.HOYO_KINDS - dk.HELD_BACK_KINDS) <= shown
     assert {"direct-bd2", "direct-wuwa", "direct-pgr"} <= shown
     monkeypatch.setenv("NADARE_HIDE_HOYO", "1")
     hidden = {g.kind for g in add_game.available_catalog()}

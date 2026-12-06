@@ -4,7 +4,6 @@
 
 from pathlib import Path
 
-from ..core.sandboxed import FREE_SPACE_SANDBOX_HELP, sandbox_off_by_default
 from .arknights import ArknightsBackend
 from .direct import DirectBackend
 
@@ -26,17 +25,10 @@ class HbrBackend(ArknightsBackend):
     # its build (4.0.2(72) while the feed said 4.0.3, real run 11-24). Say which is which.
     version_is_download = True
     dxvk_config = ""
-    #: Off until the Sandbox reports the real free space (#2045): the game's own
-    #: downloader stops at "Disk space insufficient" inside it.
-    sandbox_default_on = False
-    options = sandbox_off_by_default(
-        DirectBackend.options
-        + tuple(
-            option
-            for option in ArknightsBackend.options
-            if option.key in {"manifest_index", "manifest_file", "media_file"}
-        ),
-        FREE_SPACE_SANDBOX_HELP,
+    options = DirectBackend.options + tuple(
+        option
+        for option in ArknightsBackend.options
+        if option.key in {"manifest_index", "manifest_file", "media_file"}
     )
     news_source = None
     official_image_hosts = ("webusstatic.yo-star.com", "launcher-pkg-hbr-en.yo-star.com")

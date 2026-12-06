@@ -20,10 +20,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ....core import maintenance, news
 from ....core.backends import (
     BackendError,
 )
 from ....core.events import Cancelled, Event, mask
+from ....core.launchwait import LaunchWait
 from .shared import (
     AUTH_EXIT_MESSAGES,
 )
@@ -80,11 +82,41 @@ class StreamingMixin:
         messages: dict[int, str] | None = None,
         cause: BaseException | None = None,
     ) -> None:
+        if what == "launch" and code == 7 and messages is None:
+            self._fail_in_maintenance(code)  # the game refused the session
         table = EXIT_MESSAGES if messages is None else messages
         raise BackendError(table.get(code, f"{what} failed (exit {code})"), code) from cause
 
+    def _maintenance_note(self) -> str | None:
+        """``server maintenance (until HH:MM)`` while the CZN news shows a live
+        maintenance window, else ``None`` (#2155). Reads the news cache only; the
+        window is checked against the clock, so an ended one never counts."""
+        try:
+            entry = news.read_cache(str(getattr(self, "kind", "") or "stove-czn"))
+            now = int(time.time() * 1000)
+            window = maintenance.current((entry or {}).get("items") or [], now)
+            if window is None or not window.live(now):
+                return None
+            return maintenance.phrase(window, now)
+        except Exception:  # noqa: BLE001 - a hint, never a new failure
+            return None
+
+    def _fail_in_maintenance(self, code: int) -> None:
+        """Raise the maintenance message instead of a sign-in guess when a live
+        maintenance window explains the failure (#2155); return otherwise."""
+        note = self._maintenance_note()
+        if note:
+            raise BackendError(
+                f"Chaos Zero Nightmare is closed for {note}, so STOVE would not start it. "
+                "Press Launch again after it ends; no new login is needed.",
+                code,
+            )
+
     def _fail_auth(self, what: str, code: int) -> None:
         """Report an auth-worker failure, keeping its real message when useful."""
+        if code in (2, 3, 7):
+            # An odd STOVE answer, a refused sign-in or STOVE's own maintenance code.
+            self._fail_in_maintenance(code)
         if code == 2 and self._last_auth_error:
             raise BackendError(
                 f"STOVE returned an unexpected error: {self._last_auth_error}. "
@@ -206,13 +238,15 @@ class StreamingMixin:
         kill_game: bool = False,
         beat_as_log: bool = False,
         beat_until: Callable[[], bool] | None = None,
+        wait: LaunchWait | None = None,
     ) -> int:
         """Run ``cmd``, streaming its output as events.
 
         Under :meth:`_activity_label` a silent child gets a heartbeat line every
         ``HEARTBEAT_SECONDS``. ``beat_as_log`` emits plain log lines instead of
         busy-bar progress events (the game page must not show a busy bar while
-        a game runs); ``beat_until`` stops the beats once it returns true.
+        a game runs); ``beat_until`` stops the beats once it returns true. Those log lines
+        come from ``wait`` (:mod:`nadare.core.launchwait`, #2163), which reads the output.
         """
         self.ctx.emit(Event("log", "$ " + " ".join(cmd)))
         try:
@@ -237,6 +271,9 @@ class StreamingMixin:
         started = last_beat = time.monotonic()
         last_game_probe = started
         game_seen = False
+        if wait is None:
+            wait = LaunchWait()
+        wait.start(started)
         if label and not beat_as_log:
             # A bar that visibly moves, so a silent installer is not mistaken for a hang.
             self.ctx.emit(
@@ -254,7 +291,9 @@ class StreamingMixin:
                     now = time.monotonic()
                     if now - last_game_probe >= 1.0:
                         last_game_probe = now
-                        if self._game_running():
+                        # The game's own exe, not umu or the stub, which carry its path
+                        # in their arguments from the first second (#2163).
+                        if self._game_processes():
                             game_seen = True
                             self.ctx.emit(Event("game_running", "the game is running"))
                 try:
@@ -273,14 +312,7 @@ class StreamingMixin:
                         if beat_until is not None and beat_until():
                             label = None  # up and running: no more "still starting" lines
                         elif beat_as_log:
-                            self.ctx.emit(
-                                Event(
-                                    "log",
-                                    f"{label}… {int(now - started)} s "
-                                    "(the first launch through umu downloads the Steam "
-                                    "Linux Runtime and can take a few minutes)",
-                                )
-                            )
+                            self.ctx.emit(Event("log", wait.message(label, now)))
                         else:
                             self.ctx.emit(
                                 Event(
@@ -301,9 +333,9 @@ class StreamingMixin:
                 pending += chunk
                 *lines, pending = pending.split(b"\n")
                 for raw in lines:
-                    self._handle_line(
-                        raw.decode("utf-8", "replace").rstrip("\r"), parse_json, collect
-                    )
+                    line = raw.decode("utf-8", "replace").rstrip("\r")
+                    wait.feed(line, last_beat)
+                    self._handle_line(line, parse_json, collect)
             if pending:
                 tail = pending.decode("utf-8", "replace").rstrip("\r")
                 self._handle_line(tail, parse_json, collect)

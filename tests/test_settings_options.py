@@ -14,7 +14,7 @@ try:  # pragma: no cover - only when PyQt6 is missing
 except Exception:  # noqa: BLE001
     pytest.skip("PyQt6 is not importable in this interpreter", allow_module_level=True)
 
-from nadare.core.backends import config_only, get, kinds
+from nadare.core.backends import config_only, create, get, kinds
 from nadare.core.config import Config
 from nadare.gui.settings import SettingsPage, _env_to_text, _text_to_env
 
@@ -411,6 +411,62 @@ def test_launch_args_round_trip_through_settings(tmp_path, qapp, stored, shown, 
         assert page.option_widget("launch_args").text() == shown
         page.save()
         assert config.profile("sample")["launch_args"] == saved
+    finally:
+        page.deleteLater()
+        qapp.processEvents()
+
+
+def test_zzz_old_install_shows_content_packs_unchecked_and_ticking_saves_true(tmp_path, qapp):
+    """#2265: a pre-#2197 ZZZ install has content packs off by default and can turn them on."""
+    install_dir = tmp_path / "ZenlessZoneZero"
+    install_dir.mkdir()
+    config = _config(tmp_path, "direct-zzz", name="zzz", install_dir=str(install_dir))
+    create("zzz", config)._write_version_file("3.4.0", "zzz")
+    assert create("zzz", config).plan_kwargs() == {"content_packs": False}
+
+    page = SettingsPage()
+    try:
+        page.load(config, "zzz")
+        box = page.option_widget("zzz_content_packs")
+        assert box is not None
+        # (a) Old install, key unset: checkbox reflects effective off state.
+        assert not box.isChecked()
+
+        # Saving without changes keeps the key unset.
+        page.save()
+        assert "zzz_content_packs" not in config.profile("zzz")
+
+        # (b) Ticking and saving stores explicit True and enables packs in plan_kwargs.
+        box.setChecked(True)
+        page.save()
+        assert config.profile("zzz")["zzz_content_packs"] is True
+        assert "content_packs" not in create("zzz", config).plan_kwargs()
+    finally:
+        page.deleteLater()
+        qapp.processEvents()
+
+
+def test_zzz_new_install_shows_content_packs_checked_and_default_save_stores_nothing(
+    tmp_path, qapp
+):
+    """#2265: a fresh ZZZ install keeps content packs checked by default and unset on save."""
+    install_dir = tmp_path / "ZenlessZoneZero"
+    config = _config(tmp_path, "direct-zzz", name="zzz", install_dir=str(install_dir))
+
+    page = SettingsPage()
+    try:
+        page.load(config, "zzz")
+        box = page.option_widget("zzz_content_packs")
+        assert box is not None
+        # (c) New install, key unset: checkbox checked, saving stores nothing.
+        assert box.isChecked()
+        page.save()
+        assert "zzz_content_packs" not in config.profile("zzz")
+
+        # Unticking on a new install still stores an explicit False.
+        box.setChecked(False)
+        page.save()
+        assert config.profile("zzz")["zzz_content_packs"] is False
     finally:
         page.deleteLater()
         qapp.processEvents()

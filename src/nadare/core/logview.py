@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import tempfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -180,8 +181,25 @@ def read_head_and_tail(
     loop can fill megabytes after it, so a tail alone drops exactly those lines (#1725). Both
     parts keep whole lines only; neither is read past its budget.
     """
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
-        with Path(path).open("rb") as handle:
+        fd = os.open(path, flags)
+    except OSError:
+        return ""
+    try:
+        handle = os.fdopen(fd, "rb")
+    except OSError:
+        os.close(fd)
+        return ""
+    try:
+        with handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return ""
             size = handle.seek(0, os.SEEK_END)
             if size <= head_bytes + tail_bytes:
                 handle.seek(0)
@@ -273,9 +291,28 @@ def trim_sessions(path: Path | str, max_bytes: int = 1_048_576) -> bool:
     return True
 
 
+#: A phone number in international form (``+81 90-1234-5678``, ``+1 (555) 010-9999``,
+#: ``+8613800138000``): a sign-in SDK prints it with no key in front (#2157).
+_PHONE = re.compile(
+    r"(?<![\w+])\+\d{1,3}(?:[ .\-]?\(\d{1,4}\))?(?:[ .\-]?\d{1,5}){1,6}(?![\w])"
+)
+
+
+def _phone(match: re.Match[str]) -> str:
+    digits = sum(c.isdigit() for c in match[0])
+    return "<phone>" if 8 <= digits <= 15 else match[0]
+
+
 def redacted(text: str) -> str:
-    """Hide the user's home path, username, hostname and email addresses."""
-    return events.mask_known(report.redact(text, mask=False))
+    """Hide the user's home path, username, hostname, email addresses and phone numbers."""
+    return _PHONE.sub(_phone, events.mask_known(report.redact(text, mask=False)))
+
+
+#: What the logs window and the zip say when redaction is off (#2157).
+REDACT_OFF_HINT = (
+    "Unchecked, the logs keep your username, paths and any sign-in or account data a game "
+    "wrote in its own logs: check them before you share them."
+)
 
 
 #: Each log in a bundle is cut to 2 MiB (whole lines), so a bundle stays small enough to attach
@@ -351,7 +388,17 @@ def bundle(
                     text = read_head_and_tail(item.path, head_bytes, tail_bytes)
                     arcname = f"{runlog.game_id(owner)}/game/{item.name}"
                     if redact:
-                        arcname = redacted(arcname)
+                        # An account id in a folder or file name is hidden too (#2157); two
+                        # names that hide to the same text are both kept.
+                        arcname = gamelogs.mask_name(redacted(arcname))
+                        stem, dot, suffix = arcname.rpartition(".")
+                        unique, number = arcname, 1
+                        while unique in used:
+                            number += 1
+                            unique = (
+                                f"{stem}-{number}{dot}{suffix}" if dot else f"{arcname}-{number}"
+                            )
+                        arcname = unique
                     if arcname in used:
                         continue
                     used.add(arcname)
@@ -359,9 +406,11 @@ def bundle(
                     game_count += 1
             count += game_count
             hidden = (
-                "Your username, home path, host name and public addresses are hidden."
+                "Your username, home path, host name, public addresses and the sign-in and "
+                "account data Nadare recognises are hidden."
                 if redact
-                else "Your username and paths are NOT hidden: check before you share it."
+                else "Your username, paths and any sign-in or account data a game wrote are NOT "
+                "hidden: check before you share it."
             )
             noun = "log file" if count == 1 else "log files"
             shown = (redacted(profile) if redact else profile) if profile else ""
@@ -388,6 +437,7 @@ def bundle(
 __all__ = [
     "BUNDLE_FILE_BYTES",
     "BUNDLE_HEAD_BYTES",
+    "REDACT_OFF_HINT",
     "LogFile",
     "bundle",
     "filter_lines",

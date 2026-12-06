@@ -29,6 +29,8 @@ cfg = Config.load(Path({str(config)!r}))
 cfg.data['language'] = 'fr'
 real = os.replace
 def replace(src, dst):
+    if str(dst).endswith('.bak'):  # the kept previous copy (#2015), not the save itself
+        return real(src, dst)
     if {boundary!r} == 'before_replace':
         {CHECKPOINT}
     real(src, dst)

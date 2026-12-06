@@ -687,3 +687,33 @@ def test_cpdd_closed_unchanged_in_the_same_press_says_what_to_do(tmp_path, monke
     assert backend.cpdd_opened == 1
     steps = [e.message for e in backend.ctx.events if e.kind == "step"]
     assert not any("Japanese text is back. Putting in" in m and "is closed" in m for m in steps)
+
+
+def test_azur_promilia_backend_repair_files_refuses_a_path_not_in_the_manifest(tmp_path):
+    """A path the game's file list does not have is refused before anything is fetched (#2066)."""
+    import json
+
+    root = tmp_path / "install"
+    prefix = tmp_path / "prefix"
+    root.mkdir()
+    prefix.mkdir()
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "game_tag": "AZUPRO_JP",
+                "version": "1.0.2",
+                "base_url": "http://127.0.0.1:9",
+                "files": [{"path": POOL, "size": 3, "crc64": f"{yostar.crc64(b'abc'):016x}"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx = make_context(
+        tmp_path,
+        AzurPromiliaBackend.kind,
+        {"install_dir": str(root), "prefix": str(prefix), "manifest_file": str(manifest_path)},
+    )
+    with pytest.raises(BackendError, match="not in the game's file list: not/listed.r"):
+        AzurPromiliaBackend(ctx).repair_files([POOL, "not/listed.r"])
+    assert not (root / POOL).exists()

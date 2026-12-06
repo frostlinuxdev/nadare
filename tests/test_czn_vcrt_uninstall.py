@@ -570,7 +570,9 @@ class TestLaunchStartupHeartbeat:
         assert [e for e in events if e.kind == "progress"] == []  # no busy bar
         beats = [e for e in events if e.kind == "log" and e.message.startswith("Starting")]
         assert 1 <= len(beats) <= 3  # beats before the connection, none after
-        assert "Steam Linux Runtime" in beats[0].message
+        # Nothing said umu was downloading its runtime: no download hint (#2163).
+        assert beats[0].message.startswith("Starting the game… ")
+        assert "Steam Linux Runtime" not in beats[0].message
 
     def test_stub_connected_reads_the_stub_log(self, tmp_path):
         log = tmp_path / "s.log"

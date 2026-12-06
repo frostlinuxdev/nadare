@@ -1,0 +1,48 @@
+{
+ "resource": [
+  {
+   "dest": "Wuthering Waves.exe",
+   "md5": "1262b1e86900ad148ebb1e9d2009bb0f",
+   "size": 486832
+  },
+  {
+   "dest": "Client/Content/Paks/pakchunk18-WindowsNoEditor.pak",
+   "md5": "978c509d6a8451753da0cb6f5f57c38b",
+   "size": 105427118,
+   "chunkInfos": [
+    {
+     "start": 0,
+     "end": 104857599,
+     "md5": "4911583fdc54cad1bb110c77f2ddde7e"
+    },
+    {
+     "start": 104857600,
+     "end": 105427117,
+     "md5": "4c02c0d477b886ba5ebce3f6a3c44edd"
+    }
+   ]
+  },
+  {
+   "dest": "Client/Content/Paks/pakchunk20-WindowsNoEditor.pak",
+   "md5": "7c662e099a39d3d002bc8c61e639c6a4",
+   "size": 311104079,
+   "chunkInfos": [
+    {
+     "start": 0,
+     "end": 104857599,
+     "md5": "bf313a24be0a8a9fa58d4b449ac1945f"
+    },
+    {
+     "start": 104857600,
+     "end": 209715199,
+     "md5": "8fe7d773b0e6162115719b1a8b056493"
+    },
+    {
+     "start": 209715200,
+     "end": 311104078,
+     "md5": "c9d127b7c2704cad1cb976f487726194"
+    }
+   ]
+  }
+ ]
+}

@@ -3,6 +3,7 @@
 
 Strinova starts through its own launcher (#1819), but that launcher patches the game behind
 Nadare's back and its download server often does not answer, so it is held back again (#1905).
+osu!(lazer) is ready but waits for the game freeze to end before it is offered (2027-01).
 The fixture tests hold another kind back on purpose (``direct-pgr``) to check the mechanism.
 The kind of a held-back game stays loadable, so an existing profile still opens.
 """
@@ -41,7 +42,7 @@ def pi():
     return module
 
 
-def test_only_strinova_is_held_back_in_this_build():
+def test_held_back_kinds_in_this_build():
     assert dk.HELD_BACK_KINDS == frozenset({"direct-strinova"})
 
 
@@ -61,6 +62,14 @@ def test_strinova_is_not_published(pi):
 def test_an_existing_strinova_profile_still_loads():
     assert "direct-strinova" in dk.DIRECT_KINDS
     assert backends._load_builtin("direct-strinova") is not None
+
+
+def test_petit_planet_is_offered(pi):
+    # #2270: offered once it reached the sign-in screen on a live launch test.
+    assert [e.kind for e in storecatalog.entries(query="petit")] == ["direct-petit-planet"]
+    assert "direct-petit-planet" in {g.kind for g in add_game.available_catalog()}
+    assert "direct-petit-planet" in dk.DIRECT_KINDS
+    assert backends._load_builtin("direct-petit-planet") is not None
 
 
 def test_held_back_kinds_are_not_in_the_store(held):

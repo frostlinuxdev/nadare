@@ -10,7 +10,8 @@ language switch leaves behind, and a switch back downloads it again.
 from __future__ import annotations
 
 import hashlib
-import json
+import io
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -77,7 +78,13 @@ def _haoplay_fetch(manifest: bytes | None = None):
 
 
 def _names(plan: dd.Plan) -> set[str]:
-    return {f.path.rsplit("/", 1)[-1] for f in plan.files}
+    loose = {f.path.rsplit("/", 1)[-1] for f in plan.files}
+    gf = {
+        a.source.path.rsplit("/", 1)[-1]
+        for a in plan.archives
+        if a.source.path.lower().endswith(".gf")
+    }
+    return loose | gf
 
 
 # ---- one language per plan ---------------------------------------------------------------
@@ -207,6 +214,18 @@ def _body(path: str) -> bytes:
     return ("body:" + path).encode()
 
 
+def _gf_member(name: str) -> str:
+    return f"Assets/ArtsResource/Audio/CriWare/{name}.awb"
+
+
+def _gf_zip(name: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        info = zipfile.ZipInfo(_gf_member(name), date_time=(2026, 1, 1, 0, 0, 0))
+        zf.writestr(info, _body(name))
+    return buf.getvalue()
+
+
 def _served_plan(server, plan: dd.Plan) -> dd.Plan:
     """``plan`` with every URL pointed at the local server (the path set stays the plan's)."""
     files = tuple(
@@ -218,20 +237,41 @@ def _served_plan(server, plan: dd.Plan) -> dd.Plan:
         )
         for f in plan.files
     )
-    return dd.Plan(plan.game_tag, plan.version, files=files, prune_files=plan.prune_files)
+    archives = tuple(
+        dd.Archive(
+            name=a.name,
+            source=dd.RemoteFile(
+                a.source.path,
+                server.url + "/" + a.name,
+                len(_gf_zip(a.source.path)),
+                md5=hashlib.md5(_gf_zip(a.source.path)).hexdigest(),
+            ),
+            unwrap=a.unwrap,
+            dest_prefix=a.dest_prefix,
+        )
+        for a in plan.archives
+        if a.source.path.lower().endswith(".gf")
+    )
+    return dd.Plan(
+        plan.game_tag, plan.version, files=files, archives=archives, prune_files=plan.prune_files
+    )
 
 
 def _serve_all(serve, *plans):
     objects = {"/" + f.path: _body(f.path) for plan in plans for f in plan.files}
+    for plan in plans:
+        for a in plan.archives:
+            if a.source.path.lower().endswith(".gf"):
+                objects["/" + a.name] = _gf_zip(a.source.path)
     return serve(objects)
 
 
-def _jp_file(name: str = "JP000ce55e1d1c843eb569a43f20446e6d.gf") -> str:
-    return DATA + name
+def _jp_member(name: str = "JP000ce55e1d1c843eb569a43f20446e6d.gf") -> str:
+    return DATA + _gf_member(name)
 
 
-def _cn_file(name: str = "CN0049593c76866c4c712735e15eb0f8f3.gf") -> str:
-    return DATA + name
+def _cn_member(name: str = "CN0049593c76866c4c712735e15eb0f8f3.gf") -> str:
+    return DATA + _gf_member(name)
 
 
 def test_switching_language_replaces_the_old_pack_and_keeps_the_shared_files(serve, tmp_path):
@@ -240,16 +280,16 @@ def test_switching_language_replaces_the_old_pack_and_keeps_the_shared_files(ser
     server = _serve_all(serve, japanese, chinese)
 
     dd.sync(_served_plan(server, japanese), tmp_path, workers=1)
-    assert (tmp_path / _jp_file()).is_file()
+    assert (tmp_path / _jp_member()).is_file()
 
     dd.sync(_served_plan(server, chinese), tmp_path, workers=1)
-    assert (tmp_path / _cn_file()).is_file()
-    assert not (tmp_path / _jp_file()).exists()
-    assert (tmp_path / (DATA + "00180efdc6f13201f5c033e8e3c40ec9.gf")).is_file()
+    assert (tmp_path / _cn_member()).is_file()
+    assert not (tmp_path / _jp_member()).exists()
+    assert (tmp_path / (DATA + _gf_member("00180efdc6f13201f5c033e8e3c40ec9.gf"))).is_file()
 
-    ledger = json.loads((tmp_path / dd.STATE_DIR / "files-gfl2.json").read_text())
-    assert _cn_file() in ledger["files"]
-    assert _jp_file() not in ledger["files"]
+    state = tmp_path / dd.STATE_DIR
+    assert (state / (DATA + "CN0049593c76866c4c712735e15eb0f8f3.gf.done")).is_file()
+    assert not (state / (DATA + "JP000ce55e1d1c843eb569a43f20446e6d.gf.done")).exists()
 
 
 def test_switching_back_downloads_the_language_again(serve, tmp_path):
@@ -261,5 +301,15 @@ def test_switching_back_downloads_the_language_again(serve, tmp_path):
     dd.sync(_served_plan(server, chinese), tmp_path, workers=1)
     dd.sync(_served_plan(server, japanese), tmp_path, workers=1)
 
-    assert (tmp_path / _jp_file()).is_file()
-    assert not (tmp_path / _cn_file()).exists()
+    assert (tmp_path / _jp_member()).is_file()
+    assert not (tmp_path / _cn_member()).exists()
+
+
+def test_gf_zip_fixture_is_deterministic_across_clock_ticks(monkeypatch):
+    """_gf_zip must produce identical bytes/MD5 across 2-second ZIP timestamp ticks (#2125)."""
+    now = [1_700_000_000.0]
+    monkeypatch.setattr(zipfile.time, "time", lambda: now[0])
+    first = _gf_zip("00180efdc6f13201f5c033e8e3c40ec9.gf")
+    now[0] += 2.0
+    second = _gf_zip("00180efdc6f13201f5c033e8e3c40ec9.gf")
+    assert first == second

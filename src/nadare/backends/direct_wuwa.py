@@ -26,6 +26,7 @@ from . import (
     kuro_news,
 )
 from .direct import DirectBackend, game_subdir, log, publish_game_exports
+from .graphics_api import GraphicsApiMixin
 from .wine import profile_setting
 from .winegame import atomic_write_json
 
@@ -37,7 +38,7 @@ WUWA_QUALITY_SIZES = {
 }
 
 
-class WutheringWavesBackend(DirectBackend):
+class WutheringWavesBackend(GraphicsApiMixin, DirectBackend):
     kind = "direct-wuwa"
     #: The runner's WuWa fixes (gamefixes-umu/umu-3513350.py: fonts, no SteamOS/SteamDeck, one
     #: ``-krqlv``) only run under this id; with ``0`` they never did (#1334). A profile

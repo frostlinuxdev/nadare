@@ -380,6 +380,7 @@ _HOYO_BIZ = {
     "hsr": "hkrpg_global",
     "hi3": "bh3_global",
     "zzz": "nap_global",
+    "petit-planet": "hyg_global",
 }
 
 

@@ -85,3 +85,55 @@ def test_a_refresh_during_an_uncancellable_run_keeps_its_tip(view):
     view.primary.setToolTip(UNCANCELLABLE)  # _on_busy sets it after set_busy
     view._refresh_actions()  # a status line arrives mid-run
     assert view.primary.toolTip() == UNCANCELLABLE
+
+
+@pytest.mark.parametrize("operation", ["verify", "verify_quick", "run_external_tool"])
+def test_uncancellable_operation_stays_disabled_and_not_cancel_on_refresh_2268(view, operation):
+    """Uncancellable ops must not revert to an enabled CANCEL button on _refresh_actions (#2268)."""
+    from nadare.gui.main_window_parts.operations import uncancellable_tip
+
+    view.set_busy(operation)
+    view._refresh_actions()
+    assert not view.primary.isEnabled()
+    assert view.primary.text() != "CANCEL"
+    assert view.primary.toolTip() == uncancellable_tip(operation)
+
+
+def test_uncancellable_operation_stays_disabled_after_reopening_game_page_2268(
+    tmp_path, qapp, monkeypatch
+):
+    """Switching away and back during an uncancellable op must not re-enable CANCEL (#2268)."""
+    from nadare.core import artwork
+    from nadare.core.config import Config
+    from nadare.gui.game_view_parts.status import CHECK_UNCANCELLABLE
+    from nadare.gui.main_window import MainWindow
+    from nadare.gui.workers import BackendController
+
+    monkeypatch.setattr(artwork, "fetch", lambda *a, **k: None)
+    monkeypatch.setattr(BackendController, "start", lambda self, *a, **k: True)
+    config = Config.load(tmp_path / "config.json")
+    config.add_profile("g", backend="direct-pgr", title="Game")
+    config.save()
+
+    window = MainWindow(config)
+    try:
+        window.open_game("g")
+        window._on_busy("g", "verify", True)
+        window.show_library()
+        window.open_game("g")
+        assert not window.game.primary.isEnabled()
+        assert window.game.primary.text() != "CANCEL"
+        assert window.game.primary.toolTip() == CHECK_UNCANCELLABLE
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("operation", ["install", "update", "repair"])
+def test_cancellable_operation_keeps_active_cancel_button_2268(view, operation):
+    """Neighbour: cancellable operations still show an active CANCEL button (#2268)."""
+    view.set_busy(operation)
+    view._refresh_actions()
+    assert view.primary.isEnabled()
+    assert view.primary.text() == "CANCEL"

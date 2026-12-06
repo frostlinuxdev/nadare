@@ -3,8 +3,7 @@
 The Sandbox runs a game with your real home folder hidden from it. It was called "Secure mode"
 before b21; the name changed because it does not make a game secure, it limits what the game can
 read (see "What it does not do"). It is on by default for every game that offers it, except Chaos
-Zero Nightmare, Azur Promilia, Heaven Burns Red, Stella Sora and Zenless Zone Zero, which are off until you switch
-it on. Every game that runs a publisher's
+Zero Nightmare, which is off until you switch it on. Every game that runs a publisher's
 launcher (NIKKE, NTE, the GFL2 Haoplay launcher) and every game Nadare downloads itself (the
 direct games) offers it, as a switch on the game's page and as "Sandbox" under Settings, Game
 options; Chaos Zero Nightmare offers it too, off by default. Steam does
@@ -15,9 +14,7 @@ not yet. It needs `bubblewrap`
 ## On by default
 
 A game you never set it for (no `secure_mode` in its profile) plays in the Sandbox, unless its
-kind is off by default (Chaos Zero Nightmare; Azur Promilia, Heaven Burns Red, Stella Sora and Zenless Zone Zero,
-whose own downloaders see the hidden home folder's small in-memory disk as the game's free
-space and stop, until the Sandbox reports the real free space). Turning the
+kind is off by default (Chaos Zero Nightmare). Turning the
 switch off saves `secure_mode: false` and that game stays off. When the Sandbox is on only by
 default and cannot run on this computer (no bubblewrap yet, or bubblewrap blocked), the game
 still starts, without the Sandbox, and the game's log says why; the page then shows no "SANDBOX"
@@ -34,7 +31,11 @@ NIKKE's launcher and game live inside its Wine prefix, so the Sandbox opens only
 A Windows program under Wine can read the whole Linux home through the `Z:` drive or the
 `\\?\unix\` path. Taking `Z:` away does not help: Proton puts it back on every launch, and the
 unix path ignores drive letters. A mount namespace does work (measured, issue #804): the home is
-replaced by an empty folder and only what the game needs is put back.
+replaced by an empty folder on disk, emptied and removed after each run, and only what the game
+needs is put back. Because the hidden home and hidden drives are folders on disk rather than in
+memory, the free space the game sees is the real disk's (and for a game stored under `/mnt`,
+`/media`, or `/run/media`, that drive's own disk when writable); `/tmp` and the session runtime
+stay in memory.
 
 ## What the game still sees
 
@@ -81,8 +82,11 @@ replaced by an empty folder and only what the game needs is put back.
 ## What it hides
 
 - your home folder: `~/.ssh`, browser profiles, documents, `~/.config`, `~/.local/share`,
-  `~/.local/state`, `~/.cache`, Nadare's own settings and logs, and other games' folders
-- other drives: `/mnt`, `/media`, `/run/media`
+  `~/.local/state`, `~/.cache`, Nadare's own settings and logs, and other games' folders. In its
+  place is a per-run empty folder on disk, emptied after each run, so its free space is the real
+  disk's
+- other drives: `/mnt`, `/media`, `/run/media` (likewise replaced by empty per-run folders on
+  disk)
 - the host's `/tmp` and the list of your other running programs and their command lines
 - the session bus, the keyring and the ssh and gpg agent sockets
 
@@ -93,6 +97,46 @@ same private `/tmp` and process list as the game: the server and the game always
 If one game cannot start with the private `/tmp` or process list, its profile can give back
 that one thing without turning the Sandbox off for every game: `sandbox_host_tmp` or
 `sandbox_share_pid` (see `CONFIG-ONLY-OPTIONS.md`).
+
+## Extra paths for one game
+
+A game that needs one more folder (a mods folder on another disk, say) can be given just that
+folder, with the Sandbox still on. Each game's profile in the config file can hold four lists:
+
+| Key | What the game gets |
+|---|---|
+| `sandbox_read_only` | each path, read only |
+| `sandbox_bind` | each path, read and write |
+| `sandbox_symlinks` | each `{"link": ..., "target": ...}` as a link inside the Sandbox |
+| `sandbox_tmpfs` | each path as an empty private folder in memory, gone when the game stops |
+
+```json
+"sandbox_read_only": ["/mnt/games/mods"],
+"sandbox_symlinks": [{"link": "/home/me/Mods", "target": "/mnt/games/mods"}]
+```
+
+These are checked lists, not bubblewrap options. Nadare checks every entry at each launch; an
+entry that fails is left out, with one line in the game's log and in Nadare's log, and the game
+still starts. Refused:
+
+- a relative path (`~/` is fine), and any path with `..` in it
+- a path to bind (read only or read and write) that does not exist
+- a link where something already exists on this computer
+- a link whose folder the game cannot write: a link may go in your home folder, the game's
+  prefix or game folder, a `sandbox_tmpfs` folder or a `sandbox_bind` folder
+- anything that would give back what the Sandbox hides: `/`, your home folder or a folder that
+  holds it, all of `/mnt`, `/media` or `/run/media`, the session folder (`/run/user/<id>`: the
+  session bus, the keyring and the agents), anything in `/proc`, `/sys` or `/dev`, Nadare's own
+  settings, data, state and cache folders, and `~/.ssh`, `~/.gnupg`, `~/.pki` and
+  `~/.local/share/keyrings`
+
+A folder inside `/mnt` or `/media` is fine: that is what the lists are for. A path that is a link
+on this computer is resolved first and checked again where it leads, so a link to your home
+folder is refused too.
+
+`nadare doctor` lists each Sandboxed game's extra paths and whether its launch uses each one.
+In the Flatpak, read-only and writable paths are exposed to the game; links and private folders
+are left out (Flatpak's sandbox has no way to make them).
 
 ## Sign-in buttons that open your browser
 

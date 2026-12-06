@@ -464,6 +464,19 @@ class SettingsPage(
         self.default_monitor_hint.setObjectName("Muted")
         self.default_monitor_hint.setWordWrap(True)
         launcher_form.addRow("", self.default_monitor_hint)
+        self.gpu = QComboBox()
+        self.gpu.setToolTip(
+            i18n.tr(
+                "Which graphics card every game uses. Automatic leaves the choice to the driver."
+            )
+        )
+        # Card names run long (Mesa adds the chip): sized to the longest one, the picker
+        # pushed this tab past Nadare's minimum window. Each item's tooltip keeps the name.
+        self.gpu.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.gpu.setMinimumContentsLength(24)
+        launcher_form.addRow(i18n.tr("GPU"), self.gpu)
         # In the body, not the footer: at the minimum window width the footer already clips.
         self.system_check_button = QPushButton("System check")
         self.system_check_button.setObjectName("GhostButton")

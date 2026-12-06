@@ -133,6 +133,16 @@ class _Reader:
     def remaining(self) -> bytes:
         return self.read(len(self.data) - self.pos)
 
+    def fits(self, count: int, size: int, what: str) -> int:
+        """``count`` items of at least ``size`` bytes must fit in what is left (#2015 P03 F5).
+
+        A count is a number of up to nine bytes; checked here, it can never make a list
+        larger than the header that holds the items.
+        """
+        if count * size > len(self.data) - self.pos:
+            raise SevenZipError(f"too many {what}")
+        return count
+
 
 def _crc32(data: bytes | bytearray) -> int:
     return zlib.crc32(data) & 0xFFFFFFFF
@@ -158,7 +168,7 @@ def _read_bits(r: _Reader, count: int) -> list[bool]:
 
 def _read_digests(r: _Reader, count: int) -> list[int | None]:
     defined = r.byte()
-    bits = _read_bits(r, count) if defined == 0 else [True] * count
+    bits = _read_bits(r, count) if defined == 0 else [True] * r.fits(count, 4, "digests")
     return [r.u32() if bit else None for bit in bits]
 
 
@@ -460,6 +470,7 @@ def _parse_files_info(r: _Reader) -> tuple[list[bool], list[bool], list[str], li
     num_files = r.number()
     if num_files > _MAX_FILES:
         raise SevenZipError("too many files")
+    r.fits(num_files, 2, "files")  # every name ends in a two-byte NUL
     props: dict[int, bytes] = {}
     while True:
         prop = r.number()
@@ -477,11 +488,13 @@ def _parse_files_info(r: _Reader) -> tuple[list[bool], list[bool], list[str], li
         empty_file = [False] * empty_count
     if 0x11 not in props:
         raise SevenZipError("missing file names")
-    names_reader = _Reader(props[0x11])
-    if names_reader.byte() != 0:
+    raw_names = props[0x11]
+    if not raw_names:
+        raise SevenZipError("truncated header")
+    if raw_names[0] != 0:
         raise SevenZipError("external names are not supported")
-    text = names_reader.remaining().decode("utf-16-le")
-    parts = text.split("\x00")
+    text = str(memoryview(raw_names)[1:], "utf-16-le")  # no second copy of the bytes
+    parts = text.split("\x00", num_files)  # never more than the files it names
     if len(parts) < num_files:
         raise SevenZipError("bad file name list")
     names = parts[:num_files]
@@ -792,6 +805,29 @@ def list_entries(fh: BinaryIO) -> list[Entry]:
         raise SevenZipError(str(exc)) from exc
 
 
+def _available_memory(path: str | os.PathLike[str] = "/proc/meminfo") -> int | None:
+    """``MemAvailable`` in bytes, or None when it cannot be read."""
+    try:
+        with open(path, encoding="ascii", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _memory_workers(workers: int, dict_size: int, available: int | None) -> int:
+    """How many workers fit: each allocates ``dict_size`` up front (#2015).
+
+    Their dictionaries together stay within half of the free memory, and one worker always
+    runs (it needs the memory either way).
+    """
+    if available is None or dict_size <= 0:
+        return workers
+    return max(1, min(workers, (available // 2) // dict_size))
+
+
 def _extract_archive(
     fh: BinaryIO,
     dest: Path,
@@ -938,6 +974,10 @@ def _extract_archive(
                                 final, active = _staged_path(dest, record.path)
                                 out_file = _open_staging(active)
                                 running_crc = 0
+                            # On disk before the rename, so a crash cannot leave the
+                            # installed name pointing at unwritten data (#2015).
+                            out_file.flush()
+                            os.fsync(out_file.fileno())
                             out_file.close()
                             out_file = None
                             if record.digest is not None and running_crc != record.digest:
@@ -973,7 +1013,15 @@ def _extract_archive(
         # Largest block first; each worker takes the next block as soon as it is free.
         pending = sorted(plan, key=lambda index: plan[index][2])
         pending_lock = threading.Lock()
-        pool_size = min(workers, len(pending))
+        dict_size = max(
+            (
+                f.get("dict_size", 0)
+                for index in pending
+                for f in archive.folders[index].filters
+            ),
+            default=0,
+        )
+        pool_size = _memory_workers(min(workers, len(pending)), dict_size, _available_memory())
 
         local = threading.local()
         readers: list[BinaryIO] = []
@@ -1102,6 +1150,7 @@ def _write_empty(dest: Path, relative: str) -> Path:
     final, active = _staged_path(dest, relative)
     try:
         out = _open_staging(active)
+        os.fsync(out.fileno())  # the new inode, before the rename (#2015)
         out.close()
         os.replace(active, final)
     except BaseException:

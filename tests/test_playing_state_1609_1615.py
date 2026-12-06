@@ -133,7 +133,8 @@ def test_czn_stream_reports_real_start_once(tmp_path, monkeypatch, playing, laun
     backend = CznBackend(make_context(tmp_path, CznBackend.kind))
     events = []
     backend.ctx.emit = events.append
-    monkeypatch.setattr(backend, "_game_running", lambda: playing)
+    # The game's own process: umu and the stub carry its path in their arguments (#2163).
+    monkeypatch.setattr(backend, "_game_processes", lambda: playing)
     pipe = SimpleNamespace(fileno=lambda: 42, close=lambda: None)
     monkeypatch.setattr(
         streaming.subprocess,

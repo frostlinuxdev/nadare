@@ -157,7 +157,7 @@ _PUBLISHER_NEWS: frozenset[str] = frozenset(
 #: HoYoverse games, whose backend class carries ``art_source`` (the launcher games feed: a cover
 #: and a hero per game) and ``art_image_hosts``.
 _PUBLISHER_HOYO: frozenset[str] = frozenset(
-    {"direct-genshin", "direct-hsr", "direct-zzz", "direct-hi3"}
+    {"direct-genshin", "direct-hsr", "direct-zzz", "direct-hi3", "direct-petit-planet"}
 )
 
 

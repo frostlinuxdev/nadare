@@ -33,6 +33,7 @@ GAME_IDS: dict[str, str] = {
     "hsr": "4ziysqXOQ8",
     "zzz": "U5hbdsT9W7",
     "hi3": "5TIVvvcwtM",
+    "petit-planet": "viiywh5G2H",
 }
 
 #: Hosts whose link we trust as an article URL (the launcher's own short links, HoYoLAB, YouTube).
@@ -170,6 +171,10 @@ def fetch_hi3_news(get_json: Callable[..., Any] | None = None) -> NewsResult:
     return fetch_news(GAME_IDS["hi3"], get_json)
 
 
+def fetch_petit_planet_news(get_json: Callable[..., Any] | None = None) -> NewsResult:
+    return fetch_news(GAME_IDS["petit-planet"], get_json)
+
+
 __all__ = [
     "API",
     "GAME_IDS",
@@ -180,5 +185,6 @@ __all__ = [
     "fetch_hi3_news",
     "fetch_hsr_news",
     "fetch_news",
+    "fetch_petit_planet_news",
     "fetch_zzz_news",
 ]

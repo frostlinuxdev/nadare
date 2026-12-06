@@ -13,10 +13,10 @@ import json
 import logging
 import os
 import re
-import tempfile
 from pathlib import Path
 
 from ....core import (
+    atomicfile,
     paths,
     process,
 )
@@ -66,6 +66,14 @@ def _cache_keyring(profile: str, cred: dict[str, str] | None) -> None:
         _KEYRING_CACHE[profile] = cred
 
 
+def credential_store() -> SecretStore:
+    """The remembered-login store: keyring plus a sealed copy Gaming Mode can open (#2279).
+
+    Never plain text. The account id is unchanged, so logins saved before stay readable.
+    """
+    return SecretStore(allow_fallback=False, sealed=True)
+
+
 def forget_saved_credential(profile: str) -> None:
     """Delete a profile's persisted credential without touching its live session.
 
@@ -73,7 +81,7 @@ def forget_saved_credential(profile: str) -> None:
     keyring entry cannot be cleared by the normal ``set_remember`` worker.
     """
     try:
-        SecretStore(allow_fallback=False).delete(profile)
+        credential_store().delete(profile)
     except SecretStoreError:
         # A locked/unavailable keyring is transient: propagate so the GUI can
         # report a failed wipe, and do not cache a "forgotten" state that would
@@ -88,7 +96,7 @@ def _read_keyring(profile: str) -> dict[str, str] | None:
     A :class:`SecretStoreError` (locked service, D-Bus hiccup) propagates so the
     caller can avoid caching a transient failure.
     """
-    raw = SecretStore(allow_fallback=False).get(profile)
+    raw = credential_store().get(profile)
     if not raw:
         return None
     try:
@@ -140,22 +148,13 @@ def _profile_slug(name: str) -> str:
 
 
 def _write_private(path: Path, text: str) -> None:
-    """Atomically write a file that is 0600 from creation.
+    """Atomically write a file that is 0600 from creation (#1592).
 
-    The temporary file has a unique name made with O_EXCL (``mkstemp``), so a link planted
-    at a predictable name is never written through; the final rename replaces a link at
-    ``path`` instead of following it (#1592, as ``czn/auth.py`` already does).
+    :func:`atomicfile.write` writes a uniquely named private temp file beside it, so a link
+    planted at a predictable name is never written through, and the rename replaces a link at
+    ``path`` instead of following it.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
-    tmp = Path(name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    atomicfile.write(path, text, mode=0o600, make_parent=True)
 
 
 class CredentialsMixin:
@@ -211,8 +210,8 @@ class CredentialsMixin:
 
     # ---- credentials (keyring only, never plaintext) -----------------------
     def _store(self) -> SecretStore:
-        """Token storage that refuses the plaintext fallback."""
-        return SecretStore(allow_fallback=False)
+        """Token storage that refuses the plaintext fallback (sealed copy too, #2279)."""
+        return credential_store()
 
     def _remember_enabled(self) -> bool:
         return bool(self.ctx.profile.get("remember_me", False))

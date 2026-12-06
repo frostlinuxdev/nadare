@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import time
 import zipfile
 from collections.abc import Callable, Iterable
@@ -234,6 +235,30 @@ TORIKUSHIII_EN = ExternalTool(
 TOOLS: tuple[ExternalTool, ...] = (CPDD_EN, TORIKUSHIII_EN)
 
 
+def switched_off_in(document: Any) -> dict[str, str]:
+    """``{tool id: reason}`` for the known tools ``document`` turns off; others are ignored."""
+    from . import notices
+
+    known = {tool.id for tool in TOOLS}
+    return {k: v for k, v in notices.tool_switches(document).items() if k in known}
+
+
+def switched_off() -> dict[str, str]:
+    """The tools the index has turned off, with the reason (#2060).
+
+    Read from the last notices feed Nadare fetched (cached; the network is never touched
+    here): when the index cannot be reached the cached copy applies, and with no cache every
+    tool is on. Undoing a tool's edits (Restore Japanese) is never blocked by this.
+    """
+    from . import notices
+
+    try:
+        document = notices.cached_document()
+    except Exception:  # noqa: BLE001 - a broken cache must never stop the Language row
+        return {}
+    return switched_off_in(document)
+
+
 def tools_for(kind: str) -> tuple[ExternalTool, ...]:
     return tuple(tool for tool in TOOLS if tool.kind == kind)
 
@@ -276,6 +301,41 @@ COMMUNITY_NOTE = (
 def translations_for(kind: str) -> tuple[Translation, ...]:
     ids = {tool.id for tool in tools_for(kind)}
     return tuple(t for t in TRANSLATIONS if t.tool_id in ids)
+
+
+# --------------------------------------------------------------------------- notice
+
+
+#: The profile key holding the external-tool notices this game's player accepted (#2146).
+NOTICE_ACK_KEY = "external_notice_ack"
+
+
+def notice_key(tool: ExternalTool) -> str:
+    """``<tool id>@<hash of its notice>``: a changed notice (new steps or risks) is a new tool.
+
+    Nothing about a tool is pinned (the newest release is fetched), so the notice text is what
+    says the tool changed in a way the player must read again (#2146).
+    """
+    digest = hashlib.sha256(tool.notice.encode("utf-8")).hexdigest()[:12]
+    return f"{tool.id}@{digest}"
+
+
+def _acknowledged_notices(data: Any) -> list[str]:
+    value = data.get(NOTICE_ACK_KEY) if hasattr(data, "get") else None
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str) and item]
+
+
+def notice_seen(data: Any, tool: ExternalTool) -> bool:
+    """True when this game's player already accepted ``tool``'s current notice (#2146)."""
+    return notice_key(tool) in _acknowledged_notices(data)
+
+
+def acknowledge_notice(data: Any, tool: ExternalTool) -> list[str]:
+    """The profile's accepted notices with ``tool``'s current one in place of any older one."""
+    kept = [key for key in _acknowledged_notices(data) if key.partition("@")[0] != tool.id]
+    return [*kept, notice_key(tool)]
 
 
 # --------------------------------------------------------------------------- releases
@@ -846,18 +906,32 @@ def make_record(
 
 
 def _state_path(root: Path) -> Path:
-    return Path(root) / STATE_DIR / STATE_NAME
+    state_dir = Path(root) / STATE_DIR
+    try:
+        mode = state_dir.lstat().st_mode
+    except FileNotFoundError:
+        return state_dir / STATE_NAME
+    except OSError as exc:
+        raise ExternalToolError(f"cannot inspect {STATE_DIR}: {exc}") from exc
+    if stat.S_ISLNK(mode):
+        raise ExternalToolError(
+            f"{STATE_DIR} in the game folder is a symlink; remove it and retry"
+        )
+    if not stat.S_ISDIR(mode):
+        raise ExternalToolError(f"{STATE_DIR} in the game folder is not a folder")
+    return state_dir / STATE_NAME
 
 
 def _load_all(root: Path) -> dict[str, Any]:
     try:
-        data = json.loads(_state_path(root).read_text("utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(atomicfile.read_regular_text(_state_path(root)))
+    except (OSError, ValueError, ExternalToolError):
         return {}
     return data if isinstance(data, dict) else {}
 
 
 def save_record(root: Path, record: ExternalRecord) -> None:
+    path = _state_path(root)
     data = _load_all(root)
     data[record.tool_id] = {
         "tag": record.tag,
@@ -872,9 +946,7 @@ def save_record(root: Path, record: ExternalRecord) -> None:
         data[record.tool_id]["earlier_markers"] = list(record.earlier_markers)
     if record.created:
         data[record.tool_id]["created"] = list(record.created)
-    atomicfile.write(
-        _state_path(root), json.dumps(data, indent=2, sort_keys=True), make_parent=True
-    )
+    atomicfile.write(path, json.dumps(data, indent=2, sort_keys=True), make_parent=True)
 
 
 def load_record(root: Path, tool_id: str) -> ExternalRecord | None:
@@ -985,14 +1057,15 @@ def drop_undone(root: Path, *, keep: str = "") -> None:
 
 
 def clear_record(root: Path, tool_id: str) -> None:
+    path = _state_path(root)
     data = _load_all(root)
     if tool_id not in data:
         return
     del data[tool_id]
     if data:
-        atomicfile.write(_state_path(root), json.dumps(data, indent=2, sort_keys=True))
+        atomicfile.write(path, json.dumps(data, indent=2, sort_keys=True))
     else:
-        _state_path(root).unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
 
 
 #: The states in which some of the tool's bytes are still in the game files.

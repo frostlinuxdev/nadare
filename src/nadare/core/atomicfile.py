@@ -12,7 +12,9 @@ config stays a symlink.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import os
+import stat
 import tempfile
 from pathlib import Path
 
@@ -73,3 +75,51 @@ def sync_folder(folder: str | os.PathLike[str]) -> None:
             os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _libc_syncfs(fd: int) -> int:
+    return int(ctypes.CDLL(None, use_errno=True).syncfs(fd))
+
+
+def sync_filesystem(folder: str | os.PathLike[str]) -> bool:
+    """Best-effort flush of everything written to the filesystem holding ``folder`` (#2015).
+
+    One ``syncfs`` call instead of an fsync per file: a big install writes thousands of files,
+    and only the filesystem it writes to is flushed, so a slow unrelated drive does not hold
+    it up. Returns whether the flush ran.
+    """
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return False
+    try:
+        return _libc_syncfs(fd) == 0
+    except (OSError, AttributeError):
+        return False
+    finally:
+        os.close(fd)
+
+
+def read_regular_text(
+    path: str | os.PathLike[str], *, max_bytes: int = 1024 * 1024, errors: str = "strict"
+) -> str:
+    """Read ``path`` without following a symlink or blocking on a FIFO (#2267).
+
+    Raises ``OSError`` when ``path`` is a link, missing, or not a regular file.
+    """
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(path, flags)
+    try:
+        handle = os.fdopen(fd, "rb")
+    except OSError:
+        os.close(fd)
+        raise
+    with handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError("not a regular file")
+        return handle.read(max_bytes).decode("utf-8", errors)

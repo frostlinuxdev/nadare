@@ -3,10 +3,11 @@
 """Backend kind identity and storage classification, without implementations.
 
 ``direct-<game>`` kinds install straight from the publisher's API;
-``launcher-<game>`` kinds run the publisher's own launcher under Wine. The backend
-registry, persistence, the Add Game wizard, runner defaults and library labels can
-use this metadata without loading any backend.
-``tests/test_direct_backend.py`` checks it against :mod:`nadare.backends`.
+``launcher-<game>`` kinds run the publisher's own launcher under Wine; ``native-<game>``
+kinds are the game's own Linux build (no Wine, no prefix). The backend registry,
+persistence, the Add Game wizard, runner defaults and library labels can use this metadata
+without loading any backend. ``tests/test_direct_backend.py`` checks it against
+:mod:`nadare.backends`.
 """
 
 from __future__ import annotations
@@ -149,6 +150,13 @@ _DIRECT: dict[str, tuple[str, str, str, str, str]] = {
         "ZenlessZoneZero",
         "ZenlessZoneZero.exe",
     ),
+    "direct-petit-planet": (
+        "PetitPlanetBackend",
+        "Petit Planet",
+        "drive_c/Games",
+        "PetitPlanet",
+        "PetitPlanet.exe",
+    ),
 }
 
 #: kind -> (class name in ``nadare.backends.launcher``, title, install root, sub-folder,
@@ -161,6 +169,13 @@ _LAUNCHER: dict[str, tuple[str, str, str, str, str]] = {
         "NIKKE",
         "nikke_launcher.exe",
     ),
+}
+
+#: kind -> (class name in ``nadare.backends.native``, title, install root, sub-folder, file).
+#: A native game is the game's own Linux build: no Wine prefix, and the one file sits directly
+#: in the game folder's ``install/`` folder, so the root and sub-folder are empty.
+_NATIVE: dict[str, tuple[str, str, str, str, str]] = {
+    "native-osu": ("OsuBackend", "osu!", "", "", "osu.AppImage"),
 }
 
 #: Kinds Nadare no longer offers -> (game, the direct kind to install instead). The catalog is
@@ -195,18 +210,25 @@ ART: dict[str, int | None] = {
     "direct-hsr": None,
     "direct-hi3": None,
     "direct-zzz": 4162040,
+    "direct-petit-planet": None,
     "launcher-nikke": None,
 }
 
 DIRECT_KINDS = frozenset(_DIRECT)
 LAUNCHER_KINDS = frozenset(_LAUNCHER)
-#: Every kind the catalog adds (all run through a Wine/Proton prefix).
+NATIVE_KINDS = frozenset(_NATIVE)
+#: Every kind the catalog adds whose game runs through a Wine/Proton prefix.
 CATALOG_KINDS = DIRECT_KINDS | LAUNCHER_KINDS
 
 #: kind -> "module:Class" for the registry.
 CATALOG_BACKENDS: dict[str, str] = {
     **{kind: f"nadare.backends.direct:{row[0]}" for kind, row in _DIRECT.items()},
     **{kind: f"nadare.backends.launcher:{row[0]}" for kind, row in _LAUNCHER.items()},
+}
+
+#: Native catalog games (the game's own Linux build; no Wine prefix, no runner).
+NATIVE_BACKENDS: dict[str, str] = {
+    kind: f"nadare.backends.native:{row[0]}" for kind, row in _NATIVE.items()
 }
 
 #: All builtin targets. Storage identity never depends on importing these modules.
@@ -221,6 +243,7 @@ BUILTIN_BACKENDS: dict[str, str] = {
     "hbr-yostar": "nadare.backends.hbr:HbrBackend",
     "azurpromilia-jp-yostar": "nadare.backends.azurpromilia:AzurPromiliaBackend",
     **CATALOG_BACKENDS,
+    **NATIVE_BACKENDS,
 }
 
 #: Each generic profile is a different game; any number of profiles is allowed.
@@ -266,6 +289,9 @@ DIRECT_WIZARD: tuple[tuple[str, str, str, str, str], ...] = tuple(
 LAUNCHER_WIZARD: tuple[tuple[str, str, str, str, str], ...] = tuple(
     (kind, *row[1:]) for kind, row in _LAUNCHER.items()
 )
+NATIVE_WIZARD: tuple[tuple[str, str, str, str, str], ...] = tuple(
+    (kind, *row[1:]) for kind, row in _NATIVE.items()
+)
 
 #: Support tiers shown as a badge in the Add Game wizard. A kind is Verified once a
 #: maintainer has installed it through Nadare and played it past the title screen on a
@@ -294,7 +320,9 @@ VERIFIED_KINDS = frozenset(
 
 #: HoYo's games. They are offered like the rest; ``NADARE_HIDE_HOYO=1`` keeps them out of the
 #: Add Game wizard and the published catalog (a profile that already exists still works).
-HOYO_KINDS = frozenset({"direct-genshin", "direct-hsr", "direct-hi3", "direct-zzz"})
+HOYO_KINDS = frozenset(
+    {"direct-genshin", "direct-hsr", "direct-hi3", "direct-zzz", "direct-petit-planet"}
+)
 
 
 #: Games that are not offered for new installs in this build, because they cannot start yet.
@@ -325,3 +353,4 @@ TIER_HELP = {
 #: Friendly labels for cards and pages.
 DIRECT_LABEL = "Direct download"
 LAUNCHER_LABEL = "Publisher's launcher"
+NATIVE_LABEL = "Official download"

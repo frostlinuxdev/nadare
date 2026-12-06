@@ -324,3 +324,49 @@ def test_opening_a_game_shows_its_running_predownload(window, monkeypatch, qapp)
     qapp.processEvents()
     assert window.game.predownload_btn.text().startswith("Predownloading")
     assert not window.game.predownload_btn.isHidden()
+
+
+@pytest.mark.parametrize("operation", ["verify", "verify_quick", "update", "repair"])
+def test_predownload_button_disabled_while_busy_2268(view, operation):
+    """Non-launch busy operations must disable predownload_btn (#2268)."""
+    view.set_status(_status(predownload_version="3.4.0", predownload_ready=False))
+    view.set_busy(operation)
+    assert not view.predownload_btn.isEnabled()
+
+
+def test_predownload_button_disabled_while_paused_2268(view):
+    """A paused download must disable predownload_btn so it cannot break RESUME (#2268)."""
+    view.set_status(_status(predownload_version="3.4.0", predownload_ready=False))
+    view.set_paused("repair")
+    assert not view.predownload_btn.isEnabled()
+
+
+def test_start_predownload_refused_while_busy_or_paused_2268(window, monkeypatch):
+    """MainWindow._start_predownload refuses when busy (non-launch) or paused (#2268)."""
+    started = []
+    _record(monkeypatch, window.predownloads, started)
+
+    monkeypatch.setattr(window.controller, "is_paused", lambda p: p == "zzz")
+    window.game.predownload_requested.emit()
+    assert started == []
+    assert window._test_errors
+
+    window._test_errors.clear()
+    monkeypatch.setattr(window.controller, "is_paused", lambda p: False)
+    window._busy["zzz"] = "verify"
+    window.game.predownload_requested.emit()
+    assert started == []
+    assert window._test_errors
+
+
+def test_predownload_stays_available_while_playing_2268(view, window, monkeypatch):
+    """Neighbour: launch (playing) still allows starting a predownload (#2268)."""
+    view.set_status(_status(predownload_version="3.4.0", predownload_ready=False))
+    view.set_busy("launch")
+    assert view.predownload_btn.isEnabled()
+
+    started = []
+    _record(monkeypatch, window.predownloads, started)
+    window._busy["zzz"] = "launch"
+    window.game.predownload_requested.emit()
+    assert started == [("zzz", "predownload")]

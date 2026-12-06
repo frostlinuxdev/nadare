@@ -12,15 +12,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import tempfile
 import time
 import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
-from . import download, hosting, paths
+from . import atomicfile, download, hosting, paths
 
 PREFIXES = {"wuwa": "50004", "pgr": "50015"}
 _TTL = 24 * 60 * 60
@@ -89,18 +87,7 @@ def _read(path: Path) -> bytes | None:
 
 def _write(path: Path, payload: bytes) -> None:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix=".kuro-tokens-", dir=path.parent)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(payload)
-            os.replace(name, path)
-        except OSError:
-            try:
-                os.unlink(name)
-            except OSError:
-                pass
-            raise
+        atomicfile.write(path, payload, mode=0o600, make_parent=True)
     except OSError:
         pass
 

@@ -28,20 +28,31 @@ DEFAULT_BLOCK = 4 << 20
 
 
 class RangeError(RuntimeError):
-    """The server cannot be read by range, or kept failing."""
+    """The server cannot be read by range, or kept failing.
+
+    Its text reaches the run log and the error dialog, so every URL in it is cut to
+    scheme, host and path (no query string, fragment or userinfo).
+    """
+
+    def __init__(self, *args: object) -> None:
+        args = tuple(download.public_text(a) if isinstance(a, str) else a for a in args)
+        super().__init__(*args)
 
 
 class BlockMismatch(RuntimeError):
     """A fetched block does not match the published sha256 list.
 
-    ``part_index`` and ``block_index`` are zero-based; ``url`` is the part's URL.
+    ``part_index`` and ``block_index`` are zero-based; ``url`` is the part's URL with
+    its query string, fragment and userinfo removed, as it is shown in error text.
     """
 
     def __init__(self, part_index: int, block_index: int, url: str) -> None:
         self.part_index = part_index
         self.block_index = block_index
-        self.url = url
-        super().__init__(f"block {block_index} of {url} does not match the published checksum list")
+        self.url = download.public_url(url)
+        super().__init__(
+            f"block {block_index} of {self.url} does not match the published checksum list"
+        )
 
 
 @dataclass(frozen=True)
@@ -278,9 +289,10 @@ class RangeReader(io.RawIOBase):
                     download.wait(delay, self._cancel)
             attempt += 1
             if attempt > self._retries:
+                cause = download.scrub_exception(error) if error is not None else None
                 raise RangeError(
                     f"failed to fetch bytes {start}-{end} of {self._parts[part_index].url}"
-                ) from error
+                ) from cause
 
     def _mismatched_block(self, part_index: int, first_block: int, data: bytes) -> int | None:
         """The first block in ``data`` whose sha256 is not in the table, if any."""

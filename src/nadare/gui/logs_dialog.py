@@ -112,6 +112,7 @@ class LogsDialog(QDialog):
         options.addWidget(self.latest_only)
         self.redact_box = QCheckBox("Hide my username and paths")
         self.redact_box.setChecked(True)
+        self.redact_box.setToolTip(i18n.tr(logview.REDACT_OFF_HINT))  # i18n: dynamic
         options.addWidget(self.redact_box)
         right.addLayout(options)
 
@@ -239,6 +240,8 @@ class LogsDialog(QDialog):
         self.files.blockSignals(False)
         if hasattr(self, "zip_btn"):
             self.zip_btn.setEnabled(bool(files))
+        if hasattr(self, "folder"):
+            self._update_folder_hint()
 
     # ---- content -------------------------------------------------------------
     def _load_selected(self, _row: int = -1) -> None:
@@ -353,7 +356,13 @@ class LogsDialog(QDialog):
         self.folder.setToolTip(f"Open {self.folder_to_open()} in your file manager")
 
     def _open_folder(self) -> None:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.folder_to_open())))
+        target = self.folder_to_open()
+        if not target.is_dir():
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
 
     def _newer_run(self, path: Path) -> Path | None:
         """A later run of the same operation in the same game folder, if one has started."""

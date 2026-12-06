@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from ...core import directdl, diskspace, kuropatch
+from ...core import directdl, diskspace, endfieldpatch, kuropatch, sophon
 
 #: Keys of the cached published record (the ``yostar-latest`` JSON).
 DOWNLOAD_KEY = "download_bytes"
@@ -54,6 +54,15 @@ class PublishedSizesMixin:
             sizes[PUBLISHER_KEY] = publisher.download_bytes
             sizes[DISK_KEY] = publisher.disk_bytes
             sizes[FROM_KEY] = installed
+        elif isinstance(extra.get(endfieldpatch.EXTRA_KEY), endfieldpatch.PatchInfo):
+            # Endfield's patch from the installed version: its download, and the peak of the
+            # parts beside what they unpack to (#1936). Another version's patch sizes nothing.
+            patch = extra[endfieldpatch.EXTRA_KEY]
+            installed = self._installed_version()
+            if patch.from_version == installed:
+                sizes[PUBLISHER_KEY] = patch.package_size
+                sizes[DISK_KEY] = patch.total_size
+                sizes[FROM_KEY] = installed
         elif extra.get(FULL_UPDATE_KEY) is True and size.download > 0:
             # The whole download again; streamed into place, so no free-space figure.
             sizes[PUBLISHER_KEY] = size.download
@@ -66,6 +75,15 @@ class PublishedSizesMixin:
             if installed_new > 0:
                 sizes[DISK_KEY] = size.download + installed_new
             sizes[FROM_KEY] = self._installed_version()
+        elif plan.sophon:
+            # A Sophon update through the publisher's diffs (#1937): their size, but only when
+            # every package has diffs from what is installed. A package without them takes the
+            # chunk path, which nothing here can weigh, so then there is no figure at all.
+            root = self.install_dir()
+            diffs = [sophon.patch_download_bytes(pkg, root) for pkg in plan.sophon]
+            if all(size is not None for size in diffs):
+                sizes[PUBLISHER_KEY] = sum(size or 0 for size in diffs)
+                sizes[FROM_KEY] = self._installed_version()
         return sizes
 
     def published_install_sizes(self) -> tuple[int, int] | None:

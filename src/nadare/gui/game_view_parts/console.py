@@ -89,13 +89,17 @@ class ConsoleMixin:
         *,
         failed: bool = False,
         settings: bool = False,
-    ) -> None:
-        """Tell the user something went wrong.
+        redownload: bool = False,
+    ) -> str:
+        """Tell the user something went wrong; return the choice made in a failure box.
 
         ``failed`` is for an operation that ended badly: the box then offers
         Open logs, and Retry when ``retry_op`` can be run again as it was; ``settings`` adds
-        Game settings (a launch on a runner that is not the recommended one, #1732).
+        Game settings (a launch on a runner that is not the recommended one, #1732);
+        ``redownload`` adds Download runner again (a damaged pinned runner, #2161), which the
+        caller acts on.
         """
+        choice = "close"
         self._set_console_expanded(True)
         if userns.has_hint(message):
             dialog = UsernsDialog(message, self, retry_op=retry_op)
@@ -107,21 +111,29 @@ class ConsoleMixin:
         else:
             # What the RETRY button re-runs if this box is closed.
             self._failed_op = retry_op
-            if settings:
-                choice = self._failure_choice(title, message, retry_op is not None, settings=True)
-            else:
-                choice = self._failure_choice(title, message, retry_op is not None)
+            options = {
+                name: True for name, wanted in (("settings", settings), ("redownload", redownload))
+                if wanted
+            }
+            choice = self._failure_choice(title, message, retry_op is not None, **options)
             if choice == "retry" and retry_op is not None:
                 self.action_requested.emit(retry_op)
             elif choice == "settings":
                 self.settings_requested.emit()
             elif choice == "logs":
                 self._open_logs()
+        return choice
 
     def _failure_choice(
-        self, title: str, message: str, can_retry: bool, *, settings: bool = False
+        self,
+        title: str,
+        message: str,
+        can_retry: bool,
+        *,
+        settings: bool = False,
+        redownload: bool = False,
     ) -> str:
-        """Ask what to do about a failure: retry, logs, settings or close (the returned word)."""
+        """Ask what to do about a failure: retry, logs, settings, redownload or close."""
         plain, details = friendly.split(message)
         box = QMessageBox(QMessageBox.Icon.Warning, title, plain, parent=self)
         if details:
@@ -131,6 +143,11 @@ class ConsoleMixin:
         game_settings = (
             box.addButton("Game settings", QMessageBox.ButtonRole.ActionRole) if settings else None
         )
+        download = (
+            box.addButton("Download runner again", QMessageBox.ButtonRole.ActionRole)
+            if redownload
+            else None
+        )
         # Missing 32-bit libraries come with a command: copy it instead of retyping (#338 F-08).
         command = hostlibs.install_command_in(message)
         copy = (
@@ -139,7 +156,7 @@ class ConsoleMixin:
             else None
         )
         close = box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(retry or close)
+        box.setDefaultButton(retry or download or close)
         box.setEscapeButton(close)
         box.exec()
         clicked = box.clickedButton()
@@ -150,6 +167,8 @@ class ConsoleMixin:
             return "retry"
         if game_settings is not None and clicked is game_settings:
             return "settings"
+        if download is not None and clicked is download:
+            return "redownload"
         return "logs" if clicked is logs else "close"
 
     def _open_logs(self) -> None:

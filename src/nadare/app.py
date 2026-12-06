@@ -21,7 +21,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import __version__, external_cli, launchnotice, login_paste
+from . import __version__, external_cli, launchnotice, login_paste, notices_cli
 from .core import channel, fdlimit, flatpakreport, i18n, operation_policy, paths, tls, vkprobe
 from .core import logging as nadare_logging
 from .core.backends import BackendError, BackendNotInstalled, BackendUnsupported
@@ -87,6 +87,7 @@ COMMANDS = (
     "list",
     "doctor",
     "report",
+    "notices",
     "status",
     "install",
     "update",
@@ -129,6 +130,7 @@ ADVANCED_COMMANDS = (
     "move-to-flatpak",
     "uninstall-all",
     "patch",
+    "notices",
 )
 
 
@@ -218,6 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
         "list": "list configured profiles",
         "doctor": "report GPU/Vulkan, DXVK readiness and runner freshness",
         "report": "build a redacted local support report",
+        "notices": "list the project's notices from the index",
         "status": "show a profile's status",
         "install": "install the game for a profile",
         "update": "update the game for a profile",
@@ -242,7 +245,7 @@ def build_parser() -> argparse.ArgumentParser:
             sp = sub.add_parser(command, description=main_help[command])
         else:
             sp = sub.add_parser(command, help=main_help[command])
-        if command not in ("list", "doctor"):
+        if command not in ("list", "doctor", "notices"):
             sp.add_argument(
                 "-p", "--profile", default=None, help="profile name (default: active profile)"
             )
@@ -303,6 +306,8 @@ def build_parser() -> argparse.ArgumentParser:
                 "-o", "--output", type=Path, default=None, help="write report to this file"
             )
             sp.add_argument("--stdout", action="store_true", help="print only the report")
+        if command == "notices":
+            notices_cli.add_arguments(sp)
 
 
     art = sub.add_parser(
@@ -1137,6 +1142,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             return 1
         print(target)
         return 0
+
+    if args.command == "notices":
+        return notices_cli.run(args, config)
 
     if args.command == "fetch-art":
         try:

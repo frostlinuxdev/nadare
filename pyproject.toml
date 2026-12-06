@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nadare-launcher"
-version = "0.1.0b31"
+version = "0.1.0b33"
 description = "An open-source Linux launcher for anime gacha games (Fate/Grand Order, Chaos Zero Nightmare, and more)"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -37,7 +37,7 @@ dependencies = [
 build = ["pyinstaller>=6.6"]
 # setuptools: test_impl2_packaging builds the wheel in-process; the distro's copy can
 # predate PEP 639 (#1549).
-dev = ["pytest>=8", "pytest-qt>=4.4", "pytest-xdist>=3.5", "ruff>=0.6", "pyyaml>=6", "setuptools>=77"]
+dev = ["pytest>=8", "pytest-qt>=4.4", "pytest-timeout>=2.3", "pytest-xdist>=3.5", "ruff>=0.6", "pyyaml>=6", "setuptools>=77"]
 # The one-click sign-in window (nadare.signin): built as its own download by
 # scripts/build_signin_helper.sh, never bundled into Nadare. Same Qt as PyQt6 above.
 signin = ["PyQt6-WebEngine==6.11.*"]
@@ -53,6 +53,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q -m 'not network and not lifecycle'"
+# One hung test fails on its own and is named, with every thread's stack (#2154).
+timeout = 60
+timeout_method = "thread"
 filterwarnings = ["error::DeprecationWarning:nadare"]
 markers = [
     "network: requires real network access; run with -m network",

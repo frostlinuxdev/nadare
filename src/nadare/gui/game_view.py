@@ -75,6 +75,7 @@ from .game_view_parts.console import (
     _LOG_COLORS,
     ConsoleMixin,
 )
+from .game_view_parts.known_issues import KnownIssueRow, KnownIssuesMixin
 from .game_view_parts.news import (
     NewsMixin,
 )
@@ -82,6 +83,7 @@ from .game_view_parts.qr import (
     QrMixin,
 )
 from .game_view_parts.shared import (
+    _GRAPHICS_TIP,
     _NEWS_THUMB_MAX_H,
     _PATCH_TIP,
     _PATCH_UPDATE_TIP,
@@ -415,7 +417,16 @@ class _NotifyLabel(QLabel):
 NewsRow = NewsCard
 
 
-class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, SwitchesMixin, QWidget):
+class GameView(
+    BusyMixin,
+    ConsoleMixin,
+    KnownIssuesMixin,
+    NewsMixin,
+    QrMixin,
+    StatusMixin,
+    SwitchesMixin,
+    QWidget,
+):
     """The single-game launch page."""
 
     action_requested = pyqtSignal(str)  # operation name
@@ -442,8 +453,10 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
     shortcut_requested = pyqtSignal(str, str)  # profile, shortcuts ACTIONS entry (#1759)
     remember_toggled = pyqtSignal(bool)  # the user ticked/unticked Remember me
     sandbox_toggled = pyqtSignal(bool)  # the user turned the Sandbox on or off
+    graphics_api_chosen = pyqtSignal(str)  # the Graphics API value picked on the page (#2219)
     safety_check_requested = pyqtSignal(str)  # profile name: run the manual check
     safety_dismissed = pyqtSignal(str)  # profile name: hide the compromise banner
+    waiting_crash_reported = pyqtSignal(str)  # profile name: waiting-crash box was shown (#2268)
 
     #: Text shown under the login QR for each coarse auth state.
     _QR_HINTS = {
@@ -471,6 +484,7 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         self._external_tools: tuple[Any, ...] = ()  # third-party tools this game offers
         self._external_state = "none"  # "none", "applied", "partial" or "undone"
         self._external_active = ""  # the tool whose state that is
+        self._external_off: dict[str, str] = {}  # tools the index turned off, and why (#2060)
         self._language_choice = ""  # the Language entry the user picked, until it applies
         self._paused_op: str | None = None
         self._failed_op: str | None = None  # what RETRY runs again after a failure
@@ -636,6 +650,7 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         self.account_label.setObjectName("Muted")
         self.account_label.setVisible(False)
         meta_row.addWidget(self.account_label)
+        meta_row.addWidget(self._build_maintenance_pill())  # from the publisher's news (#2155)
         copy.addLayout(meta_row)
 
         # One line, elided, with the whole step in the tooltip (#1737): a wrapped
@@ -851,6 +866,21 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         self.sandbox.clicked.connect(self._on_sandbox_clicked)
         copy.addWidget(self.sandbox)
 
+        # The Graphics API choice for the games marked for it (#2219): the Settings value.
+        graphics_row = QHBoxLayout()
+        graphics_row.setContentsMargins(0, 0, 0, 0)
+        graphics_row.setSpacing(8)
+        self.graphics_label = QLabel(i18n.tr("Graphics API"))
+        self.graphics_label.setVisible(False)
+        graphics_row.addWidget(self.graphics_label)
+        self.graphics_combo = QComboBox()
+        self.graphics_combo.setToolTip(_GRAPHICS_TIP)
+        self.graphics_combo.setVisible(False)
+        self.graphics_combo.currentIndexChanged.connect(self._on_graphics_index_changed)
+        graphics_row.addWidget(self.graphics_combo)
+        graphics_row.addStretch(1)
+        copy.addLayout(graphics_row)
+
         # The English patch (#1866): ticked means the patched files are in the install.
         patch_row = QHBoxLayout()
         patch_row.setContentsMargins(0, 0, 0, 0)
@@ -900,6 +930,8 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         self.external_status = QLabel("")
         self.external_status.setObjectName("Muted")
         self.external_status.setWordWrap(True)
+        # It can carry a reason from the index (#2060): text only, never markup.
+        self.external_status.setTextFormat(Qt.TextFormat.PlainText)
         self.external_status.setVisible(False)
         copy.addWidget(self.external_status)
         # The site's guide to the flow: the tools' guide_url, set by
@@ -936,6 +968,9 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         self.banners = BannerStrip(self, loader=self.images)
         self.banners.clicked.connect(self._open_external)
         root.addWidget(self.banners)
+
+        # ---- known issues (the project's notices for this game, #2093) ----
+        root.addWidget(self._build_known_issues())
 
         # ---- news (publisher's own feed, when the backend has one) --------
         self.news_frame = QFrame()
@@ -1176,6 +1211,7 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         self._external_tools = ()
         self._external_state = "none"
         self._external_active = ""
+        self._external_off = {}
         self._language_choice = ""
         self._language_holdings = None
         # Until this game's status lands, the previous game's predownload button must not show.
@@ -1206,6 +1242,7 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
         # "Steam game" and "Wine / Proton game" say what the page already shows.
         self.backend_label.setVisible(kind.strip().lower() not in _SELF_EVIDENT_BACKENDS)
         self._set_page_notice(str(profile.get("backend") or ""))
+        self._render_known_issues()
         self.version_label.setText("")
         self.version_label.setToolTip("")
         choice = install_choice_label(kind, profile)
@@ -1337,12 +1374,23 @@ class GameView(BusyMixin, ConsoleMixin, NewsMixin, QrMixin, StatusMixin, Switche
             self.predownload_btn.setEnabled(False)
             self.predownload_btn.setVisible(True)
         else:
+            paused = self._paused_op is not None
+            busy = self._busy_op not in (None, "launch", "stop")
             self.predownload_btn.setText(f"Predownload {version}")
-            self.predownload_btn.setToolTip(
-                f"Download version {version} now, before it is released. "
-                "The game stays playable; on release day the update uses these files."
-            )
-            self.predownload_btn.setEnabled(True)
+            if paused:
+                self.predownload_btn.setToolTip(
+                    i18n.tr("Resume or cancel the paused download first.")
+                )
+            elif busy:
+                self.predownload_btn.setToolTip(
+                    i18n.tr("Wait for the current operation to finish before predownloading.")
+                )
+            else:
+                self.predownload_btn.setToolTip(
+                    f"Download version {version} now, before it is released. "
+                    "The game stays playable; on release day the update uses these files."
+                )
+            self.predownload_btn.setEnabled(not paused and not busy)
             self.predownload_btn.setVisible(True)
 
     @staticmethod
@@ -1374,6 +1422,7 @@ __all__ = [
     "GameSnapshot",
     "GameView",
     "HeroCard",
+    "KnownIssueRow",
     "NewsCard",
     "NewsRow",
     "PRIMARY_LABELS",

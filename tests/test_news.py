@@ -608,4 +608,36 @@ def test_a_news_card_shows_its_summary_in_the_tooltip_as_text():
     assert "x=1&amp;y=2" in tip
     assert tip.index("more") < tip.index("example.com")
     plain = NewsCard({"title": "T", "summary": "", "url": url})
-    assert plain.toolTip() == url
+    assert "x=1&amp;y=2" in plain.toolTip()
+
+
+def test_news_card_escapes_url_tooltip_when_summary_is_empty_2268():
+    """Empty-summary NewsCard must escape HTML in its URL tooltip (#2268)."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+
+    from nadare.gui.game_view import NewsCard
+
+    assert (QApplication.instance() or QApplication([])) is not None
+    card = NewsCard(
+        {"title": "T", "summary": "", "url": 'https://example.com/?q=<img src="/etc/hosts">&a=1'}
+    )
+    tip = card.toolTip()
+    assert "&lt;img" in tip and "<img" not in tip
+    assert "&amp;a=1" in tip
+
+
+def test_news_card_empty_summary_and_url_has_empty_tooltip_2268():
+    """Neighbour: empty summary and empty URL produces an empty tooltip (#2268)."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+
+    from nadare.gui.game_view import NewsCard
+
+    assert (QApplication.instance() or QApplication([])) is not None
+    card = NewsCard({"title": "T", "summary": "", "url": ""})
+    assert card.toolTip() == ""

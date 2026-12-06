@@ -118,3 +118,14 @@ def test_an_undo_closed_unchanged_never_rewrites_the_record(backend, tmp_path):
             then=externalpatch.TORIKUSHIII_EN,
         )
     assert externalpatch.load_record(backend.root, TOOL.id).files == before.files
+
+
+def test_a_record_whose_files_are_all_gone_is_kept_whole(backend, tmp_path):
+    """With every recorded file gone there is nothing left to compare: the record stays as it is."""
+    record = _run(backend, tmp_path)
+    assert record is not None and record.files
+    for rel in record.files:
+        (backend.root / rel).unlink(missing_ok=True)
+    assert externalpatch.forget_missing(backend.root, record).files == record.files
+    kept = externalpatch.load_record(backend.root, TOOL.id)
+    assert kept is not None and kept.files == record.files

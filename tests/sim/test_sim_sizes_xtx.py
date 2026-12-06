@@ -189,7 +189,8 @@ def _endfield_plan(published: str, pack_sizes):
 
 
 def _sophon_plan(published: str, packages):
-    pkgs = tuple(SimpleNamespace(compressed_size=c, size=u) for c, u in packages)
+    # No publisher diffs (patch=None): the update takes the chunk path, so no update line (#1937).
+    pkgs = tuple(SimpleNamespace(compressed_size=c, size=u, patch=None) for c, u in packages)
     return dd.Plan(game_tag="genshin", version=published, sophon=pkgs)
 
 

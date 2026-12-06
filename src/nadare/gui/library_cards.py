@@ -32,6 +32,8 @@ from ..core.directkinds import (
     DIRECT_LABEL,
     LAUNCHER_KINDS,
     LAUNCHER_LABEL,
+    NATIVE_KINDS,
+    NATIVE_LABEL,
     RETIRED_KINDS,
 )
 from ..core.gamefacts import InstallFacts, display_state
@@ -130,6 +132,7 @@ _BACKEND_LABELS = {
     "azurpromilia-jp-yostar": DIRECT_LABEL,
     **dict.fromkeys(DIRECT_KINDS, DIRECT_LABEL),
     **dict.fromkeys(LAUNCHER_KINDS, LAUNCHER_LABEL),
+    **dict.fromkeys(NATIVE_KINDS, NATIVE_LABEL),
     "fgo-lepton": "Android container",
     **dict.fromkeys(RETIRED_KINDS, "Old launcher (retired)"),
     "wine": "Wine / Proton game",

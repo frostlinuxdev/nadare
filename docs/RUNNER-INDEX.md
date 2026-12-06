@@ -87,7 +87,8 @@ never falls back to GitHub's `.sha512sum` for a pin that came from this file.
 
 Pass the body that is live now with `--previous`: the script keeps its other families and,
 without `--epoch`, uses its epoch plus one. The epoch must go up for every publication, because
-a file at the same epoch with different bytes is refused.
+the same-epoch check compares both the body **and** the signature: re-signing unchanged bytes
+needs a new epoch.
 
 ```sh
 python scripts/make_runners_json.py GE-Proton11-8 /path/to/GE-Proton11-8-x86_64.tar.gz --family ge \
@@ -113,21 +114,23 @@ One publication changes one family; a body with several families is fine (and is
 - **Built-in pin is the floor.** With no index, no network, a failed fetch, or a bad signature,
   Nadare keeps the pin compiled into the app. An old app keeps working exactly as before.
 - **Any other problem ignores the whole file.** A bad or missing signature, a malformed entry
-  of a known family, a duplicate field, or an entry older than the built-in pin rejects the
-  whole file; Nadare logs one warning and retries no sooner than the next six-hour refresh.
-  An entry for a family this version does not know is skipped, with one log line, and the
-  known families are still applied.
+  of a known family, or a duplicate field rejects the whole file (falling through to the next
+  mirror before starting the six-hour backoff); Nadare logs one warning when all mirrors fail.
+  An entry for a family this version does not know, or with a tag older than this app's built-in
+  pin, is skipped with one log line and the remaining families are still applied.
 - **Newer only.** A tag older than the current pin is refused, unless a signed rollback has a
   higher `epoch` and names the tag it replaces in `previous_tag`. Replaying an older manifest
-  (lower `epoch`) is refused. Omitting an accepted eligible family or making it ineligible
-  rejects the whole file; use an explicit rollback to withdraw a pin. An unchanged tag must
-  keep its accepted digest and size.
+  (lower `epoch`) is refused. Omitting an accepted family or making it ineligible keeps that
+  family's last accepted pin (or the built-in one) while the rest of the file still applies; use
+  an explicit rollback to move a family back. An unchanged tag must keep its accepted digest and
+  size.
 - **One visible line.** A moved pin is logged once and shown once as "Recommended runner
   updated to <tag>.", with a button to Settings. The download is the existing background
   runner prefetch (#1425), not a new one.
 - **Last accepted pin survives a failure.** A bad new file or an outage never drops a user
   back to the built-in floor; the last accepted signed body stays in use.
-- **`min_nadare`** hides a pin from older apps, which then keep their built-in pin.
+- **`min_nadare`** hides a pin from older apps, which then keep their last accepted pin (or the
+  built-in one).
 - **`critical` only offers.** It never edits a profile and never touches a running game. Games
   whose settings point at the previous recommended build get the usual per-game Settings hint;
   games that name their own runner are left alone.

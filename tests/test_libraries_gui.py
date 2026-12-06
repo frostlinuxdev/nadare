@@ -525,6 +525,45 @@ def test_the_all_games_tab_fits_the_smallest_window(env, qapp):
         qapp.processEvents()
 
 
+def test_long_gpu_names_do_not_widen_the_all_games_tab(env, qapp, monkeypatch):
+    """The GPU picker (#1947) sized itself to the longest card name: three cards with
+    Mesa's long names made the tab 646 px wide in a 638 px view. The full name stays
+    in the item's tooltip and the open list."""
+    from PyQt6.QtCore import Qt
+
+    from nadare.core import graphics
+    from nadare.gui.settings import SettingsPage
+
+    long_names = (
+        "Intel(R) UHD Graphics 730 (ADL-S GT1) with a much longer vendor suffix",
+        "AMD Radeon RX 7900 XTX (RADV NAVI31) with a much longer vendor suffix",
+        "AMD Radeon RX 7800 XT (RADV NAVI32) with a much longer vendor suffix",
+    )
+    cards = tuple(
+        graphics.GpuDevice(name=name, kind="discrete", pci=f"0000:0{i}:00.0", ids="1002:744c")
+        for i, name in enumerate(long_names)
+    )
+    monkeypatch.setattr(graphics, "enumerate_gpus", lambda **_k: cards)
+    cfg, _home, _tmp = env
+    cfg.add_profile("sample", backend="wine")
+    page = SettingsPage()
+    try:
+        page.load(cfg, "sample")
+        page.resize(720, 700)
+        page.show()
+        qapp.processEvents()
+        index = next(
+            i for i in range(page.tabs.count()) if page.tabs.tabText(i) == "Nadare (all games)"
+        )
+        scroll = page.tabs.widget(index)
+        assert scroll.widget().minimumSizeHint().width() <= scroll.viewport().width()
+        tips = [page.gpu.itemData(i, Qt.ItemDataRole.ToolTipRole) for i in range(page.gpu.count())]
+        assert all(any(name in (tip or "") for tip in tips) for name in long_names)
+    finally:
+        page.deleteLater()
+        qapp.processEvents()
+
+
 def test_a_reused_manifest_does_not_claim_a_prefix_the_user_picked(env, qapp):
     """Round-1 review 2026-11-11: the old manifest's "prefix made by Nadare" must not
     transfer to a prefix the user chose instead, or Remove would offer to delete it."""

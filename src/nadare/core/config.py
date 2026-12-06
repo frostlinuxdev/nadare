@@ -29,7 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import legacywine, paths
+from . import atomicfile, legacywine, paths
 
 log = logging.getLogger(__name__)
 
@@ -157,6 +157,9 @@ OPTIONAL_TOP_KEYS: frozenset[str] = frozenset(
     {"download_speed_limit", "check_holds", "inhibit_sleep", "steam_deck_mode"}
 )
 
+#: The copy a save replaced, kept beside the config while it still listed games (#2015).
+BACKUP_SUFFIX = ".bak"
+
 #: Set once a config has run the generic-profile Wine migration.
 LEGACY_WINE_FLAG = "wine_binary_migrated"
 
@@ -167,6 +170,7 @@ KNOWN_TOP_KEYS: frozenset[str] = frozenset(TOP_DEFAULTS) | {
     "profiles",
     "sgdb_api_key",
     "default_monitor",
+    "gpu",  # chosen GPU key (PCI address|vendor:device); absent means Automatic (#1947)
     "max_concurrent_installs",
     "output_expanded",
     "page_notice_expanded",
@@ -839,6 +843,7 @@ class Config:
                         f.write("\n")
                         f.flush()
                         os.fsync(f.fileno())
+                    self._keep_previous(target)
                     os.replace(tmp, target)
                     _sync_dir(target.parent)
                     self._snapshot = copy.deepcopy(self.profiles)
@@ -852,6 +857,25 @@ class Config:
             limiter.attach(self.path.with_name(self.path.name + ".download-budget"))
             limiter.set_limit(self.data.get("download_speed_limit", 0))
             return self.path
+
+    @staticmethod
+    def _keep_previous(target: Path) -> None:
+        """Copy the file a save is about to replace to ``config.json.bak`` (#2015).
+
+        Only a copy that lists games is kept, so a library emptied by another writer never
+        replaces the last good one. Never fails a save.
+        """
+        try:
+            old = target.read_bytes()
+            profiles = json.loads(old).get("profiles")
+        except (OSError, ValueError, AttributeError):
+            return
+        if not isinstance(profiles, dict) or not profiles:
+            return
+        try:
+            atomicfile.write(target.with_name(target.name + BACKUP_SUFFIX), old, mode=0o600)
+        except OSError as exc:
+            log.warning("could not keep a copy of %s: %s", target, exc)
 
     def _refresh_location_records(self) -> None:
         """Mirror each catalog game's legacy keys into its ``location`` record (#1372 2a).

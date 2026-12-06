@@ -157,7 +157,7 @@ def test_a_file_without_a_declared_size_may_exceed_the_default_cap(server, tmp_p
 
     body = b"z" * 5000
     s = server({"/big.bin": body})
-    monkeypatch.setattr(download, "MAX_DOWNLOAD_BYTES", 1000)  # stands in for the 8 GiB cap
+    monkeypatch.setattr(download, "MAX_DOWNLOAD_BYTES", 1000)  # stands in for the unknown-size cap
     plan = dd.Plan("T", "1", files=(dd.RemoteFile("big.bin", s.url + "/big.bin", md5=md5(body)),))
     assert dd.sync(plan, tmp_path) == {"downloaded": 1, "skipped": 0}
     assert (tmp_path / "big.bin").read_bytes() == body

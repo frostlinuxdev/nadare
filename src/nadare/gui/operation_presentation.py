@@ -57,6 +57,7 @@ class OperationView:
     outcome: str | None
     failure: str | None
     events: tuple[ReplayEvent, ...]
+    waiting_crash_shown: bool = False
 
 
 class OperationPresentation:
@@ -75,6 +76,7 @@ class OperationPresentation:
         self._failures: dict[str, str] = {}
         self._events: dict[str, deque[ReplayEvent]] = {}
         self._runs: dict[str, RunToken] = {}
+        self._waiting_crash_shown: set[str] = set()
         self._serial = 0
 
     def busy_changed(self, profile: str, operation: str, active: bool) -> RunToken | None:
@@ -89,6 +91,7 @@ class OperationPresentation:
             self._outcomes.pop(profile, None)
             self._failures.pop(profile, None)
             self._events.pop(profile, None)
+            self._waiting_crash_shown.discard(profile)
         else:
             self.busy.pop(profile, None)
         return self._runs.get(profile)
@@ -129,6 +132,7 @@ class OperationPresentation:
         self.busy.pop(profile, None)
         self._waiting.discard(profile)
         self._paused.pop(profile, None)
+        self._waiting_crash_shown.discard(profile)
         self._outcomes[profile] = outcome
         if outcome == "failed":
             self._failures[profile] = message
@@ -136,9 +140,14 @@ class OperationPresentation:
             self._failures.pop(profile, None)
         return True
 
+    def mark_waiting_crash_shown(self, profile: str) -> None:
+        if profile in self.busy:
+            self._waiting_crash_shown.add(profile)
+
     def forget(self, profile: str) -> None:
         self.busy.pop(profile, None)
         self._waiting.discard(profile)
+        self._waiting_crash_shown.discard(profile)
         for values in (self._paused, self._outcomes, self._failures, self._events, self._runs):
             values.pop(profile, None)
 
@@ -147,4 +156,5 @@ class OperationPresentation:
             profile, self.busy.get(profile), profile in self._waiting,
             self._paused.get(profile), self._outcomes.get(profile), self._failures.get(profile),
             tuple(self._events.get(profile, ())),
+            waiting_crash_shown=profile in self._waiting_crash_shown,
         )

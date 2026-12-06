@@ -7,7 +7,6 @@ from pathlib import Path
 
 from ..core import launchargs, nativedll
 from ..core.diskspace import human_size
-from ..core.sandboxed import FREE_SPACE_SANDBOX_HELP, sandbox_off_by_default
 from .arknights import ArknightsBackend
 from .direct import DirectBackend
 from .wine import stream
@@ -34,17 +33,10 @@ class AzurPromiliaBackend(ArknightsBackend):
     # No game-specific display or presentation workaround has been verified.
     default_display = "x11"
     dxvk_config = ""
-    #: Off until the Sandbox reports the real free space (#2045): the game's own
-    #: downloader stops at "Disk space insufficient" inside it.
-    sandbox_default_on = False
-    options = sandbox_off_by_default(
-        DirectBackend.options
-        + tuple(
-            option
-            for option in ArknightsBackend.options
-            if option.key in {"manifest_index", "manifest_file", "media_file"}
-        ),
-        FREE_SPACE_SANDBOX_HELP,
+    options = DirectBackend.options + tuple(
+        option
+        for option in ArknightsBackend.options
+        if option.key in {"manifest_index", "manifest_file", "media_file"}
     )
     news_source = None
     official_image_hosts = ("webusstatic.yo-star.com", "launcher-pkg-azupro-jp.yo-star.com")
@@ -104,14 +96,18 @@ class AzurPromiliaBackend(ArknightsBackend):
                 force=True,
                 network=False,
             )
-        if on_start is not None:
-            on_start()
         try:
+            if on_start is not None:
+                on_start()
             return stream(cmd, env, on_line=self._on_line, cancel=self.ctx.cancel, cwd=cwd)
         finally:
             # Direct ``proton run`` returns before Wine ends: the patcher may still be writing
             # when its edits are recorded (b29 final review).
-            self._wait_for_direct_proton(cmd, env)
+            try:
+                self._wait_for_direct_proton(cmd, env)
+            finally:
+                if sandbox:
+                    self._cleanup_sandbox()
 
     def prepare_prefix(self) -> None:
         """Set up the game's runner before a third-party tool touches anything (b29 review).

@@ -193,6 +193,7 @@ def apply(
     if not grouped:
         return outcome
     current = {rf.path: rf for rf in plan.files}
+    directdl._check_work_dirs(root)  # never clear a staging folder through a linked .nadare (#2232)
     staging = root / directdl.STATE_DIR / STAGING
     shutil.rmtree(staging, ignore_errors=True)
     total = len(grouped)

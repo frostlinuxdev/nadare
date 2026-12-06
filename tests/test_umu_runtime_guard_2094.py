@@ -183,7 +183,7 @@ def test_umus_own_marker_temp_file_is_not_refused(tmp_path):
 
 
 @pytest.mark.parametrize("name", [".installed.ok", ".installed.ok.tmp"])
-@pytest.mark.parametrize("kind", ["link", "folder"])
+@pytest.mark.parametrize("kind", ["link", "file-link", "folder"])
 def test_umus_marker_names_must_be_plain_files(tmp_path, name, kind):
     """The Sandbox leaves these two writable: a link there would let umu, run outside the
     Sandbox later, write through it to any file (#2142)."""
@@ -191,6 +191,9 @@ def test_umus_marker_names_must_be_plain_files(tmp_path, name, kind):
     (rt / name).unlink(missing_ok=True)
     if kind == "link":
         (rt / name).symlink_to(tmp_path / "elsewhere")
+    elif kind == "file-link":  # a link to a real file is a file to is_file(): still refused
+        (tmp_path / "victim").write_text("x")
+        (rt / name).symlink_to(tmp_path / "victim")
     else:
         (rt / name).mkdir()
     found = umucheck.problems(tmp_path)

@@ -316,11 +316,13 @@ def test_install_over_an_existing_file_of_the_new_name_still_works(tmp_path):
 
 
 def test_the_previous_copy_goes_once_the_new_version_has_started(tmp_path):
+    # The update records its backup; cleanup removes that one only (#1478, #2015).
     target = _appimage(tmp_path, "Nadare-0.1.0b19-x86_64.AppImage")
     backup = tmp_path / (target.name + ".previous")
-    backup.write_bytes(b"old")
-    running = tmp_path / NAME
-    running.write_bytes(b"new")
+    new = tmp_path / "download.AppImage"
+    new.write_bytes(b"new")
+    running = selfupdate.install_update(new, target, NAME)
+    assert backup.exists()
     selfupdate.cleanup_previous(running)
     assert not backup.exists()
     assert running.exists()

@@ -312,7 +312,7 @@ def test_an_open_window_gives_the_next_version_from_the_predownload_branch():
             PRE_BUILD: (FIXTURES / "hoyo_getBuild_zzz.json").read_bytes(),
         }
     )
-    plan = hoyo.resolve_predownload("nap_global", f)
+    plan = hoyo.resolve_predownload("nap_global", f, content_packs=False)  # packs: #2197
     assert plan is not None
     assert plan.version == "3.4.0" and plan.game_tag == "zzz" and plan.exe == "ZenlessZoneZero.exe"
     game, audio = plan.sophon

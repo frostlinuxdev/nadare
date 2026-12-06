@@ -8,6 +8,7 @@ Split out of :mod:`nadare.backends.winegame`; the code is unchanged.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import logging
 import math
 import os
@@ -19,6 +20,7 @@ import time
 from pathlib import Path
 
 from ...core import (
+    fastexit,
     gamesandbox,
     graphics,
     launch_window,
@@ -214,7 +216,7 @@ class LaunchingMixin:
         """
         seen = False
         missing_since = None
-        query = self._running_patterns() if query is None else query
+        query = self._started_query() if query is None else query
         while not self.ctx.cancel.cancelled and not done.wait(1.0):
             if self.ctx.cancel.cancelled:
                 return
@@ -232,6 +234,20 @@ class LaunchingMixin:
                     self.stop()
                     closed.set()
                     return
+
+    def _started_query(self):
+        """The processes that mean the game has started: the game's (or its launcher's)
+        executable, never any process in the prefix. umu-run and Proton carry the prefix in
+        their environment from the first second, before Wine has started anything (#2163)."""
+        query = self._running_patterns()
+        # The game binary can differ from the launcher stub the query names (Wuthering Waves
+        # and DNA hand over to their shipping binary): name it too, or Playing never starts
+        # (#2259). Fold first_frame_process_names in before the empty-query fallback (#2269).
+        started = tuple(getattr(self, "first_frame_process_names", ()) or ())
+        names = tuple(dict.fromkeys(name for name in (*query.names, *started) if name))
+        if not query.require_name and not (names or query.match):
+            return query
+        return dataclasses.replace(query, names=names, require_name=True)
 
     @contextlib.contextmanager
     def _game_process_watch(self, query=None):
@@ -251,9 +267,19 @@ class LaunchingMixin:
             watcher.join()
 
     def _renderer_probe(self) -> graphics.RendererProbe:
+        def report(label: str) -> None:
+            # The game is running now, so its open DRM node names the adapter it
+            # opened. Without one (restricted /proc, PID namespace) keep the old
+            # line (#1984).
+            try:
+                device = graphics.opened_gpu_id(self._game_pids())
+            except Exception:  # noqa: BLE001 - the renderer line must still be written
+                device = None
+            self.info(f"renderer: {graphics.renderer_text(label, device)}")
+
         return graphics.RendererProbe(
             lambda: scan_pids(self._patterns()),
-            on_result=lambda label: self.info(f"renderer: {label}"),
+            on_result=report,
         )
 
     #: Games whose existing extra-args hook supplies defaults put them before optional flags.
@@ -282,7 +308,12 @@ class LaunchingMixin:
         return text
 
     def _log_launch_details(self, env: dict[str, str]) -> None:
-        """Write the environment and GPU the game got, so a bundled log can explain a bad run."""
+        """Write the environment the game got, and the GPUs Nadare knows about.
+
+        A bundled log can then explain a bad run. The ``gpu available`` line lists
+        every GPU the probe found and says who picks the device: it is not a claim
+        about which one the game uses (the ``renderer`` line records that, #1984).
+        """
         profile_env = profile_setting(self.ctx.profile, "extra_env")
         wanted = set(profile_env) if isinstance(profile_env, dict) else set()
         wanted.update(self.launch_extra_env())
@@ -296,18 +327,7 @@ class LaunchingMixin:
         # The whole line goes through _redacted: a value from extra_env may be a launch secret.
         self.info(self._redacted(f"env: {pairs}".rstrip()))
         info = graphics.vulkan_info()
-        if not info.available:
-            self.info("gpu: Vulkan unavailable")
-            return
-        parts = [info.device] if info.device else []
-        details = []
-        if info.driver:
-            details.append(info.driver)
-        if info.api_version:
-            details.append(f"Vulkan {info.api_version}")
-        if details:
-            parts.append(f"({', '.join(details)})")
-        self.info(f"gpu: {' '.join(parts) or 'Vulkan available'}")
+        self.info(self._redacted(f"gpu available: {graphics.gpu_available_text(info, env)}"))
 
     def _direct_argv(self, target: Path) -> list[str]:
         """The program and arguments handed to umu-run for a direct launch."""
@@ -350,6 +370,7 @@ class LaunchingMixin:
             if note:
                 self.info(note)
             self._watch = runtimewatch.RuntimeWatch()  # this launch's output only
+            self._begin_fast_exit_watch(target.parent)
             self._launch_started = time.monotonic()
             probe = self._renderer_probe().start()
             try:
@@ -509,8 +530,17 @@ class LaunchingMixin:
         requested = graphics.renderer_choice(self.ctx.profile)
         api = "Vulkan (DXVK)" if renderer == "vulkan" else "OpenGL (WineD3D)"
         source = f", requested {requested}" if requested == "auto" else ""
+        # Which copy ran and who checked it (#2165): Nadare's own, Steam's or a named folder.
+        where = f" from {runners.describe_runner(proton)}" if proton else ""
+        dropped = runners.dropped_steam_runner(self.ctx.profile)
+        instead = (
+            f" (the game was set to Steam's {dropped}, which Nadare no longer uses; "
+            "running on Default instead)"
+            if dropped
+            else ""
+        )
         return (
-            f"runner: {runner or kind}, display: {display}, "
+            f"runner: {runner or kind}{where}{instead}, display: {display}, "
             f"display from: {self._display_source()}, renderer: {api}{source}"
         )
 
@@ -595,6 +625,7 @@ class LaunchingMixin:
             ]
 
         env.update(graphics.renderer_env(self.ctx.profile, kind=kind, environ=env))
+        graphics.apply_env(env, self.ctx, report=self.info)
         if self.dxvk_config and "DXVK_CONFIG" not in env:
             env["DXVK_CONFIG"] = self.dxvk_config  # profile extra_env still wins
         monitors.apply_env(env, self.ctx)
@@ -613,6 +644,10 @@ class LaunchingMixin:
         process.apply_extra_env(env, extra_env, reserved=process.LAUNCH_RESERVED_ENV)
         # After the profile's Environment, so a value the user set is kept.
         protoncmd.play_speedups(env, prefix, proton=kind == "proton", info=self.info)
+        if kind == "proton":
+            protoncmd.hoyo_timeout_fix(
+                env, kind=getattr(self, "kind", None), runner=proton, info=self.info
+            )
         shadercache.log_caches(
             self.ctx.name, prefix, env, lambda line: self.info(self._redacted(line)),
             sandboxed=sandboxed,
@@ -1059,6 +1094,7 @@ class LaunchingMixin:
         self._launch_started = time.monotonic()
         try:
             argv, env, target = self.build_launch()
+            self._begin_fast_exit_watch(target.parent)
             self._record_polite_stop(
                 argv, env, 1 + len(self._extra_args("launch_args"))
             )
@@ -1093,6 +1129,27 @@ class LaunchingMixin:
             self._stop_link_relay()
         return 0 if closed.is_set() else self._checked_launch_exit(code)
 
+    def _begin_fast_exit_watch(self, folder: Path) -> None:
+        """Note this game's start-crash files before the launch (#1956)."""
+        artifacts = self.fast_exit_artifacts
+        self._fast_exit_watch = (
+            (folder, fastexit.snapshot(folder, artifacts)) if artifacts else None
+        )
+
+    def _report_fast_exit(self) -> None:
+        """Say what to try when the game died at start and left a known file (#1956)."""
+        watch = getattr(self, "_fast_exit_watch", None)
+        self._fast_exit_watch = None
+        if watch is None:
+            return
+        started = getattr(self, "_launch_started", None)
+        if started is None:
+            return
+        folder, before = watch
+        ran = time.monotonic() - started
+        for hint in fastexit.hints(folder, self.fast_exit_artifacts, before, ran=ran):
+            self.ctx.emit(Event("status", hint))
+
     def _checked_launch_exit(self, code: int) -> int:
         """``code``, unless the output showed the runtime failed: then say why.
 
@@ -1102,6 +1159,7 @@ class LaunchingMixin:
         line came from a helper the game started, not from the start itself: the hint is shown,
         but the launch is not reported as failed.
         """
+        self._report_fast_exit()
         watch = self._watch
         if (
             watch.userns_blocked

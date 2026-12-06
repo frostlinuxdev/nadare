@@ -26,6 +26,7 @@ EXPECTED = {
     "media_file", "kuro_token", "repo", "mode", "size", "release", "data_dir", "logs_dir",
     "desktop_dir", "cache", "adopt", "force_update", "purge_cache", "uninstall_all",
     "wine_binary", "umu_binary", "sandbox_share_pid", "sandbox_host_tmp", "stop_grace_seconds",
+    "sandbox_read_only", "sandbox_bind", "sandbox_symlinks", "sandbox_tmpfs",
 }  # fmt: skip
 
 

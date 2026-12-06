@@ -22,11 +22,10 @@ from __future__ import annotations
 import json
 import os
 import stat
-import tempfile
 import threading
 from pathlib import Path
 
-from . import paths
+from . import atomicfile, paths, sealed
 
 SERVICE = "nadare-launcher"
 
@@ -151,6 +150,7 @@ class SecretStore:
         allow_fallback: bool = True,
         kind: str = LEGACY_KIND,
         legacy_fallback: bool = True,
+        sealed: bool = False,
     ) -> None:
         self._keyring = _keyring_module()
         self._path = path or (paths.config_dir() / FALLBACK_NAME)
@@ -161,13 +161,17 @@ class SecretStore:
         #: Also read and delete the unscoped ``token:`` id. Off for a consumer that never wrote
         #: it: that id is the CZN login's current one, and must not be touched from outside (#960).
         self._legacy_fallback = legacy_fallback
+        #: Also keep a copy sealed by ``systemd-creds`` and read it first: in Steam's Gaming
+        #: Mode the keyring cannot be unlocked, and only that copy opens there (#2279).
+        self.sealed = bool(sealed)
         self._lock = threading.Lock()
         self._warned = False
 
     # ---- capability --------------------------------------------------------
     @property
     def secure(self) -> bool:
-        return self._keyring is not None
+        # Without a keyring, a sealed copy alone keeps a login only where sealing works.
+        return self._keyring is not None or (self.sealed and sealed.available())
 
     @property
     def available(self) -> bool:
@@ -260,22 +264,27 @@ class SecretStore:
         _log().warning("tightened %s permissions to 0600 (was %s)", self._path, oct(mode))
 
     def _save_file(self, data: dict[str, str]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(self._path.parent), prefix=".secrets-", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, indent=2, sort_keys=True)
-                fh.write("\n")
-            os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)  # 0600
-            os.replace(tmp, self._path)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+        text = json.dumps(data, indent=2, sort_keys=True) + "\n"
+        atomicfile.write(self._path, text, mode=0o600, make_parent=True)
 
     # ---- public API --------------------------------------------------------
     def get(self, profile: str) -> str | None:
+        if self.sealed:
+            account = self._account(profile)
+            value = sealed.unseal(account)
+            if value is not None:
+                return value
+            if self._keyring is None:
+                return None
+            value = self._get(profile)
+            if value is not None:
+                sealed.seal(account, value)  # saved before #2279: Gaming Mode can read it next
+            return value
+        return self._get(profile)
+
+    def _get(self, profile: str) -> str | None:
         accounts = self._accounts(profile)
-        if self.secure:
+        if self._keyring is not None:
             # With no default collection nothing was ever saved, and get_password would create
             # it first: gcr's "Choose password for new keyring" dialog, blocking a status read
             # until it is answered (#1419). Only a proven absence skips the read.
@@ -301,6 +310,9 @@ class SecretStore:
             self.delete(profile)
             return
         account = self._account(profile)
+        if self.sealed:
+            self._set_sealed(account, token)
+            return
         if self.secure:
             self._kset(account, token)
             return
@@ -312,9 +324,37 @@ class SecretStore:
             data[account] = token
             self._save_file(data)
 
+    def _set_sealed(self, account: str, token: str) -> None:
+        from . import steamdeck  # not at import time: it reads the config module
+
+        kept = sealed.seal(account, token)
+        if not kept:
+            # A token that changes on every use (CZN) makes an older sealed copy dead, and it is
+            # read before the keyring: drop it so the keyring's new value is the one read.
+            try:
+                sealed.remove(account)
+            except OSError as exc:
+                raise SecretStoreError(f"cannot remove the older sealed copy: {exc}") from exc
+        if self._keyring is None or (kept and steamdeck.in_game_mode()):
+            # In Gaming Mode a keyring write may wait on an unlock prompt nobody can see.
+            if not kept:
+                raise SecretStoreError("no keyring available and this machine cannot seal")
+            return
+        try:
+            self._kset(account, token)
+        except SecretStoreError:
+            if not kept:
+                raise
+            _log().info("keyring write failed; the sealed copy holds the login")
+
     def delete(self, profile: str) -> None:
+        if self.sealed:
+            try:
+                sealed.remove(self._account(profile))
+            except OSError as exc:
+                raise SecretStoreError(f"cannot remove the sealed copy: {exc}") from exc
         accounts = self._accounts(profile)
-        if self.secure:
+        if self._keyring is not None:
             # With no default collection there is nothing to delete, and any
             # keyring call would create it (and pop a password dialog) first.
             if default_collection_exists() is False:

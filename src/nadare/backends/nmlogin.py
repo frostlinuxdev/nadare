@@ -20,7 +20,7 @@ import time
 import webbrowser
 from typing import Any
 
-from ..core import netmarble, signin_helper
+from ..core import netmarble, signin_helper, steamdeck
 from ..core.backends import BackendError
 from ..core.events import Cancelled, Event
 from ..core.netmarble import Session
@@ -39,6 +39,11 @@ KEYRING_NOTICE = (
 _LOCK = threading.Lock()
 #: Sessions signed in during this process, by profile name.
 _LIVE: dict[str, Session] = {}
+#: Google and Apple sign-in go through a browser, which Steam's Gaming Mode may not show (#2279).
+GAME_MODE_HINT = (
+    "In Gaming Mode, Google and Apple sign-in may open a browser you cannot see. If that "
+    "happens, sign in once in Desktop Mode with Remember me on; Gaming Mode then uses that login."
+)
 #: Keyring reads, once per process (``status()`` polls; the keyring must not).
 _CACHE: dict[str, Session | None] = {}
 #: Bumped whenever a profile's saved login is wiped, so a save that was already running can tell
@@ -48,7 +53,8 @@ _WIPES: dict[str, int] = {}
 
 def _store() -> SecretStore:
     """Token storage that refuses the plaintext fallback."""
-    return SecretStore(allow_fallback=False, kind="netmarble", legacy_fallback=False)
+    # The sealed copy lets a login remembered in Desktop Mode open in Gaming Mode (#2279).
+    return SecretStore(allow_fallback=False, kind="netmarble", legacy_fallback=False, sealed=True)
 
 
 def _encode(session: Session) -> str:
@@ -281,6 +287,8 @@ class NetmarbleLoginMixin:
     def login(self) -> None:
         device_key = self._device_key()
         language = str(getattr(self.ctx.config, "data", {}).get("language") or "en")
+        if steamdeck.in_game_mode():
+            self.ctx.emit(Event("status", GAME_MODE_HINT))
         token = self._login_in_window(device_key, language)
         if token is None:
             token = self._login_by_paste(device_key, language)

@@ -11,7 +11,6 @@ import json
 import logging
 import os
 import re
-import tempfile
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -19,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core import (
+    atomicfile,
     paths,
 )
 from ...core.backends import (
@@ -72,19 +72,11 @@ class VersionsMixin:
         whatever a symlink there points at; a fresh sibling file moved over the name replaces the
         link itself (#964).
         """
-        marker = self._install_marker_path()
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix=marker.name + ".", dir=marker.parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write("sync in progress\n")
-                if update is not None:
-                    old, new = (_marker_version(part) for part in update)
-                    handle.write(f"update from {old} to {new}\n")
-            os.replace(name, marker)
-        except BaseException:
-            Path(name).unlink(missing_ok=True)
-            raise
+        text = "sync in progress\n"
+        if update is not None:
+            old, new = (_marker_version(part) for part in update)
+            text += f"update from {old} to {new}\n"
+        atomicfile.write(self._install_marker_path(), text, mode=0o600, make_parent=True)
 
     def _install_incomplete(self) -> bool:
         return self._install_marker_path().is_file()

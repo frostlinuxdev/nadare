@@ -1,0 +1,41 @@
+{
+  "notices": [
+    {
+      "id": "endfield-2026-10",
+      "text": "Arknights: Endfield installs are failing right now; a fix is coming.",
+      "severity": "warn",
+      "below": "0.1.0b23",
+      "kinds": ["direct-endfield"],
+      "added": "2026-10-11",
+      "link": "https://github.com/frostlinuxdev/nadare/issues/1"
+    },
+    {
+      "id": "next-2026-11",
+      "text": "Please update Nadare; this build is getting old.",
+      "severity": "info",
+      "below": "0.1.0b40",
+      "added": "2026-11-02"
+    },
+    {
+      "id": "wuwa-2026-09",
+      "text": "Wuthering Waves needs a newer runner.",
+      "severity": "block",
+      "kinds": ["direct-wuwa"],
+      "added": "2026-09-20"
+    },
+    {
+      "id": "czn-2026-11",
+      "text": "Chaos Zero Nightmare login is broken.",
+      "severity": "warn",
+      "kinds": ["stove-czn"]
+    },
+    {
+      "id": "equal-2026-11",
+      "text": "This build is no longer supported.",
+      "severity": "warn",
+      "below": "0.1.0b31",
+      "kinds": ["direct-bd2"],
+      "added": "2026-11-20"
+    }
+  ]
+}

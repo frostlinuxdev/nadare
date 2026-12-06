@@ -198,7 +198,8 @@ def _only_this_user_controls(path: Path) -> bool:
 
 
 def _index_document() -> Any:
-    return indexfetch.fetch_json(INDEX_DOC, validate=_looks_like_release_doc).data
+    # The whole result: whether it came from the saved copy changes what a mismatch means.
+    return indexfetch.fetch_json(INDEX_DOC, validate=_looks_like_release_doc)
 
 
 def _looks_like_release_doc(data: Any) -> bool:
@@ -227,23 +228,27 @@ def _fetch_sums(url: str) -> str:
     return data.decode("utf-8", "replace")
 
 
-def _index_hash(info: UpdateInfo, fetch_index: Callable[[], Any]) -> str | None:
+def _index_hash(info: UpdateInfo, fetch_index: Callable[[], Any]) -> tuple[str | None, bool]:
+    """The index's hash for this release, and whether it came from the saved copy."""
     try:
         doc = fetch_index()
     except Exception as exc:  # noqa: BLE001 - the release sums can still answer
         log.debug("self-update: the index is unavailable: %s", exc)
-        return None
+        return None, False
+    from_cache = False
+    if isinstance(doc, indexfetch.IndexResult):
+        doc, from_cache = doc.data, doc.from_cache
     if not isinstance(doc, dict):
-        return None
+        return None, from_cache
     releases = doc.get("releases")
     entry = releases.get(info.version) if isinstance(releases, dict) else None
     entry = entry.get("x86_64") if isinstance(entry, dict) else None
     if not isinstance(entry, dict):
-        return None
+        return None, from_cache
     value = entry.get("sha256")
     if not isinstance(value, str) or not _SHA256.fullmatch(value):
         raise SelfUpdateError("the Nadare index lists a malformed checksum for this release")
-    return value.lower()
+    return value.lower(), from_cache
 
 
 def _sums_hash(filename: str, text: str) -> str | None:
@@ -269,7 +274,7 @@ def expected_sha256(
     urls = asset_urls(info)
     if urls is None:
         raise SelfUpdateError("this release cannot be updated in place")
-    indexed = _index_hash(info, fetch_index or _index_document)
+    indexed, from_cache = _index_hash(info, fetch_index or _index_document)
     if not indexed:
         raise SelfUpdateError(
             "no checksum is published in the Nadare index for this release yet (or the index "
@@ -281,6 +286,13 @@ def expected_sha256(
     except Exception as exc:  # noqa: BLE001 - the cross-check is best effort
         log.debug("self-update: could not read %s: %s", urls.sums, exc)
         listed = None
+    if listed and indexed != listed and from_cache:
+        # Only the saved copy of the index was reachable; it can be up to 30 days old, so a
+        # difference says nothing about the download (audit 11-30 P08 F3, #2015).
+        raise SelfUpdateError(
+            "the Nadare index could not be reached and its saved copy is out of date for this "
+            "release; the update was not downloaded. Try again later"
+        )
     if listed and indexed != listed:
         raise SelfUpdateError(
             "the release checksums disagree with the Nadare index; the update was not downloaded"
@@ -308,7 +320,9 @@ def download_verified(
             redirect_allowed=allowed,
             emit=emit,
             cancel=cancel,
-            resume=False,
+            # A dropped connection continues where it stopped; a .part that does not match the
+            # hash is dropped and fetched again by download() (audit 11-30 P08 F4, #2015).
+            resume=True,
         )
     except download.IntegrityError as exc:
         raise download.IntegrityError(
@@ -317,6 +331,30 @@ def download_verified(
         ) from exc
     os.chmod(dest, 0o755)
     return dest
+
+
+#: The partial download of a release AppImage, as the update flow names it beside the AppImage.
+_PART_NAME = re.compile(r"\.Nadare-[^/]*-x86_64\.AppImage\.download\.part")
+
+
+def drop_other_parts(folder: Path, keep: Path) -> None:
+    """Remove other releases' partial downloads in ``folder``; ``keep`` is the current one.
+
+    A failed download keeps its ``.part`` so the next try resumes; one for a release that was
+    skipped would otherwise stay forever. Only regular files with that exact name shape go.
+    """
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return
+    for entry in entries:
+        if entry.name == keep.name or not _PART_NAME.fullmatch(entry.name):
+            continue
+        try:
+            if entry.is_file(follow_symlinks=False):
+                os.unlink(entry.path)
+        except OSError:
+            pass
 
 
 def verify_signature(urls: AssetUrls, path: Path) -> None:
@@ -466,15 +504,12 @@ def _cleanup_recorded(running: Path) -> None:
 
 
 def cleanup_previous(running: Path) -> None:
-    """Delete the kept ``*.previous`` copy of an older version once the new one has started."""
-    keep = running.name + BACKUP_SUFFIX
+    """Delete the kept ``*.previous`` copy of an older version once the new one has started.
+
+    Only the backup the update's receipt names goes; any other ``*.previous`` in the folder is
+    not this update's to remove (audit 11-30 P08 F5, #2015).
+    """
     _cleanup_recorded(running)
-    for old in running.parent.glob("Nadare-*.AppImage" + BACKUP_SUFFIX):
-        if old.name != keep:
-            try:
-                old.unlink()
-            except OSError:
-                log.debug("self-update: could not remove %s", old)
 
 
 #: What the restart helper runs: wait (at most 30 s) for the old process to exit, then start

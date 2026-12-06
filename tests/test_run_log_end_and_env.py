@@ -139,5 +139,5 @@ def test_a_launch_logs_the_gpu_and_driver(tmp_path, quiet_launch, monkeypatch):
     monkeypatch.setattr(graphics, "vulkan_info", lambda **_k: info)
     backend, events = _nikke(tmp_path, secure_mode=False)
     backend.launch()
-    gpu = [m for m in _messages(events) if m.startswith("gpu: ")]
+    gpu = [m for m in _messages(events) if m.startswith("gpu available: ")]
     assert gpu and "RX 7800 XT" in gpu[0] and "radv" in gpu[0]

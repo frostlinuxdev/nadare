@@ -329,7 +329,9 @@ def test_the_hoyo_games_are_published_unless_hidden(pi, monkeypatch):
     from nadare.core import directkinds as dk
 
     monkeypatch.delenv("NADARE_HIDE_HOYO", raising=False)
-    assert {k.removeprefix("direct-") for k in dk.HOYO_KINDS} <= set(pi.default_catalog_games())
+    assert {
+        k.removeprefix("direct-") for k in dk.HOYO_KINDS - dk.HELD_BACK_KINDS
+    } <= set(pi.default_catalog_games())
     monkeypatch.setenv("NADARE_HIDE_HOYO", "1")
     assert not {k.removeprefix("direct-") for k in dk.HOYO_KINDS} & set(pi.default_catalog_games())
 

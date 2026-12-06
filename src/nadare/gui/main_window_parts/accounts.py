@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
 from ...core import backends as core_backends
 from ...core import (
     gamesandbox,
+    graphicsapi,
     secrets,
 )
 from ...core.backends import (
@@ -27,6 +28,7 @@ from ...core.backends import (
     supports_remember_me,
     supports_sandbox,
 )
+from .. import i18n
 from ..workers import CallTask
 
 log = logging.getLogger("nadare.gui.main_window")
@@ -102,6 +104,38 @@ class AccountsMixin:
                     data.pop("secure_mode", None)
             self._sync_sandbox(profile)
             QMessageBox.critical(self, "Sandbox", f"Could not save config: {exc}")
+
+    def _sync_graphics_api(self, profile: str) -> None:
+        """Show the page's Graphics API choice for ``profile`` as saved (#2219)."""
+        data = self.config.profiles.get(profile) or {}
+        kind = str(data.get("backend") or "")
+        value = data.get("graphics_api", graphicsapi.AUTOMATIC)
+        self.game.set_graphics_api(graphicsapi.page_choices(kind), str(value))
+
+    def _on_graphics_api_chosen(self, value: str) -> None:
+        """The page's Graphics API choice; the setting is the same one Settings shows."""
+        profile = self._current_profile
+        data = self.config.profiles.get(profile)
+        kind = str((data or {}).get("backend") or "")
+        offered = {choice for _label, choice in graphicsapi.page_choices(kind)}
+        if not data or value not in offered:
+            return
+        had_value = "graphics_api" in data
+        previous = data.get("graphics_api")
+        if had_value and previous == value:
+            return
+        try:
+            with self.config.locked():
+                data["graphics_api"] = value
+                self.config.save()
+        except OSError as exc:
+            with self.config.locked():
+                if had_value:
+                    data["graphics_api"] = previous
+                else:
+                    data.pop("graphics_api", None)
+            self._sync_graphics_api(profile)
+            QMessageBox.critical(self, i18n.tr("Graphics API"), f"Could not save config: {exc}")
 
     def _sync_remember(self, profile: str) -> None:
         """Apply the Remember me flag immediately (turning it off forgets the login)."""

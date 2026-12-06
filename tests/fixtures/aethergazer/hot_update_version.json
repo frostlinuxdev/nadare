@@ -1,0 +1,24 @@
+{
+  "errorCode": "0",
+  "data": {
+    "createDate": 1796228535730,
+    "modifyDate": 1796228535730,
+    "sortWeight": 0,
+    "type": "noInstall",
+    "version": "211",
+    "versionName": "v2.23.211",
+    "matchedAppVersion": "293",
+    "forceUpdate": false,
+    "forceUpdateVersion": 0,
+    "fileSize": 0,
+    "disDate": 1796035692000,
+    "downloadUrl": "https://skzy-us-download-ali.yongshigame.com/pc/resources/;https://skzy-us-download.aethergazer.com/pc/resources/",
+    "extraData": "{\"assethash\":\"assethash_en_293_211_212d82435217a2897864fdd5ab5e632e.bytes\"}",
+    "platformType": "pc",
+    "enableWhiteList": false,
+    "enableFullPub": true,
+    "enableGrayPub": false,
+    "assethash": "assethash_en_293_211_212d82435217a2897864fdd5ab5e632e.bytes",
+    "batchId": "0"
+  }
+}

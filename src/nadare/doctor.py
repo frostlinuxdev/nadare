@@ -136,6 +136,14 @@ def _print_sandbox_status() -> None:
         print("Sandbox: unavailable, bubblewrap is not installed and no game runtime yet")
 
 
+def _print_sandbox_paths(config: Config) -> None:
+    """Each Sandboxed game's own extra paths (#1955), and whether its launch uses each one."""
+    from .core import sandboxreport
+
+    for line in sandboxreport.extra_lines(sandboxreport.extra_paths(config.profiles)):
+        print(line)
+
+
 def _print_steam_runtime_info() -> None:
     """Save the Steam Runtime's own report and name the file (#1944).
 
@@ -177,6 +185,16 @@ def _run_doctor(config: Config, args: argparse.Namespace | None = None) -> int:
         print("verdict: ready to install and play (the lines below are details)")
     print(body.getvalue(), end="")
     return code
+
+
+def _steam_runners_line() -> str | None:
+    """Steam's Proton builds on this machine, which Nadare does not list or use (#2242)."""
+    from .core import runners
+
+    names = sorted(path.name for path in runners.steam_runners())
+    if not names:
+        return None
+    return "steam runners (not used by Nadare): " + ", ".join(names)
 
 
 def _doctor_report(
@@ -414,6 +432,7 @@ def _doctor_report(
             for line in userns.install_command().splitlines():
                 print(f"    {line}")
     _print_sandbox_status()
+    _print_sandbox_paths(config)
     _print_steam_runtime_info()
     print(fdlimit.ntsync_line())
     print(fdlimit.nofile_line())
@@ -451,6 +470,9 @@ def _doctor_report(
     if bool(getattr(args, "tls", False)):
         _print_tls_diagnosis()
 
+    steam_line = _steam_runners_line()
+    if steam_line:
+        print(steam_line)
     found = runners.all_runners()
     if not found:
         print("runners: none found")

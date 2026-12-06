@@ -353,10 +353,6 @@ def _wm_state(lib: Any, display: int, window: int, atom: int) -> int | None:
         lib.XFree(data)
 
 
-def _viewable(lib: Any, display: int, window: int, wm_state_atom: int) -> bool:
-    return _viewable_size(lib, display, window, wm_state_atom)[0]
-
-
 def _viewable_size(
     lib: Any, display: int, window: int, wm_state_atom: int
 ) -> tuple[bool, tuple[int, int]]:

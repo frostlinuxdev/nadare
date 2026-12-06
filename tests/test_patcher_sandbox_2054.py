@@ -2,8 +2,8 @@
 """#2054: torikushiii's patcher runs in the Sandbox with no network.
 
 The patcher only rewrites game files from the data inside its own exe: it needs the game folder
-and the prefix (its backups), nothing of the home folder and no network. It is sandboxed even
-though Azur's own Sandbox switch is off by default (#2045 is about the game's downloader).
+and the prefix (its backups), nothing of the home folder and no network. It is sandboxed
+whatever Azur's own Sandbox switch says.
 """
 
 from __future__ import annotations

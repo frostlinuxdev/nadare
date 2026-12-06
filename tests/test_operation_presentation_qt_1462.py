@@ -109,3 +109,40 @@ def test_removed_profile_does_not_retain_operation_replay(window):
     win._on_event("alpha", Event("log", "old profile"))
     win._on_game_removed("alpha", SimpleNamespace(profile_kept=False, warnings=[]))
     assert win._operations.view("alpha").events == ()
+
+
+def test_removal_callbacks_ignore_closing_or_deleted_window_2268(window, monkeypatch):
+    """Late removal CallTask callbacks must not run on a closing or deleted MainWindow (#2268)."""
+    from types import SimpleNamespace
+
+    from PyQt6.QtWidgets import QMessageBox
+
+    from nadare.gui.main_window_parts import removal as removal_part
+
+    win, _app = window
+    dialogs = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: dialogs.append(("w", a)))
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a, **k: dialogs.append(("c", a)))
+
+    win._closing = True
+    win._on_game_removed("alpha", SimpleNamespace(profile_kept=False, warnings=["w"]))
+    win._on_remove_failed("alpha", "boom")
+    assert dialogs == []
+    assert "alpha" in win.config.profiles
+
+    win._closing = False
+    monkeypatch.setattr(removal_part.sip, "isdeleted", lambda _obj: True)
+    win._on_game_removed("alpha", SimpleNamespace(profile_kept=False, warnings=["w"]))
+    win._on_remove_failed("alpha", "boom")
+    assert dialogs == []
+    assert "alpha" in win.config.profiles
+
+
+def test_removal_callback_still_completes_while_window_is_open_2268(window):
+    """Neighbour: _on_game_removed still removes the profile when the window is open (#2268)."""
+    from types import SimpleNamespace
+
+    win, _app = window
+    assert not win._closing
+    win._on_game_removed("alpha", SimpleNamespace(profile_kept=False, warnings=[]))
+    assert "alpha" not in win.config.profiles

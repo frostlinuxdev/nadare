@@ -65,6 +65,27 @@ def test_every_contacted_domain_is_named_in_privacy_md():
     assert not missing, f"add these hosts to PRIVACY.md: {missing}"
 
 
+def _section(title: str) -> str:
+    """The body of the ``## title`` section, up to the next ``## `` heading."""
+    marker = f"\n## {title}\n"
+    start = PRIVACY.find(marker)
+    assert start != -1, f"PRIVACY.md has no '## {title}' section"
+    body = PRIVACY[start + len(marker) :]
+    end = body.find("\n## ")
+    return body if end == -1 else body[:end]
+
+
+def test_the_short_version_comes_first_and_fits_on_a_screen():
+    """The reader gets the plain answer in 5-8 lines before any detail (#2071)."""
+    first_heading = PRIVACY.find("\n## ")
+    assert PRIVACY[first_heading:].startswith("\n## The short version\n")
+    lines = [line for line in _section("The short version").splitlines() if line.startswith("- ")]
+    assert 5 <= len(lines) <= 8, f"the short version has {len(lines)} lines"
+    text = " ".join(" ".join(lines).split())
+    for topic in ("telemetry", "update check", "notices", "install", "sign in"):
+        assert topic in text, f"the short version does not mention {topic}"
+
+
 def test_the_six_wrong_statements_are_gone():
     text = " ".join(PRIVACY.split())
     assert "sends nothing about you to anyone" not in text

@@ -486,9 +486,10 @@ def test_a_cancelled_token_in_this_thread_does_not_stop_a_worker_thread(monkeypa
         try:
             sources.default_fetch(URL)
         except BaseException as exc:
+            seen["outcome"] = "raised"
             seen["exc"] = exc
         else:
-            seen["outcome"] = "ok"
+            seen["outcome"] = "returned"
 
     def get(url, **kwargs):
         raise download.DownloadError(f"cannot reach {url}: timed out")
@@ -500,4 +501,6 @@ def test_a_cancelled_token_in_this_thread_does_not_stop_a_worker_thread(monkeypa
         worker = threading.Thread(target=fetch)
         worker.start()
         worker.join()
+    assert seen.get("outcome") == "raised", f"worker got {seen!r}"
+    assert not isinstance(seen.get("exc"), Cancelled), f"the worker was stopped: {seen!r}"
     assert isinstance(seen.get("exc"), directdl.DirectError), f"worker got {seen!r}"

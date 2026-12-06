@@ -11,7 +11,13 @@ from nadare.core.backends import get
 
 #: The modules that hold the game backends split out of direct.py (#1601).
 GAME_MODULES = (
-    "direct_bpsr", "direct_games", "direct_r1999", "direct_strinova", "direct_tof", "direct_wuwa",
+    "direct_bpsr",
+    "direct_games",
+    "direct_petit_planet",
+    "direct_r1999",
+    "direct_strinova",
+    "direct_tof",
+    "direct_wuwa",
 )
 
 
@@ -81,9 +87,10 @@ def test_both_module_import_orders_work():
         "names = direct._GAME_EXPORTS; "
         "missing = [n for n in names if n not in vars(direct)]; "
         "assert not missing, missing; "
-        "from nadare.backends import direct_bpsr, direct_games, direct_r1999, direct_strinova, "
-        "direct_tof, direct_wuwa; "
-        "mods = {'direct_games': direct_games, 'direct_wuwa': direct_wuwa, "
+        "from nadare.backends import direct_bpsr, direct_games, direct_petit_planet, "
+        "direct_r1999, direct_strinova, direct_tof, direct_wuwa; "
+        "mods = {'direct_games': direct_games, 'direct_petit_planet': direct_petit_planet, "
+        "'direct_wuwa': direct_wuwa, "
         "'direct_tof': direct_tof, 'direct_r1999': direct_r1999, "
         "'direct_strinova': direct_strinova, 'direct_bpsr': direct_bpsr}; "
         "assert all(vars(direct)[n] is getattr(mods[h], n) for n, h in names.items()); "

@@ -742,3 +742,24 @@ def test_without_a_yes_nothing_is_downloaded(tmp_path, store, monkeypatch, sign_
     b = make_backend(tmp_path)
     b.login()
     assert b.status().data["logged_in"] is True
+
+
+def test_gaming_mode_says_how_to_sign_in_with_google(tmp_path, store, sign_in, monkeypatch):
+    """Google and Apple hand off to a browser Gaming Mode may not show (#2279)."""
+    from nadare.core import steamdeck
+
+    sign_in(make_jwt())
+    monkeypatch.setattr(steamdeck, "in_game_mode", lambda environ=None: True)
+    b = make_backend(tmp_path)
+    b.login()
+    assert any(e.kind == "status" and "Desktop Mode" in e.message for e in b.events)
+
+
+def test_the_desktop_gets_no_gaming_mode_hint(tmp_path, store, sign_in, monkeypatch):
+    from nadare.core import steamdeck
+
+    sign_in(make_jwt())
+    monkeypatch.setattr(steamdeck, "in_game_mode", lambda environ=None: False)
+    b = make_backend(tmp_path)
+    b.login()
+    assert not any("Desktop Mode" in e.message for e in b.events)

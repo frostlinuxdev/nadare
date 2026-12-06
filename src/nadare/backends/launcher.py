@@ -1550,38 +1550,41 @@ class NikkeBackend(LauncherBackend):
         )
         process.apply_first_frame_env(env)  # the game command, not the sign-in helper
         argv, env = self._secure_wrap(argv, env)  # the game, like a launcher launch
-        # After the wrap, so a Sandbox that was skipped records the unsandboxed game it is.
-        self._record_polite_stop(argv, env, len(sail))
-        self.ctx.emit(Event("step", f"{self.display_name}: launching the game"))
-        self.ctx.emit(Event("log", self._runtime_note(), data=self._runner_facts()))
-        self._log_launch_details(env)
-        _renderer, note = graphics.effective_renderer(self.ctx.profile)
-        if note:
-            self.info(note)
-        self._game_started = time.monotonic()
-        probe = self._renderer_probe().start()
-        # Only nikke.exe means the game is up: the Sail host runs first. The launch's
-        # "game_running" is what the sidebar and library show as Playing (2026-11-20).
-        game = ProcessQuery(prefix=str(prefix), names=("nikke.exe",), require_name=True)
         try:
-            with self._run_lock(), self._game_process_watch(game):
-                self._begin_game_output()
-                try:
-                    code = stream(
-                        argv,
-                        env,
-                        on_line=self._on_game_line,
-                        cancel=self.ctx.cancel,
-                        before_stop=self._ask_game_to_close,
-                    )
-                finally:
-                    self._end_game_output()
+            # After the wrap, so a Sandbox that was skipped records the unsandboxed game it is.
+            self._record_polite_stop(argv, env, len(sail))
+            self.ctx.emit(Event("step", f"{self.display_name}: launching the game"))
+            self.ctx.emit(Event("log", self._runtime_note(), data=self._runner_facts()))
+            self._log_launch_details(env)
+            _renderer, note = graphics.effective_renderer(self.ctx.profile)
+            if note:
+                self.info(note)
+            self._game_started = time.monotonic()
+            probe = self._renderer_probe().start()
+            # Only nikke.exe means the game is up: the Sail host runs first. The launch's
+            # "game_running" is what the sidebar and library show as Playing (2026-11-20).
+            game = ProcessQuery(prefix=str(prefix), names=("nikke.exe",), require_name=True)
+            try:
+                with self._run_lock(), self._game_process_watch(game):
+                    self._begin_game_output()
+                    try:
+                        code = stream(
+                            argv,
+                            env,
+                            on_line=self._on_game_line,
+                            cancel=self.ctx.cancel,
+                            before_stop=self._ask_game_to_close,
+                        )
+                    finally:
+                        self._end_game_output()
+            finally:
+                probe.stop()
+                probe.join(timeout=1.0)
+                self._renderer = probe.result
+                with contextlib.suppress(OSError):
+                    session.unlink()  # one run's copy; the kept blob is in the profile
         finally:
-            probe.stop()
-            probe.join(timeout=1.0)
-            self._renderer = probe.result
-            with contextlib.suppress(OSError):
-                session.unlink()  # one run's copy; the kept blob is in the profile
+            self._cleanup_sandbox()
         # The helpers are windowless, so their output reaches Nadare only through this file;
         # keep it after every run (which Sail commands the game sent), not only on failure.
         try:
@@ -1702,6 +1705,12 @@ class NikkeBackend(LauncherBackend):
             )
         except (railrepo.RailError, OSError) as exc:
             self._direct_attempt_failed = True
+            # A cut download may have written nikke.exe, which alone cannot tell a complete client:
+            # the marker stays so a launcherless Play finishes it. With no nikke.exe there is
+            # nothing to mistake, and a marker would make every launcherless Play retry this
+            # download before starting the game (audit 11-30 P04 F6, #2015).
+            if not os.path.lexists(self._client_exe()):
+                self._update_marker().unlink(missing_ok=True)
             self.info(f"direct game client download not available ({exc}); using the installer")
             return False
         self._update_marker().unlink(missing_ok=True)
@@ -1774,34 +1783,37 @@ class NikkeBackend(LauncherBackend):
             command = [str(loader), *command]
         argv, env = self._prefix_command(command, sandboxed=self.secure_mode_enabled())
         argv, env = self._secure_wrap(argv, env, subject="installer", links=False)
-        self.ctx.emit(
-            Event(
-                "step",
-                f"Installing the {self.display_name} launcher "
-                f"(no window, about {human_size(_SILENT_LAUNCHER_BYTES)})",
-            )
-        )
-        self.ctx.emit(
-            Event(
-                "progress",
-                f"{self.display_name} launcher download",
-                data={"indeterminate": True},
-            )
-        )
-        self.info("exec: " + " ".join(shlex.quote(part) for part in argv))
-        stop = threading.Event()
-        # The size before the downloader starts: measured in the thread, a busy machine could
-        # start the watcher after the first files were written and never show any growth.
-        start = _folder_bytes(target)
-        watcher = threading.Thread(
-            target=self._watch_silent_install, args=(target, stop, start), daemon=True
-        )
-        watcher.start()
         try:
-            return _arknights.stream(argv, env, on_line=self._on_line, cancel=self.ctx.cancel)
+            self.ctx.emit(
+                Event(
+                    "step",
+                    f"Installing the {self.display_name} launcher "
+                    f"(no window, about {human_size(_SILENT_LAUNCHER_BYTES)})",
+                )
+            )
+            self.ctx.emit(
+                Event(
+                    "progress",
+                    f"{self.display_name} launcher download",
+                    data={"indeterminate": True},
+                )
+            )
+            self.info("exec: " + " ".join(shlex.quote(part) for part in argv))
+            stop = threading.Event()
+            # The size before the downloader starts: measured in the thread, a busy machine could
+            # start the watcher after the first files were written and never show any growth.
+            start = _folder_bytes(target)
+            watcher = threading.Thread(
+                target=self._watch_silent_install, args=(target, stop, start), daemon=True
+            )
+            watcher.start()
+            try:
+                return _arknights.stream(argv, env, on_line=self._on_line, cancel=self.ctx.cancel)
+            finally:
+                stop.set()
+                watcher.join(timeout=5)
         finally:
-            stop.set()
-            watcher.join(timeout=5)
+            self._cleanup_sandbox()
 
     def _watch_silent_install(self, target: Path, stop: threading.Event, start: int) -> None:
         """Turn the hidden downloader's growing launcher folder into a progress bar (#1000).

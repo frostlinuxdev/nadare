@@ -9,7 +9,7 @@ The GUI forwards these to Qt signals; the CLI prints them.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,7 +22,9 @@ _TOKEN_KEYS = re.compile(
     # start position (quadratic, seconds per line); a real identifier prefix is short.
     r"(?:set-)?cookie|ticket|[a-z]{0,32}sessid|session[-_]?(?:id|key)|"
     # Plain ``secret=`` / ``passwd=`` pairs (#1875 review); not ``pass``, which is in "bypass".
-    r"secret|passwd)"
+    r"secret|passwd|"
+    # SDK sign-in keys that name neither a token nor a session id (#2157).
+    r"auth[-_]?key|login[-_]?key)"
 )
 
 #: A signed or sign-in URL carries its secret in a named query parameter: a CDN or S3
@@ -31,7 +33,12 @@ _TOKEN_KEYS = re.compile(
 _QUERY_SECRET_RE = re.compile(
     r"(?i)((?:[?&]|%3F|%26)"
     r"(?:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|code|state|key|"
-    r"secret|credential|passwd|pwd|device[-_]?key|pf_key|access[-_]?token|auth[-_]?key|sign)"
+    r"secret|credential|passwd|pwd|device[-_]?key|pf_key|access[-_]?token|auth[-_]?key|sign|"
+    # Sign-in parameters and a signed CDN URL's policy and key pair (#2157).
+    r"token|ticket|session|auth|policy|key-pair-id|hdnts|hdnea|"
+    # Alibaba OSS, Google Cloud Storage and Tencent COS signed URLs (#2232).
+    r"ossaccesskeyid|x-oss-signature|x-oss-credential|x-oss-security-token|"
+    r"x-goog-signature|x-goog-credential|q-signature|q-ak|x-cos-security-token)"
     r"(?:=|%3D))"
     r"""((?:(?!%26)[^&#\s"'])+)"""
 )
@@ -64,8 +71,9 @@ _TOKEN_VALUE_RE = re.compile(
     # A quoted value runs to its closing quote (escapes allowed) plus anything glued to it,
     # so a secret that itself contains a quote does not leak its tail.
     # A JSON or repr key is quoted, so one closing quote may sit before the separator (#924).
-    + r"""["']?\s*[:=]\s*((?:(?:Bearer|Basic|Token|Digest)\s+)?"""
-    + r"""(?:"(?:[^"\\]|\\.)*"\S*|'(?:[^'\\]|\\.)*'\S*|\S+))"""
+    # JSON escaped inside another JSON string quotes its keys and values with ``\"`` (#2157).
+    + r"""(?:\\?["'])?\s*[:=]\s*((?:(?:Bearer|Basic|Token|Digest)\s+)?"""
+    + r"""(?:\\"(?:(?!\\")[^\r\n])*\\"|"(?:[^"\\]|\\.)*"\S*|'(?:[^'\\]|\\.)*'\S*|\S+))"""
 )
 
 #: A ``%(name)s`` / ``%(name)-10s`` placeholder must survive masking so that
@@ -108,7 +116,29 @@ _WINE_CRASH_LINE_RE = re.compile(
     r"|^\s*(?:[re]?[a-z]{2}|r\d{1,2}|eflags):[0-9a-fA-F]{4,16}(?:\s|$)"
     r"|^\s*(?:PE(?:-Wine)?|ELF)\s+[0-9a-fA-F]+-[0-9a-fA-F]+\s"
     r"|^0x[0-9a-fA-F]+ \S+\+0x[0-9a-fA-F]+: "
+    # ``wine: Call from <address> to unimplemented function <dll>.<export>, aborting`` (#2164).
+    r"|^wine: Call from (?:0x)?[0-9a-fA-F]+ to "
 )
+
+#: The ``[log] `` kind a run log puts before a backend's line, and the ``+   6.3s `` time before
+#: that: the crash patterns above are anchored to the start of Wine's own line (#2164).
+_RUN_LOG_PREFIX_RE = re.compile(r"(?:\+\s*\d+(?:\.\d+)?s )?(?:\[[a-z_]+\] )?")
+
+#: The DLL and export a Wine line names: the function Wine has no code for, the export a delay
+#: load could not resolve, and the function a debug message comes from
+#: (``0024:err:module:DelayLoadFailureHook``). They say what is missing; they are not secrets
+#: (#2164).
+_WINE_NAME_RE = re.compile(
+    # After "unimplemented function" or "failed to delay load" Wine always names the DLL
+    # first (``win32u.NtUser...``); a bare token there is not kept (#2161).
+    r"(?:(?:unimplemented function |failed to delay load )(?=[\w\-]+\.)"
+    r"|^(?:[0-9a-fA-F]{4}:)?(?:err|warn|fixme|trace):\w+:)([\w.\-]+)"
+)
+
+#: An upper-case environment variable name with at least one ``_`` (``MESA_SHADER_CACHE_DIR``,
+#: ``LD_LIBRARY_PATH``): Wine, Proton and the loader name them, and a value after ``=`` is still
+#: masked on its own. A generated upper-case value (base32, say) has no such parts (#2164).
+_ENV_NAME_RE = re.compile(r"_*[A-Z]+[0-9]{0,3}(?:_+[A-Z]+[0-9]{0,3})+")
 
 #: A hex address, a ``start-end`` module range or a ``module+0xoffset``, as such a line prints it.
 _HEX_ADDRESS_RE = re.compile(
@@ -271,13 +301,37 @@ def mask_traceback(text: str) -> str:
     return "\n".join(out)
 
 
-def _on_wine_crash_line(match: re.Match[str]) -> bool:
-    """True when ``match`` sits on a line Wine prints for a crash (#1724)."""
+def _wine_line(match: re.Match[str]) -> tuple[str, int]:
+    """The line ``match`` sits on without a run log's prefix, and where that text starts."""
     text = match.string
     start = text.rfind("\n", 0, match.start()) + 1
     end = text.find("\n", match.end())
     line = text[start : len(text) if end < 0 else end]
+    skip = _RUN_LOG_PREFIX_RE.match(line)
+    cut = skip.end() if skip else 0
+    return line[cut:], start + cut
+
+
+def _on_wine_crash_line(match: re.Match[str]) -> bool:
+    """True when ``match`` sits on a line Wine prints for a crash (#1724, #2164)."""
+    line, _ = _wine_line(match)
     return bool(_WINE_CRASH_LINE_RE.search(line))
+
+
+def _wine_name_spans(text: str) -> list[tuple[int, int]]:
+    """Where the DLL and export names Wine lines print sit in ``text`` (#2164).
+
+    Found once per text, so masking stays linear however many secret-shaped runs a line holds.
+    """
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for line in text.split("\n"):
+        skip = _RUN_LOG_PREFIX_RE.match(line)
+        cut = skip.end() if skip else 0
+        for name in _WINE_NAME_RE.finditer(line[cut:]):
+            spans.append((start + cut + name.start(1), start + cut + name.end(1)))
+        start += len(line) + 1
+    return spans
 
 
 def mask(text: str) -> str:
@@ -291,7 +345,7 @@ def mask(text: str) -> str:
     ``str.replace`` could.
     """
 
-    def _replace(match: re.Match[str]) -> str:
+    def _replace(match: re.Match[str], names: Sequence[tuple[int, int]] = ()) -> str:
         value = match.group(0)
         if value.startswith("%(") or (
             len(value) < 24
@@ -303,12 +357,19 @@ def mask(text: str) -> str:
             return value
         if _HEX_ADDRESS_RE.fullmatch(value) and _on_wine_crash_line(match):
             return value
+        if any(low <= match.start() and match.end() <= high for low, high in names):
+            return value
+        name, equals, rest = value.partition("=")
+        if _ENV_NAME_RE.fullmatch(name):
+            # The name stays readable; what follows ``=`` is judged on its own (#2164).
+            return name + equals + _SECRET_OR_PLACEHOLDER_RE.sub(_replace, rest)
         return _masked_value(value)
 
     out = _mask_cookies(_USERINFO_RE.sub(f"{_REDACTED}@", _mask_urls_and_jwts(text)))
     out = _TOKEN_VALUE_RE.sub(lambda m: f"{m.group(1)}={_REDACTED}", out)
     out = _mask_flag_values(out)
-    return _SECRET_OR_PLACEHOLDER_RE.sub(_replace, out)
+    names = _wine_name_spans(out)
+    return _SECRET_OR_PLACEHOLDER_RE.sub(lambda match: _replace(match, names), out)
 
 
 def iter_strings(value: Any) -> Iterator[str]:

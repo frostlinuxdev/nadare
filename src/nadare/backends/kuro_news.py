@@ -16,11 +16,20 @@ of launcher/GUI concerns: it returns plain items in the
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ..core.news import NewsError, NewsResult, feed_summary, http_get_json, https_on
+from ..core import maintenance
+from ..core.news import (
+    NEWS_DEADLINE,
+    NewsError,
+    NewsResult,
+    feed_summary,
+    http_get_json,
+    https_on,
+)
 
 WUWA_LIST = (
     "https://hw-media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/json/G152/en/ArticleMenu.json"
@@ -36,6 +45,15 @@ PGR_MAIN = (
 )
 
 WUWA_ARTICLE = "https://wutheringwaves.kurogames.com/en/main/news/detail/{id}"
+#: One article's full body (the list holds only 20 characters of it), read for the
+#: time of a recent maintenance notice (#2155).
+WUWA_ARTICLE_JSON = (
+    "https://hw-media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/json/G152/en/article/{id}.json"
+)
+#: The article GET gets this long, and only while the whole feed is well inside the
+#: news deadline, so a slow CDN costs the maintenance line, never the news.
+ARTICLE_TIMEOUT = 4
+_ARTICLE_BUDGET = NEWS_DEADLINE - ARTICLE_TIMEOUT - 2
 WUWA_SITE = "https://wutheringwaves.kurogames.com/en/main/news"
 PGR_ARTICLE = "https://pgr.kurogame.net/news/{id}"
 PGR_SITE = "https://pgr.kurogame.net/news"
@@ -94,13 +112,53 @@ def _top(value: Any) -> bool:
     return type(value) is int and value == 1
 
 
+def _add_maintenance(
+    items: list[dict[str, Any]],
+    article_json: str,
+    get: Callable[..., Any],
+    now_ms: int,
+    started: float,
+) -> None:
+    """Read the newest recent maintenance notice's body for its window (#2155).
+
+    At most one GET, for a notice posted in the last week. Any failure leaves
+    the items as they are.
+    """
+    recent = [
+        item
+        for item in items
+        if maintenance.is_wuwa_notice(item["title"])
+        and 0 <= now_ms - item["published_at"] <= maintenance.RECENT_MS
+    ]
+    if not recent:
+        return
+    notice = max(recent, key=lambda item: item["published_at"])
+    if time.monotonic() - started > _ARTICLE_BUDGET:
+        return
+    try:
+        payload = get(
+            article_json.format(id=notice["id"]),
+            headers={"Accept": "application/json"},
+            timeout=ARTICLE_TIMEOUT,
+        )
+        body = payload.get("articleContent") if isinstance(payload, dict) else None
+        window = maintenance.parse_wuwa(notice["title"], str(body or ""), notice["published_at"])
+    except Exception:  # noqa: BLE001 - the article is extra; the news must not fail on it
+        return
+    if window is not None:
+        notice["maintenance"] = window.to_dict()
+
+
 def _fetch(
     list_url: str,
     main_url: str,
     article_url: str,
     site_url: str,
     get_json: Callable[..., Any] | None,
+    article_json: str | None = None,
+    now_ms: int | None = None,
 ) -> NewsResult:
+    started = time.monotonic()
     get = get_json or http_get_json
 
     labels: dict[str, str] = {}
@@ -139,6 +197,9 @@ def _fetch(
     seen: set[str] = set()
     items = [item for item in items if not (item["id"] in seen or seen.add(item["id"]))]
     items = items[: MAX_ITEMS - 1 if cover else MAX_ITEMS]
+    if article_json:
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        _add_maintenance(items, article_json, get, now, started)
 
     if cover:
         items.append(
@@ -156,9 +217,13 @@ def _fetch(
     return NewsResult(items=items)
 
 
-def fetch_wuwa_news(get_json: Callable[..., Any] | None = None) -> NewsResult:
-    """Return newest-first Wuthering Waves news."""
-    return _fetch(WUWA_LIST, WUWA_MAIN, WUWA_ARTICLE, WUWA_SITE, get_json)
+def fetch_wuwa_news(
+    get_json: Callable[..., Any] | None = None, *, now_ms: int | None = None
+) -> NewsResult:
+    """Return newest-first Wuthering Waves news, a maintenance window on its notice."""
+    return _fetch(
+        WUWA_LIST, WUWA_MAIN, WUWA_ARTICLE, WUWA_SITE, get_json, WUWA_ARTICLE_JSON, now_ms
+    )
 
 
 def fetch_pgr_news(get_json: Callable[..., Any] | None = None) -> NewsResult:
@@ -167,6 +232,7 @@ def fetch_pgr_news(get_json: Callable[..., Any] | None = None) -> NewsResult:
 
 
 __all__ = [
+    "ARTICLE_TIMEOUT",
     "IMAGE_HOSTS",
     "MAX_ITEMS",
     "PGR_ARTICLE",
@@ -174,6 +240,7 @@ __all__ = [
     "PGR_MAIN",
     "PGR_SITE",
     "WUWA_ARTICLE",
+    "WUWA_ARTICLE_JSON",
     "WUWA_LIST",
     "WUWA_MAIN",
     "WUWA_SITE",

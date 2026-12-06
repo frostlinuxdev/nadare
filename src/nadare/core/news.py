@@ -36,7 +36,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .. import __version__
-from . import paths
+from . import maintenance, paths
 from .logging import get_logger
 
 log = get_logger("news")
@@ -384,7 +384,7 @@ def normalize_item(raw: Any) -> dict[str, Any] | None:
         published = int(raw.get("published_at") or 0)
     except (TypeError, ValueError):
         published = 0
-    return {
+    item = {
         "pinned": raw.get("pinned") is True,
         "expires_at": expiry_ms(raw.get("expires_at")),
         "id": item_id,
@@ -395,6 +395,10 @@ def normalize_item(raw: Any) -> dict[str, Any] | None:
         "image": image or None,
         "url": url,
     }
+    window = maintenance.Maintenance.from_dict(raw.get("maintenance"))
+    if window is not None:  # a server maintenance notice (#2155), validated
+        item["maintenance"] = window.to_dict()
+    return item
 
 
 # ---------------------------------------------------------------------------
@@ -464,6 +468,10 @@ def _normalise(items: Any, now_ms: int | None = None) -> list[dict[str, Any]]:
     for raw in items or []:
         item = normalize_item(raw)
         if item is not None and not is_expired(item, now_ms):
+            window = maintenance.Maintenance.from_dict(item.get("maintenance"))
+            if window is not None and not window.done and window.ended(now_ms):
+                # Over: no cache, fresh or stale, may carry it past its end (#2155).
+                del item["maintenance"]
             out.append(item)
     out.sort(key=lambda item: not item["pinned"])  # stable: only lifts the pinned
     return out

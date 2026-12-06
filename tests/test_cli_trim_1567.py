@@ -42,6 +42,7 @@ ADVANCED = (
     "move-to-flatpak",
     "uninstall-all",
     "patch",
+    "notices",
 )
 
 #: One minimal argv per advanced command (and per ``shortcut`` action).
@@ -59,6 +60,8 @@ ADVANCED_ARGV = (
     ["move-to-flatpak", "--yes"],
     ["uninstall-all", "--yes", "--with-games"],
     ["patch", "status", "-p", "game"],
+    ["notices"],
+    ["notices", "--all"],
 )
 
 

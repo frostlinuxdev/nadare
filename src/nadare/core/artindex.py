@@ -49,6 +49,8 @@ ALLOWED_HOSTS: dict[str, tuple[str, ...]] = {
     "direct-genshin": _EPIC,
     "direct-hsr": _EPIC,
     "direct-hi3": _EPIC,
+    # No store page yet: HoYoPlay's own launcher art (#2270).
+    "direct-petit-planet": ("launcher-webstatic.hoyoverse.com", "fastcdn.hoyoverse.com"),
     "direct-zzz": STEAM_HOSTS,
     "direct-wuwa": STEAM_HOSTS,
     "direct-pgr": STEAM_HOSTS,
@@ -75,6 +77,8 @@ ALLOWED_HOSTS: dict[str, tuple[str, ...]] = {
         "webusstatic.yo-star.com",
         "launcher-pkg-azupro-jp.yo-star.com",
     ),
+    # Official osu! assets (#2127).
+    "native-osu": ("assets.ppy.sh", "osu.ppy.sh"),
 }
 
 

@@ -224,6 +224,7 @@ def test_every_hoyo_backend_has_a_news_source_and_the_cdn_host():
         direct.StarRailBackend,
         direct.ZenlessBackend,
         direct.Hi3Backend,
+        direct.PetitPlanetBackend,
     ):
         assert cls.news_source is not None, cls
         assert cls.official_image_hosts == (
@@ -243,5 +244,6 @@ def test_the_game_ids_match_the_ones_the_installer_uses():
         "hsr": ids["hkrpg_global"],
         "zzz": ids["nap_global"],
         "hi3": "5TIVvvcwtM",
+        "petit-planet": ids["hyg_global"],
     }
     assert direct.GenshinBackend.news_source.__name__ == "fetch_genshin_news"

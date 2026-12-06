@@ -56,12 +56,12 @@ def calls(monkeypatch):
 
 def _zzz(tmp_path, monkeypatch, *, installed="3.3.0", main="3.3.0", pre="3.4.0", profile=None):
     monkeypatch.setattr(
-        direct.ZenlessBackend, "plan_factory", staticmethod(lambda fetch=None: _plan(main))
+        direct.ZenlessBackend, "plan_factory", staticmethod(lambda fetch=None, **_: _plan(main))
     )
     monkeypatch.setattr(
         direct.ZenlessBackend,
         "predownload_factory",
-        staticmethod(lambda fetch=None: _plan(pre) if pre else None),
+        staticmethod(lambda fetch=None, **_: _plan(pre) if pre else None),
     )
     backend = direct.ZenlessBackend(
         make_context(tmp_path, "direct-zzz", {"prefix": str(tmp_path / "pfx"), **(profile or {})})
@@ -117,7 +117,7 @@ def test_a_closed_window_clears_the_old_notice(tmp_path, monkeypatch, calls):
     backend.check_update()
     assert backend.status().data.get("predownload_version") == "3.4.0"
     monkeypatch.setattr(
-        direct.ZenlessBackend, "predownload_factory", staticmethod(lambda fetch=None: None)
+        direct.ZenlessBackend, "predownload_factory", staticmethod(lambda fetch=None, **_: None)
     )
     _age_state(backend)  # the next check really asks
     backend.check_update()
@@ -143,7 +143,7 @@ def test_update_checks_switched_off_never_ask(tmp_path, monkeypatch, calls):
     monkeypatch.setattr(
         direct.ZenlessBackend,
         "predownload_factory",
-        staticmethod(lambda fetch=None: asked.append(1) or _plan("3.4.0")),
+        staticmethod(lambda fetch=None, **_: asked.append(1) or _plan("3.4.0")),
     )
     backend.ctx.config.data["check_updates"] = False
     backend.check_update()
@@ -156,7 +156,7 @@ def test_the_check_is_not_repeated_within_the_interval(tmp_path, monkeypatch, ca
     monkeypatch.setattr(
         direct.ZenlessBackend,
         "predownload_factory",
-        staticmethod(lambda fetch=None: asked.append(1) or _plan("3.4.0")),
+        staticmethod(lambda fetch=None, **_: asked.append(1) or _plan("3.4.0")),
     )
     backend.check_update()
     backend.check_update()
@@ -169,7 +169,7 @@ def test_not_installed_never_asks(tmp_path, monkeypatch, calls):
     monkeypatch.setattr(
         direct.ZenlessBackend,
         "predownload_factory",
-        staticmethod(lambda fetch=None: asked.append(1) or _plan("3.4.0")),
+        staticmethod(lambda fetch=None, **_: asked.append(1) or _plan("3.4.0")),
     )
     backend.check_update()
     assert asked == []
@@ -272,7 +272,7 @@ def test_the_update_uses_the_cache_then_removes_it(tmp_path, monkeypatch, calls)
     backend.predownload()
     cache = backend.install_dir() / ".nadare" / "predownload" / "3.4.0"
     monkeypatch.setattr(
-        direct.ZenlessBackend, "plan_factory", staticmethod(lambda fetch=None: _plan("3.4.0"))
+        direct.ZenlessBackend, "plan_factory", staticmethod(lambda fetch=None, **_: _plan("3.4.0"))
     )
     backend.update()
     assert calls.sync[-1] == {"version": "3.4.0", "chunk_cache": cache}
@@ -299,7 +299,7 @@ def test_a_failed_update_keeps_the_cache(tmp_path, monkeypatch, calls):
     backend = _zzz(tmp_path, monkeypatch)
     backend.predownload()
     monkeypatch.setattr(
-        direct.ZenlessBackend, "plan_factory", staticmethod(lambda fetch=None: _plan("3.4.0"))
+        direct.ZenlessBackend, "plan_factory", staticmethod(lambda fetch=None, **_: _plan("3.4.0"))
     )
 
     def failing(plan, dest, **kwargs):
@@ -441,7 +441,7 @@ def test_an_update_past_the_predownload_removes_the_unused_cache(tmp_path, monke
     backend = _zzz(tmp_path, monkeypatch)
     backend.predownload()
     monkeypatch.setattr(
-        direct.ZenlessBackend, "plan_factory", staticmethod(lambda fetch=None: _plan("3.4.1"))
+        direct.ZenlessBackend, "plan_factory", staticmethod(lambda fetch=None, **_: _plan("3.4.1"))
     )
     backend.update()
     assert calls.sync[-1] == {"version": "3.4.1"}
@@ -458,7 +458,7 @@ def test_a_cache_for_another_build_of_the_same_version_goes_too(tmp_path, monkey
         sophon=(sophon.SophonPackage("zzz-3.4.0", "https://x/m", "https://x/c", "m-rebuilt", 1),),
     )
     monkeypatch.setattr(
-        direct.ZenlessBackend, "plan_factory", staticmethod(lambda fetch=None: rebuilt)
+        direct.ZenlessBackend, "plan_factory", staticmethod(lambda fetch=None, **_: rebuilt)
     )
     backend.update()
     # Sophon checks every cached chunk itself, so the folder is offered, then removed.

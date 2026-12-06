@@ -276,8 +276,11 @@ def test_real_host_tracking_still_finds_and_stops_the_game(tmp_path, real_bwrap)
         info=lambda message, **data: notes.append(message),
         stop=lambda: None,
     )
+    # The test game is a Python process, so its name is an argument, not argv[0]: the
+    # watcher gets this query itself instead of the started-name rule (#2163).
     watcher = threading.Thread(
-        target=LaunchingMixin._watch_game_process, args=(backend, done, threading.Event())
+        target=LaunchingMixin._watch_game_process,
+        args=(backend, done, threading.Event(), query),
     )
     try:
         until = time.monotonic() + 10

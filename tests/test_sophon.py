@@ -660,7 +660,8 @@ def test_hoyo_sophon_genshin_and_zzz_install_only_game_and_the_chosen_audio(
             build: (FIXTURES / f"hoyo_getBuild_{tag}.json").read_bytes(),
         }
     )
-    plan = hoyo.resolve(biz, f)
+    # Content packs (ZZZ, #2197) have their own tests.
+    plan = hoyo.resolve(biz, f, content_packs=False)
     assert plan.game_tag == tag and plan.exe == exe and plan.version == version
     game, audio = (
         plan.sophon
@@ -766,7 +767,7 @@ def test_hoyo_split_audio_categories_are_all_part_of_the_chosen_language():
             build_url: json.dumps(reply).encode(),
         }
     )
-    plan = hoyo.resolve("nap_global", f)
+    plan = hoyo.resolve("nap_global", f, content_packs=False)
 
     # The base language pack still comes last, so the packs that follow it in a later version
     # are on disk (and in a ledger) before the base package decides what to prune.

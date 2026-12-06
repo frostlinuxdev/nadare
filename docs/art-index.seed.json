@@ -985,6 +985,24 @@
           "height": 734
         }
       ]
+    },
+    "direct-petit-planet": {
+      "cover": [
+        {
+          "url": "https://launcher-webstatic.hoyoverse.com/launcher-public/2026/10/28/a1d7f211a853e70805b210aa3763e220_983643163063817625.webp",
+          "orientation": "wide",
+          "width": 2560,
+          "height": 1440
+        }
+      ],
+      "wide": [
+        {
+          "url": "https://launcher-webstatic.hoyoverse.com/launcher-public/2026/10/28/a1d7f211a853e70805b210aa3763e220_983643163063817625.webp",
+          "orientation": "wide",
+          "width": 2560,
+          "height": 1440
+        }
+      ]
     }
   }
 }

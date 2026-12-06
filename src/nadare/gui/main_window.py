@@ -539,6 +539,7 @@ class MainWindow(
         self.game.queue_now_requested.connect(self._on_queue_now)
         self.game.remember_toggled.connect(self._on_remember_toggled)
         self.game.sandbox_toggled.connect(self._on_sandbox_toggled)
+        self.game.graphics_api_chosen.connect(self._on_graphics_api_chosen)
         self.game.settings_requested.connect(self.open_settings)
         saved_notice = self.config.data.get("page_notice_expanded")
         self.game.set_notice_preference(saved_notice if isinstance(saved_notice, bool) else None)
@@ -558,6 +559,7 @@ class MainWindow(
         self.game.language_requested.connect(self._on_language_requested)
         self.game.safety_check_requested.connect(self._run_safety_check)
         self.game.safety_dismissed.connect(self._dismiss_safety)
+        self.game.waiting_crash_reported.connect(self._operations.mark_waiting_crash_shown)
         self.settings.saved.connect(self._on_settings_saved)
         self.settings.notice.connect(lambda _profile, text: self._set_side_status(text))
         self.settings.download_requested.connect(self._on_quality_download_requested)
@@ -862,12 +864,18 @@ class MainWindow(
                 # Paused here, but another window or command took the game over: Resume
                 # would only be refused by the lock (C5, r3b05 F2).
                 elsewhere = self._busy_elsewhere(name)
+                if elsewhere:
+                    state = "elsewhere"
+                elif self.controller.is_offline_paused(name):
+                    state = "paused_offline"
+                else:
+                    state = "paused"
                 rows.append(
                     DownloadRow(
                         name,
                         self._game_title(name),
                         operation,
-                        "elsewhere" if elsewhere else "paused",
+                        state,
                         art=self._download_art(name),
                     )
                 )
@@ -906,8 +914,9 @@ class MainWindow(
 
     def _track_download_progress(self, profile: str, event: Event) -> None:
         """Remember the latest progress of an install for the Downloads page."""
-        if event.kind == "step":
-            # A new phase may report fractions without its own byte total.
+        if event.kind == "step" and not (event.data or {}).get("same_bar"):
+            # A new phase may report fractions without its own byte total. A step that goes
+            # on with the same bar (the next Sophon package, #2196) keeps them.
             self._reset_download_speed(profile)
             self._download_eta.pop(profile, None)
             self._download_progress.pop(profile, None)
@@ -963,6 +972,7 @@ class MainWindow(
             bool(self.config.profiles[profile].get("remember_me", False)),
         )
         self._sync_sandbox(profile)
+        self._sync_graphics_api(profile)
         self._sync_patch(profile)
         self._sync_external(profile)
         self._start_patch_index_refresh(profile)
@@ -978,7 +988,9 @@ class MainWindow(
         self._operations.sync_paused(profile, self.controller.paused_operation(profile))
         operation_view = self._operations.view(profile)
         if operation_view.busy is not None:
-            self.game.set_busy(operation_view.busy)
+            self.game.set_busy(
+                operation_view.busy, waiting_crash_shown=operation_view.waiting_crash_shown
+            )
             for past in operation_view.events:
                 self.game.append_event(past)
             if operation_view.queued:
@@ -1072,7 +1084,7 @@ class MainWindow(
 
     def _sync_external(self, profile: str) -> None:
         """Show the Language row (third-party patchers) and what the install holds (#2054)."""
-        from ..core import externalops
+        from ..core import externalops, externalpatch
 
         if profile != self._current_profile:
             return
@@ -1097,18 +1109,67 @@ class MainWindow(
                 active, state = found, states[found]
                 break
         self._external_tools = tools
-        self.game.set_external(tools, state, active=active)
+        # Tools the index turned off (#2060), from the cached notices feed.
+        disabled = externalpatch.switched_off()
+        self.game.set_external(tools, state, active=active, disabled=disabled)
 
     def _confirm_external(self, tool, hint: str = "") -> bool:
-        """The tool's own notice (its steps, then its risks), before anything is fetched or run."""
-        text = tool.notice + (f"\n\n{hint}" if hint else "")
+        """The tool's own notice (its steps, then its risks), before anything is fetched or run.
+
+        The full notice shows the first time per game and tool (and again when the notice
+        changes); after that a short confirm names the step, with the full text behind Show
+        details. Only an accepted notice is remembered, in the game's profile (#2146).
+        """
+        from ..core import externalpatch
+
+        data = self.config.profiles.get(self._current_profile or "")
+        seen = data is not None and externalpatch.notice_seen(data, tool)
+        if seen:
+            if tool.headless:
+                text = i18n.tr(
+                    "Run {tool} again? Its notice is unchanged since you accepted it.",
+                    tool=tool.short,
+                )
+            else:
+                text = i18n.tr(
+                    "Open {tool} again? Its notice is unchanged since you accepted it.",
+                    tool=tool.short,
+                )
+            text += f"\n\n{hint}" if hint else ""
+        else:
+            text = tool.notice + (f"\n\n{hint}" if hint else "")
         box = QMessageBox(QMessageBox.Icon.Warning, tool.title, text, parent=self)
+        if seen:
+            box.setDetailedText(tool.notice)  # Qt adds the Show Details button
         label = i18n.tr("Run it") if tool.headless else i18n.tr("Open {tool}", tool=tool.short)
         go = box.addButton(label, QMessageBox.ButtonRole.AcceptRole)
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
         box.exec()
-        return box.clickedButton() is go
+        accepted = box.clickedButton() is go
+        if accepted and data is not None and not seen:
+            self._remember_external_notice(data, tool)
+        return accepted
+
+    def _remember_external_notice(self, data: dict, tool) -> None:
+        """Store the accepted notice; a failed save only means the full notice shows again."""
+        from ..core import externalpatch
+
+        key = externalpatch.NOTICE_ACK_KEY
+        try:
+            with self.config.locked():
+                had, previous = key in data, data.get(key)
+                data[key] = externalpatch.acknowledge_notice(data, tool)
+                try:
+                    self.config.save()
+                except OSError:
+                    if had:
+                        data[key] = previous
+                    else:
+                        data.pop(key, None)
+                    raise
+        except OSError:
+            log.warning("could not remember the accepted %s notice", tool.id, exc_info=True)
 
     def _confirm_restore(self, tool) -> bool:
         """Ask before undoing a headless tool's patch."""

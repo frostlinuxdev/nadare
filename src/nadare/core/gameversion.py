@@ -19,10 +19,33 @@ from typing import Any
 VERSION_FILE = ".nadare-version.json"
 INCOMPLETE_MARKER = ".nadare-install-incomplete"
 VERSION_MAX_BYTES = 64 * 1024
+#: CZN's UPF is a short JSON record; anything larger is not one.
+UPF_MAX_BYTES = 1024 * 1024
 
 #: CZN's version record: the UPF has no file extension and its service name is fixed.
 CZN_GAME_SUBDIR = Path("drive_c/ProgramData/Smilegate/Games/ChaosZeroNightmare")
 CZN_SERVICE = "STOVE_CHAOSZERO"
+
+
+def _read_small(path: Path, limit: int) -> bytes | None:
+    """A regular file's bytes, or ``None`` for a link, FIFO, device, missing or oversized file.
+
+    The game and the player can write these folders: a FIFO would block a plain read, a link
+    could point anywhere, and a huge file would be read whole (audit 11-30 P04 F5, #2015).
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except (OSError, TypeError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        raw = os.read(fd, limit + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return raw if len(raw) <= limit else None
 
 
 def read_version_record(install_dir: Path | str | None) -> dict[str, Any] | None:
@@ -30,22 +53,10 @@ def read_version_record(install_dir: Path | str | None) -> dict[str, Any] | None
     if install_dir is None:
         return None
     try:
-        fd = os.open(
-            Path(install_dir) / VERSION_FILE,
-            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-        )
-    except (OSError, TypeError, ValueError):
+        raw = _read_small(Path(install_dir) / VERSION_FILE, VERSION_MAX_BYTES)
+    except (TypeError, ValueError):
         return None
-    try:
-        # A FIFO would block a plain read; only a regular file can hold the JSON.
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        raw = os.read(fd, VERSION_MAX_BYTES + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-    if len(raw) > VERSION_MAX_BYTES:
+    if raw is None:
         return None
     try:
         data = json.loads(raw.decode("utf-8"))
@@ -72,7 +83,10 @@ def read_czn_version(prefix: Path | str | None) -> str | None:
             / "combinedata_manifest"
             / f"GameManifest_{CZN_SERVICE}.upf"
         )
-        data = json.loads(upf.read_text(encoding="utf-8"))
+        raw = _read_small(upf, UPF_MAX_BYTES)
+        if raw is None:
+            return None
+        data = json.loads(raw.decode("utf-8"))
         value = int(data["local_version"])
     except (OSError, UnicodeDecodeError, ValueError, TypeError, KeyError, RecursionError):
         return None

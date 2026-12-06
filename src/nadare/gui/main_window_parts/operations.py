@@ -28,7 +28,24 @@ from ...core.news import NewsResult
 from ...core.verification import VerifyResult
 from .. import clickguard, notify
 from ..game_view import OPERATION_TITLES, can_pause_kind
-from ..game_view_parts.status import CHECK_UNCANCELLABLE, UNCANCELLABLE
+from ..game_view_parts.status import (
+    _OPERATION_LABELS as _OPERATION_LABELS,
+)
+from ..game_view_parts.status import (
+    CHECK_UNCANCELLABLE as CHECK_UNCANCELLABLE,
+)
+from ..game_view_parts.status import (
+    UNCANCELLABLE as UNCANCELLABLE,
+)
+from ..game_view_parts.status import (
+    UNCANCELLABLE_OPERATIONS as UNCANCELLABLE_OPERATIONS,
+)
+from ..game_view_parts.status import (
+    operation_label,
+)
+from ..game_view_parts.status import (
+    uncancellable_tip as uncancellable_tip,
+)
 from ..nm_paste import NetmarblePasteDialog
 from ..operation_presentation import REPLAY_EVENTS
 from ..terms_dialog import TermsDialog
@@ -65,20 +82,6 @@ def _status_error_text(kind: str, message: str) -> str:
         return _unknown_backend_message(kind)
     return message
 
-#: Busy operations that cannot stop mid-flight, so their button must not offer CANCEL.
-UNCANCELLABLE_OPERATIONS = frozenset(operation_policy.POLICIES) - operation_policy.operations_with(
-    "cancellable"
-)
-
-
-def uncancellable_tip(operation: str) -> str:
-    """The disabled button's tooltip while an operation that cannot be stopped runs.
-
-    Only a verify is a check; a patcher or a removal is not (b29 final review).
-    """
-    return CHECK_UNCANCELLABLE if operation.startswith("verify") else UNCANCELLABLE
-
-
 #: Failures after which the install state may have changed: probe it again.
 REPROBE_OPERATIONS = operation_policy.operations_with("reprobe")
 
@@ -91,13 +94,6 @@ _RESULT_TYPES: dict[str, type | tuple[type, ...]] = {
     "news": NewsResult,
     "media": dict,
     "remove_qualities": QualityCleanupResult,
-}
-
-_OPERATION_LABELS = {
-    "set_remember": "Saving",
-    "remove_qualities": "Removing old quality files",
-    "run_external_tool": "Running the third-party tool",
-    "restore_external_tool": "Restoring the Japanese text",
 }
 
 #: The Library card's badge while one of these runs; the status probe keeps saying "not installed"
@@ -176,13 +172,8 @@ class OperationsMixin:
             self._maybe_finish_background_close()
         if profile == self._current_profile and active:
             self.game.set_busy(self._operations.view(profile).busy)
-            label = _OPERATION_LABELS.get(operation, operation.replace("_", " ").capitalize())
+            label = operation_label(operation)
             self._set_side_status(f"{label} · {self._game_title(profile)}")
-            if operation in UNCANCELLABLE_OPERATIONS:
-                # Verification cannot be stopped safely, so do not promise Cancel.
-                self.game.primary.setText(f"{label.upper()}…")
-                self.game.primary.setToolTip(uncancellable_tip(operation))
-                self.game.primary.setEnabled(False)
 
     def _on_queued(self, profile: str, operation: str) -> None:
         """The game's install/update/repair waits for a free slot (#770)."""
@@ -737,6 +728,11 @@ class OperationsMixin:
         if profile in self._remember_notice:
             self._show_remember_notice(profile)
         self._notify_finished(profile, operation, False)
+        # A known problem may have a notice by now: read the feed again if the copy is
+        # half an hour old (#2093). Cached, silent on failure, off with the notices setting.
+        from ...core import notices
+
+        self._start_notices_check(fresh_seconds=notices.AFTER_FAILURE_SECONDS)
         if operation in REPROBE_OPERATIONS:
             # The failure may mean the files changed underneath us; never leave
             # the last READY state (and an enabled LAUNCH) on the page.

@@ -16,6 +16,8 @@ from .directkinds import (
     HOYO_KINDS,
     LAUNCHER_LABEL,
     LAUNCHER_WIZARD,
+    NATIVE_LABEL,
+    NATIVE_WIZARD,
     TIER_EXPERIMENTAL,
     TIER_HELP,
     TIER_VERIFIED,
@@ -77,6 +79,10 @@ def _catalog_rows() -> list[tuple[str, str, str, str]]:
         *(
             (kind, title, LAUNCHER_LABEL, tier_of(kind))
             for kind, title, *_ in LAUNCHER_WIZARD
+        ),
+        *(
+            (kind, title, NATIVE_LABEL, tier_of(kind))
+            for kind, title, *_ in NATIVE_WIZARD
         ),
         *_LEGACY_ROWS,
         *(

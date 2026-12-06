@@ -1,0 +1,29 @@
+{
+  "buildCode": 211,
+  "dlc": 0,
+  "appVersion": 293,
+  "channel": 0,
+  "versionName": "v2.23.211",
+  "assetHashList": [
+    "allshaders.ys|81344eabc99f1dbab4e25f32eb01416e|80968",
+    "animatorcontroller/commonitem/commonitem.ys|e13ecf8d05f3072fca8f64d0e8234cc1|9377",
+    "animatorcontroller/commonitem/commonitem2.ys|d2fb2260157992043069535db5cf8eb3|10125",
+    "animatorcontroller/niuqu.ys|f97d8ad78625f6a01ede338664d24a1e|11426",
+    "areadifferentconfig.ys|ab8d52137ef6a8acb0aa5f8f356796ed|1347",
+    "assets/artresources/font/blisternum/blisternum01_1.ys|2490f7eaf5d130ebc53e07d36212cbf9|18740",
+    "assets/artresources/font/blisternum/blisternum02_1.ys|bd8e1ae06fea8e97106a9ff59cff4ea6|19034",
+    "assets/artresources/font/blisternum/blisternum03_1.ys|b5a4d3041da8121c925eba24c62c9e0f|19201",
+    "assets/artresources/font/blisternum/blisternum_1.ys|9d82b651900ce98a05afd02fee754197|59798",
+    "assets/artresources/font/combat/absorbhptips.ys|7558f3fdd196ef8774f2fbf74c404b5a|3358",
+    "splash/huds/0351f3f7f0198dea86d0972efe0fbff3.ys|67b4d5bbf8455e91b73ef31bf40c1f62|34420"
+  ],
+  "assetPendDict": {
+    "newbieList": [
+      "assetpend_common_chapter_2"
+    ],
+    "advanceList": [],
+    "permanentList": [
+      "ActivityiconUI"
+    ]
+  }
+}

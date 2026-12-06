@@ -36,9 +36,11 @@ def test_the_update_check_removes_retired_files_once(wuwa):
     backend, root, calls = wuwa
     backend.check_update()
     assert not (root / "Client" / "dead.pak").exists()
+    scans = len(calls)  # lists read before the lock, disk read again under it (#1853)
+    assert scans
     (root / "Client" / "dead.pak").write_bytes(b"again")
     backend.check_update()  # same version: not scanned again
-    assert calls == ["scan"]
+    assert len(calls) == scans
     assert (root / "Client" / "dead.pak").exists()
 
 

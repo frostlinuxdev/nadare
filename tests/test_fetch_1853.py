@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from nadare.core import directdl, download, sophon, sources, transfer
+from nadare.core import directdl, download, friendly, rangefile, sophon, sources, transfer
 from nadare.core.events import Cancel, Cancelled
 from nadare.core.sources import r1999
 
@@ -58,6 +58,16 @@ def _assert_no_secrets(exc: BaseException) -> None:
         for text in texts:
             for secret in forbidden:
                 assert secret not in text, f"{secret!r} leaked in {type(cur).__name__}: {text!r}"
+
+
+def _assert_text_clean(text: str) -> None:
+    for secret in ("u:p", "p@", "q=1", "#frag", "frag"):
+        assert secret not in text, f"{secret!r} leaked in {text!r}"
+
+
+def _run_log_text(exc: BaseException) -> str:
+    """The line the GUI writes to the run log and shows for a failed operation."""
+    return friendly.user_text(exc)
 
 
 def _unreachable(url: str, inner: BaseException) -> download.DownloadError:
@@ -729,3 +739,147 @@ def test_http_open_marks_before_send_from_the_connection_state(monkeypatch, sent
 
     assert caught.value.before_send is expected
     assert sources._pre_send_error(caught.value) is expected
+
+
+# ------------------------------------------------------- A2: Sophon, rangefile, redirects
+SECRET_URL = "https://u:p@host/x?q=1#frag"
+
+
+def test_sophon_error_scrubs_url_secrets_in_text_cause_and_log(monkeypatch):
+    class Pool:
+        def open(self, target, **kwargs):
+            raise OSError(errno.EINVAL, f"bad {SECRET_URL}")
+
+    monkeypatch.setattr(sophon.time, "sleep", lambda _s: None)
+
+    with pytest.raises(sophon.SophonError) as caught:
+        sophon._fetch_bytes(Pool(), SECRET_URL, limit=1024)
+
+    _assert_no_secrets(caught.value)
+    assert caught.value.__cause__ is not None
+    assert "https://host/x" in str(caught.value)
+    _assert_text_clean(_run_log_text(caught.value))
+
+
+def test_rangefile_error_scrubs_url_secrets_in_text_cause_and_log():
+    class Short:
+        status = 206
+        headers = {"Content-Range": "bytes 0-9/10"}
+
+        def read(self, amount=-1):
+            return b"x" * 5
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class Pool:
+        def open(self, target, **kwargs):
+            return Short()
+
+    reader = rangefile.RangeReader(
+        [(SECRET_URL, 10)], block_size=1024, retries=0, backoff=0
+    )
+    reader._pool = Pool()
+    with pytest.raises(rangefile.RangeError) as caught:
+        reader.read(1)
+
+    _assert_no_secrets(caught.value)
+    assert caught.value.__cause__ is not None
+    assert "https://host/x" in str(caught.value)
+    _assert_text_clean(_run_log_text(caught.value))
+
+
+def test_block_mismatch_scrubs_url_secrets_in_text_and_url():
+    exc = rangefile.BlockMismatch(0, 3, SECRET_URL)
+
+    _assert_no_secrets(exc)
+    assert exc.url == "https://host/x"
+    assert "https://host/x" in str(exc)
+
+
+def test_relative_redirect_location_scrubs_url_secrets_in_text_and_log():
+    """A relative Location that cannot be resolved must not print its own query or login."""
+
+    class Request:
+        full_url = "https://u:p@host.example/dir/file.zip?token=BASE#basefrag"
+
+    handler = download._SafeRedirectHandler(redirect_allowed=lambda url: False)
+
+    with pytest.raises(download.RedirectRefused) as caught:
+        handler.redirect_request(
+            Request(), None, 302, "Found", {}, "//u:p@127.0.0.1:bad/x?q=1#frag"
+        )
+
+    _assert_no_secrets(caught.value)
+    assert "https://127.0.0.1:bad/x" in str(caught.value)
+    _assert_text_clean(_run_log_text(caught.value))
+
+
+# --------------------------------------------------------------------------- B2: declared length
+class _Headers:
+    """A header store that keeps repeated fields, like ``http.client.HTTPMessage``."""
+
+    def __init__(self, pairs):
+        self._pairs = list(pairs)
+
+    def items(self):
+        return list(self._pairs)
+
+    def get(self, name, default=None):
+        for key, value in self._pairs:
+            if key.lower() == name.lower():
+                return value
+        return default
+
+
+class _StubResponse:
+    def __init__(self, status=200, headers=(), method="GET"):
+        self.status = status
+        self.headers = _Headers(headers)
+        self._method = method
+
+
+@pytest.mark.parametrize("status", [100, 101, 199, 204, 304])
+def test_declared_length_is_unknown_for_an_interim_or_bodyless_status(status):
+    response = _StubResponse(status, [("Content-Length", "100")])
+    assert transfer._declared_length(response) is None
+
+
+def test_declared_length_is_unknown_for_a_head_response():
+    response = _StubResponse(200, [("Content-Length", "100")], method="HEAD")
+    assert transfer._declared_length(response) is None
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [("Content-Length", "100"), ("Transfer-Encoding", "chunked")],
+        [("Content-Length", "100"), ("Transfer-Encoding", "gzip, chunked")],
+        [("Content-Length", "100"), ("Transfer-Encoding", "gzip")],
+        [
+            ("Content-Length", "100"),
+            ("Transfer-Encoding", "chunked"),
+            ("Transfer-Encoding", "identity"),
+        ],
+    ],
+)
+def test_declared_length_ignores_content_length_when_transfer_encoding_is_present(headers):
+    assert transfer._declared_length(_StubResponse(200, headers)) is None
+
+
+def test_repeated_content_length_is_read_only_when_the_values_agree():
+    agree = _StubResponse(
+        200, [("Content-Length", "100"), ("Content-Length", "100")]
+    )
+    assert transfer._declared_length(agree) == 100
+    differ = _StubResponse(
+        200, [("Content-Length", "100"), ("Content-Length", "101")]
+    )
+    assert transfer._declared_length(differ) is None
+    listed_agree = _StubResponse(200, [("Content-Length", "100, 100")])
+    assert transfer._declared_length(listed_agree) == 100
+    listed_differ = _StubResponse(200, [("Content-Length", "100, 101")])
+    assert transfer._declared_length(listed_differ) is None

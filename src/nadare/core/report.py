@@ -22,6 +22,8 @@ from . import events, paths, pending, process, runlog, runners, sessionfiles, st
 from .gameversion import read_czn_version, read_install_version
 
 MAX_REPORT_BYTES = 300_000
+#: Entries (files and folders) the report reads from a game folder before it stops (#2015).
+GAME_FOLDER_WALK_LIMIT = 50_000
 
 #: Where the distro is read. Inside Flatpak ``/etc/os-release`` names the runtime
 #: (Freedesktop SDK), so the host's copy that Flatpak exposes wins (#1875 review).
@@ -637,7 +639,13 @@ def _game_folder_notes(game_dir: Path) -> list[str]:
             return notes
     except (OSError, TypeError, ValueError):
         return notes
+    seen = 0
     for root, dirs, files in os.walk(game_dir, onerror=lambda _exc: None):
+        seen += len(dirs) + len(files)
+        if seen > GAME_FOLDER_WALK_LIMIT:
+            # A folder with millions of files (or a mount looping back) must not hold the report.
+            notes.append(f"Game folder scan stopped after {GAME_FOLDER_WALK_LIMIT} entries.")
+            break
         for name in files:
             if "cheat" in name.lower() or name.lower().startswith("ucld"):
                 try:

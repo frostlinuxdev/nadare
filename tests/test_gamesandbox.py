@@ -98,8 +98,9 @@ def test_the_original_argv_and_env_are_not_mutated(layout):
 
 def test_the_home_is_replaced_by_an_empty_tmpfs_before_anything_is_bound_back(layout):
     flags = _flags(_wrap(layout)[0])
-    tmpfs_at = flags.index("--tmpfs")
-    assert flags[tmpfs_at + 1] == str(layout["home"])
+    # The home's own tmpfs (/dev/shm and /var/tmp come before it, #2015 P06 F4).
+    tmpfs_at = flags.index(str(layout["home"])) - 1
+    assert flags[tmpfs_at] == "--tmpfs"
     first_bind_back = min(
         i for i, f in enumerate(flags) if f in ("--bind", "--ro-bind") and flags[i + 1] != "/"
     )
@@ -114,7 +115,8 @@ def test_a_symlinked_home_is_resolved_first(layout, tmp_path):
         ["x"], layout["env"], prefix=layout["prefix"], home=link, runner_dir=None
     )
     flags = _flags(argv)
-    assert flags[flags.index("--tmpfs") + 1] == str(layout["home"].resolve())
+    home = str(layout["home"].resolve())
+    assert flags[flags.index(home) - 1] == "--tmpfs"
 
 
 def test_the_prefix_is_bound_read_write_and_resolved(layout, tmp_path):

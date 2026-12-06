@@ -7,16 +7,24 @@ Split out of :mod:`nadare.gui.game_view`; the code is unchanged.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtWidgets import QLabel
 
+from ...core import maintenance
 from ...core.backends import (
     supports_news,
 )
+from ..i18n import tr
+from ..theme import set_state_property
 from .shared import (
     NewsCard,
 )
+
+#: The longest the maintenance line goes without a fresh look at the clock.
+_RECHECK_MS = 6 * 3600 * 1000
 
 
 class NewsMixin:
@@ -75,6 +83,7 @@ class NewsMixin:
             ),
         )
         if items and self.news_rows and key == self._news_key:
+            self._refresh_maintenance(items)
             return  # a silent refresh with the same items: keep the cards, no flash
         self._clear_news()
         self._news_key = key
@@ -103,6 +112,43 @@ class NewsMixin:
             # Nothing to show: hide the section entirely only when the backend
             # has no feed at all; otherwise keep the reason and Retry, plus the log.
             self._set_news_visible(available or has_feed)
+        self._refresh_maintenance(items)
+
+    # ---- server maintenance line (#2155) -------------------------------------
+    def _build_maintenance_pill(self) -> QLabel:
+        """The hidden pill; information only, Launch is never blocked by it."""
+        self.maintenance_pill = QLabel("")
+        self.maintenance_pill.setObjectName("Pill")
+        set_state_property(self.maintenance_pill, "warn")
+        self.maintenance_pill.setToolTip(
+            tr("From the publisher's news. Launch still works; the game may refuse to start.")
+        )
+        self.maintenance_pill.setVisible(False)
+        self._maintenance_items: list[dict[str, Any]] = []
+        self._maintenance_timer = QTimer(self)
+        self._maintenance_timer.setSingleShot(True)
+        self._maintenance_timer.timeout.connect(lambda: self._refresh_maintenance())
+        return self.maintenance_pill
+
+    def _refresh_maintenance(
+        self, items: list[dict[str, Any]] | None = None, now_ms: int | None = None
+    ) -> None:
+        """Show the current window, checked against the clock every time; a timer
+        runs again at its next start or end, so the line never outlives the window."""
+        if items is not None:
+            self._maintenance_items = list(items)
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        window = maintenance.current(self._maintenance_items, now)
+        self._maintenance_timer.stop()
+        if window is None:
+            self.maintenance_pill.setText("")
+            self.maintenance_pill.setVisible(False)
+            return
+        self.maintenance_pill.setText(maintenance.label(window, now))
+        self.maintenance_pill.setVisible(True)
+        wait = maintenance.next_change(window, now) or _RECHECK_MS
+        # Again a second after the change, and at least every 6 h (the date in the text).
+        self._maintenance_timer.start(min(wait + 1000, _RECHECK_MS))
 
     def _set_news_visible(self, shown: bool) -> None:
         """Remember the wanted visibility; the section stays hidden during an
@@ -116,6 +162,7 @@ class NewsMixin:
             card.deleteLater()
         self.news_rows = []
         self._news_key = None
+        self._refresh_maintenance([])
         if getattr(self, "news_grid", None) is not None:
             while self.news_grid.count():
                 self.news_grid.takeAt(0)

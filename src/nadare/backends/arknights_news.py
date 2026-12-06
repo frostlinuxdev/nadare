@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
+from ..core import maintenance
 from ..core.news import (
     NewsError,
     NewsResult,
@@ -121,6 +122,7 @@ def _item(
     raw: Any,
     link_hosts: tuple[str, ...] = LINK_HOSTS,
     article_url: str = ARTICLE_URL,
+    maintenance_notices: bool = False,
 ) -> dict[str, Any] | None:
     """Validate one raw row and map it to the feed shape, or ``None``."""
     if not isinstance(raw, dict):
@@ -140,7 +142,7 @@ def _item(
     category = category or str(raw.get("type") or "").strip().title()
     # Stella Sora sends plain text in ``description``; Arknights sends HTML in ``content``.
     summary = feed_summary(raw.get("description")) or feed_summary(raw.get("content"))
-    return {
+    item = {
         "id": news_id,
         "title": title,
         "summary": summary,
@@ -151,6 +153,13 @@ def _item(
         # Arknights ends events with ``offlineTime`` (0 = never); Stella Sora has none.
         "expires_at": expiry_ms(raw.get("offlineTime")),
     }
+    if maintenance_notices:  # Stella Sora (#2155); the full text holds the schedule
+        window = maintenance.parse_stellasora(
+            title, str(raw.get("type") or ""), str(raw.get("description") or ""), published
+        )
+        if window is not None:
+            item["maintenance"] = window.to_dict()
+    return item
 
 
 def fetch_arknights_news(get_json: Callable[..., Any] | None = None) -> NewsResult:
@@ -161,7 +170,12 @@ def fetch_arknights_news(get_json: Callable[..., Any] | None = None) -> NewsResu
 def fetch_stellasora_news(get_json: Callable[..., Any] | None = None) -> NewsResult:
     """Return newest-first Stella Sora news; raise on a bad envelope."""
     return _fetch(
-        "Stella Sora", STELLASORA_API, STELLASORA_LINK_HOSTS, STELLASORA_ARTICLE_URL, get_json
+        "Stella Sora",
+        STELLASORA_API,
+        STELLASORA_LINK_HOSTS,
+        STELLASORA_ARTICLE_URL,
+        get_json,
+        maintenance_notices=True,
     )
 
 
@@ -171,6 +185,7 @@ def _fetch(
     link_hosts: tuple[str, ...],
     article_url: str,
     get_json: Callable[..., Any] | None,
+    maintenance_notices: bool = False,
 ) -> NewsResult:
     get = get_json or http_get_json
     payload = get(f"{api}?{QUERY}", headers={"Accept": "application/json"})
@@ -184,7 +199,7 @@ def _fetch(
     now_ms = int(time.time() * 1000)
     collected: list[dict[str, Any]] = []
     for raw in rows:
-        item = _item(raw, link_hosts, article_url)
+        item = _item(raw, link_hosts, article_url, maintenance_notices)
         if item is not None and not is_expired(item, now_ms):  # ended events skip the cap
             collected.append(item)
 

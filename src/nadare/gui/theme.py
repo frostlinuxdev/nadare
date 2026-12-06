@@ -463,6 +463,7 @@ BADGE_STATES = {
     "installing": ("info", "INSTALLING"),
     "waiting": ("muted", "WAITING"),
     "paused": ("muted", "PAUSED"),
+    "paused_offline": ("warn", "PAUSED: OFFLINE"),
     "finished": ("good", "FINISHED"),
     "elsewhere": ("muted", "BUSY ELSEWHERE"),
     "runner": ("info", "PROTON RUNNER"),

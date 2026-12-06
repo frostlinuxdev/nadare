@@ -73,8 +73,10 @@ SHORT_NAMES: dict[str, str] = {
     "direct-hsr": "hsr",
     "direct-hi3": "hi3",
     "direct-zzz": "zzz",
+    "direct-petit-planet": "petit-planet",
     "direct-gfl2": "gfl2",
     "direct-gfl2-haoplay": "gfl2-hp",
+    "native-osu": "osu",
     "launcher-nikke": "nikke",
 }
 

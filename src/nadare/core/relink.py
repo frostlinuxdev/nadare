@@ -168,17 +168,6 @@ def check_movable(
             )
 
 
-def _tree_values(profile: Mapping[str, Any]) -> list[str]:
-    """Every folder a profile records: its owned folders, game folder and prefix."""
-    recorded = [
-        *(profile.get("owned_dirs") or ()),
-        _setting(profile, "install_dir"),
-        _setting(profile, "prefix"),
-        _setting(profile, "wineprefix"),
-    ]
-    return [value for value in recorded if isinstance(value, str) and value]
-
-
 def _claimed(profiles: Mapping[str, Any], folder: Path) -> bool:
     """True when a game already uses ``folder`` or something inside it (#1372 step 2)."""
     return (

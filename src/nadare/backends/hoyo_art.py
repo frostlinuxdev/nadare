@@ -68,3 +68,7 @@ def fetch_zzz_art(get_json: Callable[..., Any] | None = None) -> dict[str, str]:
 
 def fetch_hi3_art(get_json: Callable[..., Any] | None = None) -> dict[str, str]:
     return fetch_art(GAME_IDS["hi3"], get_json)
+
+
+def fetch_petit_planet_art(get_json: Callable[..., Any] | None = None) -> dict[str, str]:
+    return fetch_art(GAME_IDS["petit-planet"], get_json)

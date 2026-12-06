@@ -58,6 +58,19 @@ def version_text(value: int) -> str:
     return f"{value >> 22}.{(value >> 12) & 0x3FF}.{value & 0xFFF}"
 
 
+def device_entry(buffer: ctypes.Array) -> dict:
+    """One device entry from the leading fields of a ``VkPhysicalDeviceProperties``."""
+    fields = (ctypes.c_uint32 * 5).from_buffer(buffer)
+    name = buffer.raw[_NAME_OFFSET : _NAME_OFFSET + _NAME_SIZE].split(b"\0", 1)[0]
+    return {
+        "name": name.decode("utf-8", "replace"),
+        "api": version_text(fields[0]),
+        "type": device_type(fields[4]),
+        "vendor": int(fields[2]),
+        "device": int(fields[3]),
+    }
+
+
 def probe() -> dict | None:
     """The devices the Vulkan loader enumerates, or ``None`` without a usable loader."""
     try:
@@ -110,16 +123,7 @@ def probe() -> dict | None:
         for index in range(min(count.value, _MAX_DEVICES)):
             buffer = ctypes.create_string_buffer(_PROPS_BUFFER)
             properties(handles[index], buffer)
-            fields = (ctypes.c_uint32 * 5).from_buffer(buffer)
-            name = buffer.raw[_NAME_OFFSET : _NAME_OFFSET + _NAME_SIZE].split(b"\0", 1)[0]
-            devices.append(
-                {
-                    "name": name.decode("utf-8", "replace"),
-                    "api": version_text(fields[0]),
-                    "type": device_type(fields[4]),
-                    "vendor": int(fields[2]),
-                }
-            )
+            devices.append(device_entry(buffer))
     finally:
         destroy(instance, None)
     return {"instance": instance_version, "devices": devices}
@@ -137,4 +141,13 @@ def main() -> int:
     return 0
 
 
-__all__ = ["NO_VULKAN", "SUBCOMMAND", "command", "device_type", "main", "probe", "version_text"]
+__all__ = [
+    "NO_VULKAN",
+    "SUBCOMMAND",
+    "command",
+    "device_entry",
+    "device_type",
+    "main",
+    "probe",
+    "version_text",
+]

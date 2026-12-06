@@ -29,7 +29,13 @@ SYSTEM_WINE = "System Wine"
 
 
 def _runner_label(path: Path) -> str:
-    """Picker label for an installed runner: tested builds are marked."""
+    """Picker label for an installed runner: tested builds are marked.
+
+    A Steam build is marked as such and never called recommended: Nadare did not download or
+    check it, and it runs only because the player picks it (#2165).
+    """
+    if runners_core.runner_source(path) == "steam":
+        return f"{path.name} · from Steam (not checked by Nadare)"
     standing = runners_core.standing(path)
     if standing == "custom":
         return path.name

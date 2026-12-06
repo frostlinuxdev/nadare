@@ -306,6 +306,7 @@ def apply(
     root = Path(root)
     expected = {rf.path: (rf.md5 or "").lower() for rf in plan.files}
     outcome = Outcome()
+    directdl._check_work_dirs(root)  # never clear a staging folder through a linked .nadare (#2232)
     staging = root / directdl.STATE_DIR / STAGING
     shutil.rmtree(staging, ignore_errors=True)
     total = len(patches.groups)
@@ -384,7 +385,11 @@ def _apply_group(
         for output in outputs:
             destination = directdl._safe_destination_path(root, output.path, directory=False)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(work / "new" / output.path, destination)
+            built_file = work / "new" / output.path
+            # On disk before the rename replaces the game's file (#2015).
+            with open(built_file, "rb") as handle:
+                os.fsync(handle.fileno())
+            os.replace(built_file, destination)
             if changed is not None:
                 changed.set()
     except Cancelled:
@@ -442,6 +447,29 @@ class RetiredScan:
     def complete(self) -> bool:
         """True when every list that still mattered could be read."""
         return not self.unreadable
+
+
+class CachedFetch:
+    """A fetch that asks once per URL and remembers the answer, a failure too (#1853).
+
+    The tidy-up reads the patch lists before it takes the game's lock and scans the disk again
+    under it; this cache keeps the second scan off the network. A Stop is not remembered.
+    """
+
+    def __init__(self, fetch: Callable[[str, Mapping[str, str] | None], bytes]) -> None:
+        self._fetch = fetch
+        self._answers: dict[str, bytes | directdl.DirectError] = {}
+
+    def __call__(self, url: str, headers: Mapping[str, str] | None = None) -> bytes:
+        if url not in self._answers:
+            try:
+                self._answers[url] = self._fetch(url, headers)
+            except directdl.DirectError as exc:
+                self._answers[url] = exc
+        answer = self._answers[url]
+        if isinstance(answer, directdl.DirectError):
+            raise answer
+        return answer
 
 
 def retired_scan(

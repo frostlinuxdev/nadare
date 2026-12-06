@@ -94,14 +94,21 @@ def _is_network(exc: BaseException) -> bool:
     )
 
 
-def _not_responding(host: str) -> str:
+def _not_responding(host: str, addresses: tuple[str, ...] = ()) -> str:
     """A server that never answered the connection (#1919): the PC is online, that host is not."""
     text = f"The download server {host} is not responding. Try again later"
     try:
         ipaddress.ip_address(host.strip("[]"))
     except ValueError:
-        # A name: the publisher's DNS may hand this resolver a dead address (Strinova, #1905).
-        return f"{text}, or try another DNS server."
+        # A name: the publisher's DNS may hand this resolver a dead address (Strinova, #1905),
+        # such as a CDN this network cannot reach while the others work (#2216).
+        text = f"{text}, or try another DNS server."
+        if addresses:
+            text += (
+                f" Its address {', '.join(addresses)} did not answer; this network may not"
+                " reach that server, while the publisher's other servers work."
+            )
+        return text
     return f"{text}."
 
 
@@ -122,7 +129,8 @@ def explain(exc: BaseException) -> str:
     for cause in chain:
         host = getattr(cause, "host", None)
         if type(cause).__name__ == "ServerNotResponding" and isinstance(host, str) and host:
-            return _not_responding(host)
+            addresses = getattr(cause, "addresses", ())
+            return _not_responding(host, tuple(addresses) if isinstance(addresses, tuple) else ())
     for cause in chain:
         if _is_network(cause):
             return (

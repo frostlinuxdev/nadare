@@ -112,6 +112,32 @@ def _mirrors(roots: tuple[str, ...], used: str, rel: str) -> tuple[str, ...]:
     return tuple(require_https(root + rel) for root in roots if root != used)
 
 
+def _parse_chunks(item: Mapping[str, Any], file_size: int) -> tuple[directdl.FileChunk, ...]:
+    """Parse Kuro's ``chunkInfos`` (inclusive byte ranges + md5) for per-chunk repair (#2117).
+
+    Returns ``()`` when absent or incomplete/malformed so the download uses the whole-file path.
+    """
+    raw = item.get("chunkInfos")
+    if not isinstance(raw, list) or not raw or file_size <= 0:
+        return ()
+    parsed: list[directdl.FileChunk] = []
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            return ()
+        raw_start = entry.get("start")
+        raw_end = entry.get("end")
+        raw_md5 = entry.get("md5")
+        if isinstance(raw_start, bool) or isinstance(raw_end, bool) or not isinstance(raw_md5, str):
+            return ()
+        try:
+            start = int(raw_start)
+            end = int(raw_end)
+        except (TypeError, ValueError):
+            return ()
+        parsed.append(directdl.FileChunk(start=start, end=end, md5=raw_md5.lower()))
+    return directdl._valid_chunks(tuple(parsed), file_size) or ()
+
+
 def _fetch_manifest(
     fetch: Fetch, roots: tuple[str, ...], index_file: str
 ) -> tuple[dict[str, Any], str]:
@@ -274,7 +300,12 @@ def resolve_game(
         url = require_https(root + rel)
         files.append(
             directdl.RemoteFile(
-                path=path, url=url, size=size, md5=md5, mirrors=_mirrors(roots, root, rel)
+                path=path,
+                url=url,
+                size=size,
+                md5=md5,
+                mirrors=_mirrors(roots, root, rel),
+                chunks=_parse_chunks(item, size),
             )
         )
 
@@ -346,6 +377,7 @@ def _bundle_files(
                     size=size,
                     md5=md5,
                     mirrors=_mirrors(roots, pack_root, rel),
+                    chunks=_parse_chunks(item, size),
                 )
             )
 

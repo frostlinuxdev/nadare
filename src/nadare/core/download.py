@@ -31,7 +31,7 @@ import urllib.request
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, BinaryIO, NoReturn
 
 from . import tls, transfer
 from .diskspace import human_size
@@ -56,7 +56,9 @@ _RETRYABLE_4XX = frozenset({408, 425, 429})
 #: Most of a redirect response's body Nadare will read before discarding it.
 REDIRECT_DRAIN_BYTES = 64 << 10
 MAX_TEXT_BYTES = 16 << 20
-MAX_DOWNLOAD_BYTES = 8 << 30
+#: Only a guard against an endless stream: single game archives pass 8 GiB, and the disk bounds
+#: the rest (audit 11-30 P01 F5, #2015).
+MAX_DOWNLOAD_BYTES = 128 << 30
 USER_AGENT = "nadare-launcher/0.1 (+https://github.com/frostlinuxdev/nadare)"
 
 #: Write errors that a retry can never fix: the disk or the destination is the
@@ -81,9 +83,21 @@ class ServerNotResponding(TimeoutError):
     names the host instead of telling an online user to check their connection.
     """
 
-    def __init__(self, host: str) -> None:
-        super().__init__(f"{host} did not answer the connection (timed out)")
+    def __init__(self, host: str, addresses: tuple[str, ...] = ()) -> None:
+        at = f" at {', '.join(addresses)}" if addresses and addresses != (host,) else ""
+        super().__init__(f"{host} did not answer the connection{at} (timed out)")
         self.host = host
+        #: The addresses that never answered (#2216): a name's DNS may have handed this
+        #: network a CDN it cannot reach.
+        self.addresses = addresses
+
+
+class _ConnectTimeout(TimeoutError):
+    """The connect deadline passed; ``addresses`` are the ones still unanswered (#2216)."""
+
+    def __init__(self, addresses: tuple[str, ...]) -> None:
+        super().__init__("timed out")
+        self.addresses = addresses
 
 
 class DownloadError(RuntimeError):
@@ -251,8 +265,10 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
             origin = _split_url(req.full_url)[:3]
             tscheme, thost, tport, _ = _split_url(target)
         except DownloadError as exc:
+            # The target, not the raw Location: a relative Location has no scheme, so
+            # public_text cannot strip a key or login it carries (#1853).
             self._refuse(
-                fp, f"refusing redirect from {req.full_url} to {newurl!r}: {exc}"
+                fp, f"refusing redirect from {req.full_url} to {target!r}: {exc}"
             )
         if origin[0] == "https" and tscheme != "https":
             self._refuse(fp, f"refusing insecure redirect from {req.full_url} to {target}")
@@ -275,13 +291,23 @@ def _make_tracked_connection(
             super().__init__(*args, **kwargs)
             self._create_connection = _dial  # Stop can end the connect (#1918)
 
+        def _tunnel(self) -> Any:
+            # The proxy's CONNECT goes through send() too, but it is not the request: a
+            # refusal here (or a TLS failure after it) is still before send (#1853).
+            self._nadare_tunneling = True
+            try:
+                return super()._tunnel()
+            finally:
+                self._nadare_tunneling = False
+
         def send(self, data: Any) -> None:
             if self.sock is None:
                 if self.auto_open:
                     self.connect()
                 else:
                     raise http.client.NotConnected()
-            state["sent"] = True
+            if not getattr(self, "_nadare_tunneling", False):
+                state["sent"] = True
             super().send(data)
 
     return _TrackedConnection
@@ -504,6 +530,17 @@ def _response_socket(response: Any) -> Any:
 #: RFC 8305 gives the first family a short head start, so a healthy IPv6 handshake on a long
 #: path is not lost to a slow IPv4 answer, while a dropped family costs a quarter second.
 HAPPY_EYEBALLS_DELAY = 0.25
+#: The longest one connect may take, whatever the caller's (read) timeout (#2216). A server
+#: that has not answered a SYN by then is not going to; the retry gets another address.
+CONNECT_TIMEOUT = 15.0
+#: Seconds an address that never answered a connect is dialled after every other one (#2216).
+DEAD_ADDRESS_TTL = 300.0
+#: Extra lookups made when every address of a name is one that never answered (#2216): the
+#: publisher's DNS (HoYo's spreads hosts over several CDNs, TTL 15-60 s) may name another.
+RELOOKUPS = 3
+#: (address, port) -> monotonic time until which it counts as dead (#2216).
+_DEAD_ADDRESSES: dict[tuple[str, int], float] = {}
+_DEAD_LOCK = threading.Lock()
 #: ``connect_ex`` codes that mean "still in flight", not "this address cannot work".
 _CONNECT_PENDING = frozenset({errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY})
 
@@ -530,6 +567,53 @@ def _interleaved_addresses(infos: list[Any]) -> list[Any]:
     return ordered
 
 
+def _dead_addresses() -> set[tuple[str, int]]:
+    """The addresses that never answered a connect and are still remembered (#2216)."""
+    now = time.monotonic()
+    with _DEAD_LOCK:
+        for key in [key for key, until in _DEAD_ADDRESSES.items() if until <= now]:
+            del _DEAD_ADDRESSES[key]
+        return set(_DEAD_ADDRESSES)
+
+
+def _mark_dead(targets: list[Any]) -> None:
+    until = time.monotonic() + DEAD_ADDRESS_TTL
+    with _DEAD_LOCK:
+        for target in targets:
+            _DEAD_ADDRESSES[(target[0], target[1])] = until
+
+
+def _mark_alive(target: Any) -> None:
+    with _DEAD_LOCK:
+        _DEAD_ADDRESSES.pop((target[0], target[1]), None)
+
+
+def _resolve(host: str, port: int, cancel: Cancel | None) -> list[Any]:
+    """The addresses to dial for ``host``, those that never answered last (#2216).
+
+    When every address of an answer is one that never answered, the name is looked up again,
+    up to :data:`RELOOKUPS` times, because the publisher's DNS may name a reachable CDN on
+    the next answer. The known-dead addresses are still dialled, after the rest: the route
+    may have come back.
+    """
+    infos = _interleaved_addresses(socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM))
+    dead = _dead_addresses()
+    if not dead:
+        return infos
+
+    def is_dead(info: Any) -> bool:
+        return (info[4][0], info[4][1]) in dead
+
+    for _ in range(RELOOKUPS):
+        if not infos or not all(is_dead(info) for info in infos):
+            break
+        _check_cancel(cancel)
+        fresh = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        known = {info[4] for info in infos}
+        infos += [info for info in _interleaved_addresses(fresh) if info[4] not in known]
+    return sorted(infos, key=is_dead)  # stable: the resolver's order is kept otherwise
+
+
 def _happy_connect(
     address: tuple[str, int],
     limit: float | None,
@@ -543,7 +627,9 @@ def _happy_connect(
     first answer is dialled at once; while it is still pending the next one follows
     :data:`HAPPY_EYEBALLS_DELAY` later, then the next, across both families. The first socket
     that connects is returned, with ``limit`` as its timeout, and the others are closed. The
-    whole call is still bounded by ``limit`` and raises ``TimeoutError`` at its end; Stop
+    whole call is bounded by ``limit``, and by :data:`CONNECT_TIMEOUT` (#2216), and raises
+    ``TimeoutError`` at its end; the addresses still pending then are remembered as dead, and
+    :func:`_resolve` puts them last next time (or looks the name up again). Stop
     (:data:`_CANCEL_POLL`) ends the wait too (#1918). Non-blocking sockets plus ``select``
     keep a pending connect at one fd and no thread. A name lookup itself still runs to the
     resolver's own timeout.
@@ -552,11 +638,13 @@ def _happy_connect(
 
     _check_cancel(cancel)
     host, port = address
-    infos = _interleaved_addresses(socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM))
+    infos = _resolve(host, port, cancel)
     if not infos:
         raise OSError(f"getaddrinfo returned nothing for {host}")
-    deadline = None if limit is None else time.monotonic() + limit
+    connect_limit = CONNECT_TIMEOUT if limit is None else min(limit, CONNECT_TIMEOUT)
+    deadline = time.monotonic() + connect_limit
     pending: list[socket.socket] = []
+    targets: dict[socket.socket, Any] = {}
     last: BaseException | None = None
     index = 0
     next_start = 0.0
@@ -582,6 +670,7 @@ def _happy_connect(
                     last = exc
                     continue
                 if code == 0:
+                    _mark_alive(target)
                     sock.settimeout(limit)
                     return sock
                 if code not in _CONNECT_PENDING:
@@ -589,6 +678,7 @@ def _happy_connect(
                     last = OSError(code, os.strerror(code))
                     continue
                 pending.append(sock)
+                targets[sock] = target
                 next_start = time.monotonic() + HAPPY_EYEBALLS_DELAY
             if not pending:
                 if index >= len(infos):
@@ -599,11 +689,12 @@ def _happy_connect(
             wait = _CANCEL_POLL
             if index < len(infos):
                 wait = min(wait, max(0.0, next_start - time.monotonic()))
-            if deadline is not None:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    raise TimeoutError("timed out")
-                wait = min(wait, left)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                unanswered = [targets[sock] for sock in pending]
+                _mark_dead(unanswered)
+                raise _ConnectTimeout(tuple(dict.fromkeys(str(t[0]) for t in unanswered)))
+            wait = min(wait, left)
             # poll, not select: Nadare raises its own file limit (fdlimit), and select()
             # refuses a descriptor numbered 1024 or higher.
             poller = select.poll()
@@ -614,6 +705,7 @@ def _happy_connect(
                 code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
                 pending.remove(sock)
                 if code == 0:
+                    _mark_alive(targets[sock])
                     sock.settimeout(limit)
                     return sock
                 sock.close()
@@ -683,8 +775,8 @@ def _dial(
         return _happy_connect(address, limit, source_address, cancel)
     except ServerNotResponding:
         raise
-    except TimeoutError as exc:  # the connect itself timed out: say which host (#1919)
-        raise ServerNotResponding(str(address[0])) from exc
+    except TimeoutError as exc:  # the connect itself timed out: say which host (#1919, #2216)
+        raise ServerNotResponding(str(address[0]), getattr(exc, "addresses", ())) from exc
 
 
 @contextlib.contextmanager
@@ -954,17 +1046,49 @@ def _drop_symlinked_part(part: Path) -> None:
         part.unlink()
 
 
+_PART_FLAGS = {
+    "wb": os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+    "ab": os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+    "r+b": os.O_RDWR,
+    "rb": os.O_RDONLY,
+}
+
+
+def _open_part(part: Path, mode: str) -> BinaryIO:
+    """``open(part, mode)`` that never follows a link at ``part`` (audit 11-30 P01 F7, #2015).
+
+    ``_drop_symlinked_part`` removes a link found before the open; one planted after that check
+    makes this open fail with ELOOP instead of writing through it.
+    """
+    fd = os.open(part, _PART_FLAGS[mode] | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    try:
+        return os.fdopen(fd, mode)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _emit_progress(emit: Emitter, stage: str, done: int, total: int) -> None:
     measurement = transfer.current_transfer()
     connections = measurement.active if measurement is not None else 0
     progress = (done / total) if total > 0 else None
     sizes = f"{human_size(done)} / {human_size(total)}" if total > 0 else human_size(done)
+    data: dict[str, Any] = {
+        "stage": stage,
+        "done": done,
+        "total": total,
+        "connections": connections,
+    }
+    endpoint = measurement.last_endpoint if measurement is not None else None
+    if endpoint is not None:
+        data["host"] = endpoint[0]
+        data["port"] = endpoint[1]
     emit(
         Event(
             "progress",
             f"{stage}: {sizes}",
             progress=progress,
-            data={"stage": stage, "done": done, "total": total, "connections": connections},
+            data=data,
         )
     )
 
@@ -982,6 +1106,33 @@ def _run_before_write(before_write: Callable[[Path], None] | None, target: Path)
             before_write(target)
         except BaseException as exc:
             raise _BeforeWriteRefused(exc) from None
+
+
+def _open_stream(
+    url: str,
+    *,
+    headers: Mapping[str, str],
+    timeout: int,
+    redirect_allowed: Callable[[str], bool] | None,
+    pool: HttpClientPool | None,
+) -> Any:
+    """Open ``url`` via ``pool`` when supported, else :func:`http_open` (shared HTTP path)."""
+    extra: dict[str, Any] = {}
+    if redirect_allowed is not None:
+        extra["redirect_allowed"] = redirect_allowed
+    if pool is None or not _pool_can_serve(url):
+        return http_open(url, headers=headers, timeout=timeout, **extra)
+    try:
+        return _open_pooled(
+            pool,
+            url,
+            headers=headers,
+            timeout=timeout,
+            redirect_allowed=redirect_allowed,
+        )
+    except ProxyNotSupported:
+        # A redirect reached a scheme whose proxy the pool cannot use: urllib can.
+        return http_open(url, headers=headers, timeout=timeout, **extra)
 
 
 def _download_once(
@@ -1008,24 +1159,16 @@ def _download_once(
     if offset:
         req_headers.setdefault("Range", f"bytes={offset}-")
 
-    extra: dict[str, Any] = {}
-    if redirect_allowed is not None:
-        extra["redirect_allowed"] = redirect_allowed
     limit = expected_size if expected_size is not None else MAX_DOWNLOAD_BYTES
+
     def open_url() -> Any:
-        if pool is None or not _pool_can_serve(url):
-            return http_open(url, headers=req_headers, timeout=timeout, **extra)
-        try:
-            return _open_pooled(
-                pool,
-                url,
-                headers=req_headers,
-                timeout=timeout,
-                redirect_allowed=redirect_allowed,
-            )
-        except ProxyNotSupported:
-            # A redirect reached a scheme whose proxy the pool cannot use: urllib can.
-            return http_open(url, headers=req_headers, timeout=timeout, **extra)
+        return _open_stream(
+            url,
+            headers=req_headers,
+            timeout=timeout,
+            redirect_allowed=redirect_allowed,
+            pool=pool,
+        )
 
     try:
         with _watch_connect(cancel):
@@ -1071,7 +1214,7 @@ def _download_once(
             if digests_out is not None and not resumed
             else None
         )
-        with open(part, mode) as fh:
+        with _open_part(part, mode) as fh:
             while True:
                 if cancel is not None and cancel.cancelled:
                     raise _cancelled()
@@ -1114,8 +1257,131 @@ RANGE_THRESHOLD = 256 << 20
 _MAX_RANGE_WORKERS = 32
 
 
-class _RangeUnsupported(DownloadError):
-    """The origin stopped supporting ranges after the initial probe."""
+class RangeUnsupported(DownloadError):
+    """The origin ignored a Range request (e.g. HTTP 200) or returned an unusable Content-Range."""
+
+
+_RangeUnsupported = RangeUnsupported
+
+
+def download_range(
+    url: str,
+    start: int,
+    end: int,
+    output: Any,
+    *,
+    expected_total: int | None = None,
+    headers: Mapping[str, str] | None = None,
+    retries: int = DEFAULT_RETRIES,
+    backoff: float = DEFAULT_BACKOFF,
+    timeout: int = DEFAULT_TIMEOUT,
+    chunk: int = DEFAULT_CHUNK,
+    cancel: Cancel | None = None,
+    redirect_allowed: Callable[[str], bool] | None = None,
+    pool: HttpClientPool | None = None,
+    on_progress: Callable[[int], None] | None = None,
+) -> str:
+    """Fetch inclusive byte range ``start``..``end`` into ``output`` at offset ``start`` (#2117).
+
+    Reuses :func:`_open_stream` (pooled keep-alive, proxy fallback, redirect guard, transfer
+    accounting, and retry policy). Returns the hex MD5 of the received bytes. Raises
+    :class:`RangeUnsupported` immediately when the server answers non-206 or a mismatched
+    ``Content-Range``.
+    """
+    if start < 0 or end < start:
+        raise ValueError(f"invalid byte range: {start}-{end}")
+    expected_len = end - start + 1
+    req_headers = {
+        **dict(headers or {}),
+        "Accept-Encoding": "identity",
+        "Range": f"bytes={start}-{end}",
+    }
+    attempts = max(1, retries)
+    last_error: Exception | None = None
+    attempt = 0
+    while attempt < attempts:
+        _check_cancel(cancel)
+        try:
+            with (
+                _watch_connect(cancel),
+                _open_stream(
+                    url,
+                    headers=req_headers,
+                    timeout=timeout,
+                    redirect_allowed=redirect_allowed,
+                    pool=pool,
+                ) as resp,
+            ):
+                if isinstance(resp, transfer.Response):
+                    resp.cancel = cancel
+                status = getattr(resp, "status", None) or resp.getcode()
+                if status != 206:
+                    raise RangeUnsupported(f"server ignored Range for {url} (HTTP {status})")
+                parsed = _parse_content_range(resp.headers.get("Content-Range", ""))
+                if parsed is None:
+                    raise RangeUnsupported(f"malformed Content-Range for {url}")
+                cr_start, cr_end, cr_total = parsed
+                if cr_start != start or cr_end != end:
+                    raise RangeUnsupported(
+                        f"unexpected Content-Range {cr_start}-{cr_end} for {url}"
+                    )
+                if expected_total is not None and cr_total != -1 and cr_total != expected_total:
+                    raise RangeUnsupported(
+                        f"unexpected Content-Range total {cr_total} for {url}"
+                    )
+                output.seek(start)
+                hasher = hashlib.md5()
+                done = 0
+                while True:
+                    _check_cancel(cancel)
+                    try:
+                        block = resp.read(min(chunk, expected_len + 1 - done))
+                    except http.client.IncompleteRead as exc:
+                        _check_cancel(cancel)
+                        raise DownloadError(
+                            f"incomplete range download for {public_url(url)}: {exc}"
+                        ) from scrub_exception(exc)
+                    if not block:
+                        _check_cancel(cancel)
+                        break
+                    done += len(block)
+                    if done > expected_len:
+                        raise RangeUnsupported(f"range body larger than requested for {url}")
+                    output.write(block)
+                    hasher.update(block)
+                    if on_progress is not None:
+                        on_progress(done)
+                if done != expected_len:
+                    raise DownloadError(
+                        f"incomplete range download: {done} of {expected_len} bytes"
+                    )
+                return hasher.hexdigest()
+        except Exception as exc:  # noqa: BLE001 - retry transient network/HTTP errors
+            if _is_cancelled(exc):
+                raise
+            if isinstance(exc, (RedirectRefused, RangeUnsupported)):
+                raise
+            if isinstance(exc, OSError) and exc.errno in _FATAL_WRITE_ERRNOS:
+                if exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
+                    raise DownloadError("not enough disk space for range download") from (
+                        scrub_exception(exc)
+                    )
+                raise DownloadError(f"cannot write range download: {exc}") from (
+                    scrub_exception(exc)
+                )
+            status = getattr(exc, "status", None)
+            if status is not None and 400 <= status < 500 and not transient_status(status):
+                raise
+            last_error = exc
+            attempt += 1
+            if attempt >= attempts:
+                break
+            delay = usable_retry_after(exc)
+            if delay is None:
+                delay = retry_delay(backoff, attempt)
+            _sleep(delay, cancel)
+    cause = scrub_exception(last_error) if last_error is not None else None
+    raise DownloadError(f"range download failed for {url}: {last_error}") from cause
 
 
 
@@ -1313,7 +1579,7 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
                                 != (start + offset, end, expected_size)):
                             raise _RangeUnsupported("server stopped honouring download ranges")
                         _run_before_write(before_write, path)
-                        with open(path, "ab" if offset else "wb") as output:
+                        with _open_part(path, "ab" if offset else "wb") as output:
                             done = offset
                             while True:
                                 combined.raise_if_cancelled()
@@ -1409,7 +1675,7 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
             _write_range_state(metadata, identity, spans, joined, before_write)
         _run_before_write(before_write, part)
         _drop_symlinked_part(part)
-        with open(part, "r+b") as output:
+        with _open_part(part, "r+b") as output:
             output.truncate(bounds[joined - 1][1] + 1)
             while block := output.read(chunk):
                 _check_cancel(cancel)
@@ -1520,29 +1786,34 @@ def _download_guarded(
     destination.parent.mkdir(parents=True, exist_ok=True)
     _drop_symlinked_part(part)
 
-    if (
-        resume
-        and (expected_sha256 or expected_sha512 or expected_size is not None)
-        and verify_file(
-            part, sha256=expected_sha256, sha512=expected_sha512, size=expected_size,
-            cancel=cancel,
-        )
-    ):
-        _check_cancel(cancel)  # a cancelled call never promotes a cached part (#1469)
-        _run_before_write(before_write, part)
-        _run_before_write(before_write, destination)
-        os.replace(part, destination)
-        digests = hash_file(destination, ("sha256", "sha512", "md5"), cancel=cancel)
-        _clear_ranges(part)
-        say(Event("log", f"reused verified download: {destination.name}"))
-        return DownloadResult(
-            destination,
-            destination.stat().st_size,
-            digests["sha256"],
-            digests["sha512"],
-            resumed=True,
-            md5=digests.get("md5", ""),
-        )
+    if resume and (expected_sha256 or expected_sha512 or expected_size is not None):
+        # Hash the staged file once and promote it only when it matches. The digest and the
+        # rename must not swap places: a Stop during the hash (or a read error) may not
+        # leave a file at the destination that this call did not verify (#1853).
+        digests: dict[str, str] | None = None
+        if part.is_file():
+            size = part.stat().st_size
+            if expected_size is None or size == expected_size:
+                digests = hash_file(part, ("sha256", "sha512", "md5"), cancel=cancel)
+                if expected_sha256 and digests["sha256"].lower() != expected_sha256.lower():
+                    digests = None
+                elif expected_sha512 and digests["sha512"].lower() != expected_sha512.lower():
+                    digests = None
+        if digests is not None:
+            _check_cancel(cancel)  # a cancelled call never promotes a cached part (#1469)
+            _run_before_write(before_write, part)
+            _run_before_write(before_write, destination)
+            os.replace(part, destination)
+            _clear_ranges(part)
+            say(Event("log", f"reused verified download: {destination.name}"))
+            return DownloadResult(
+                destination,
+                size,
+                digests["sha256"],
+                digests["sha512"],
+                resumed=True,
+                md5=digests.get("md5", ""),
+            )
 
     measurement = transfer.current_transfer()
     count = range_workers if range_workers is not None else getattr(measurement, "range_workers", 4)
@@ -2253,7 +2524,7 @@ def stream_download(
             # 200 branch below therefore never needs a (possibly absent)
             # ``hasher.reset()`` to discard stale input.
             if hasher is not None:
-                with open(part, "rb") as fh:
+                with _open_part(part, "rb") as fh:
                     while True:
                         block = fh.read(chunk)
                         if not block:
@@ -2272,7 +2543,7 @@ def stream_download(
         if total > limit:
             raise DownloadError(f"download larger than expected: {total} > {limit} bytes")
         part.parent.mkdir(parents=True, exist_ok=True)
-        with open(part, mode) as fh:
+        with _open_part(part, mode) as fh:
             while True:
                 if cancel is not None and cancel.cancelled:
                     raise _cancelled()

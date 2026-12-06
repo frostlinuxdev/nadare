@@ -276,9 +276,11 @@ def guard_launch(backend) -> None:
     Never raises anything but the refusal: an unexpected error lets the launch go ahead.
     """
     from .backends import BackendError
+    from .directkinds import NATIVE_KINDS
 
     try:
-        if getattr(backend, "kind", "") == "steam":
+        kind = getattr(backend, "kind", "")
+        if kind == "steam" or kind in NATIVE_KINDS:
             return
         found = problem()
     except Exception:  # noqa: BLE001 - the check must never be what breaks a launch

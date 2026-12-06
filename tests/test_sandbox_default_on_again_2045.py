@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""#2045: the Sandbox's hidden home folder is a small in-memory disk, and Yostar's in-game
-downloader reads its free space as the game's. Azur Promilia stops at "Disk space
-insufficient", and Zenless Zone Zero's resource download asks to free up space the disk has.
-Until the Sandbox reports the real free space, the games whose own downloader checks it start
-with the Sandbox off. A player who turned it on keeps it on.
+"""#2045: the games whose own downloader checks free space start in the Sandbox again.
+
+The Sandbox's hidden home folder used to be a small in-memory disk, and the in-game downloaders
+of Azur Promilia, Heaven Burns Red, Stella Sora and Zenless Zone Zero read its size as the
+game's free space and stopped, so these games started with the Sandbox off (#2049, #2137). The
+hidden folders are now empty folders on the real disk (#2139), so these games are on by default
+like every other game. A player who turned the switch off keeps it off.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from _backend_helpers import make_context
 
 from nadare.core import backends, gamesandbox
 
-OFF_BY_DEFAULT = ("azurpromilia-jp-yostar", "hbr-yostar", "stellasora-yostar", "direct-zzz")
+ON_AGAIN = ("azurpromilia-jp-yostar", "hbr-yostar", "stellasora-yostar", "direct-zzz")
 
 
 @pytest.fixture
@@ -30,37 +32,41 @@ def _sandbox_option(kind: str):
     return next(o for o in backends.get(kind).options if o.key == "secure_mode")
 
 
-@pytest.mark.parametrize("kind", OFF_BY_DEFAULT)
-def test_the_game_still_offers_the_sandbox_but_starts_with_it_off(kind):
+@pytest.mark.parametrize("kind", ON_AGAIN)
+def test_the_game_offers_the_sandbox_and_starts_with_it_on(kind):
     cls = backends.get(kind)
     assert cls.supports_secure_mode is True
-    assert cls.sandbox_default_on is False
     assert not getattr(cls, "sandbox_required", False)
-    assert backends.sandbox_default(kind) is False
+    assert backends.sandbox_default(kind) is True
 
 
-@pytest.mark.parametrize("kind", OFF_BY_DEFAULT)
-def test_the_settings_switch_shows_the_same_default_and_says_why(kind):
+@pytest.mark.parametrize("kind", ON_AGAIN)
+def test_the_settings_switch_shows_the_same_default_as_other_games(kind):
     option = _sandbox_option(kind)
-    assert option.kind == "bool" and option.default is False
-    assert "home folder" in option.help and "network" in option.help
-    assert "free space" in option.help
+    assert option.kind == "bool" and option.default is True
+    assert option.help == _sandbox_option("arknights-yostar").help
+    assert "free space" not in option.help
 
 
-@pytest.mark.parametrize("kind", OFF_BY_DEFAULT)
-def test_an_untouched_profile_runs_without_the_sandbox(tmp_path, production_default, kind):
+@pytest.mark.parametrize("kind", ON_AGAIN)
+def test_an_untouched_profile_runs_in_the_sandbox(tmp_path, production_default, kind):
     cls = backends.get(kind)
     backend = cls(make_context(tmp_path, kind, {}))
     assert gamesandbox.choice(backend.ctx.profile) is None
+    assert backend.secure_mode_enabled() is True
+
+
+@pytest.mark.parametrize("kind", ON_AGAIN)
+def test_a_player_who_turned_it_off_keeps_it_off(tmp_path, production_default, kind):
+    cls = backends.get(kind)
+    backend = cls(make_context(tmp_path, kind, {"secure_mode": False}))
     assert backend.secure_mode_enabled() is False
 
 
-@pytest.mark.parametrize("kind", OFF_BY_DEFAULT)
-def test_a_player_who_turned_it_on_keeps_it(tmp_path, production_default, kind):
-    cls = backends.get(kind)
-    backend = cls(make_context(tmp_path, kind, {"secure_mode": True}))
-    assert backend.secure_mode_enabled() is True
-    assert backend._sandbox_insisted() is True
+def test_no_game_is_left_off_for_the_free_space_reason():
+    from nadare.core import sandboxed
+
+    assert not hasattr(sandboxed, "FREE_SPACE_SANDBOX_HELP")
 
 
 def test_arknights_keeps_the_sandbox_on_by_default():
@@ -97,11 +103,11 @@ def _settings(tmp_path, kind: str):
     return config, page
 
 
-@pytest.mark.parametrize("kind", OFF_BY_DEFAULT)
+@pytest.mark.parametrize("kind", ON_AGAIN)
 def test_saving_settings_leaves_an_untouched_switch_unsaved(tmp_path, qapp, kind):
     config, page = _settings(tmp_path, kind)
     try:
-        assert page.option_widget("secure_mode").isChecked() is False
+        assert page.option_widget("secure_mode").isChecked() is True
         page.save()
         assert "secure_mode" not in config.profile("game")
         assert "secure_mode" not in config.profile("game").get("extra", {})
@@ -109,12 +115,12 @@ def test_saving_settings_leaves_an_untouched_switch_unsaved(tmp_path, qapp, kind
         page.deleteLater()
 
 
-@pytest.mark.parametrize("kind", OFF_BY_DEFAULT)
-def test_turning_the_switch_on_in_settings_is_saved(tmp_path, qapp, kind):
+@pytest.mark.parametrize("kind", ON_AGAIN)
+def test_turning_the_switch_off_in_settings_is_saved(tmp_path, qapp, kind):
     config, page = _settings(tmp_path, kind)
     try:
-        page.option_widget("secure_mode").setChecked(True)
+        page.option_widget("secure_mode").setChecked(False)
         page.save()
-        assert gamesandbox.choice(config.profile("game")) is True
+        assert gamesandbox.choice(config.profile("game")) is False
     finally:
         page.deleteLater()

@@ -78,20 +78,6 @@ def _recorded_game(profile: Mapping[str, Any]) -> Path | None:
     return None
 
 
-def _profile_folders(profile: Mapping[str, Any], name: str) -> Iterable[Path]:
-    """Every folder another profile records, including the game folder Add Game made."""
-    dirs = profile.get("owned_dirs")
-    if isinstance(dirs, list):
-        for entry in dirs:
-            value = _path_text(entry)
-            if value is not None:
-                yield _real(value)
-    yield from _folder_values(profile)
-    game_dir = libraries._game_folder(profile, name, None)
-    if game_dir is not None:
-        yield _real(game_dir)
-
-
 def _used_by_other(profiles: Mapping[str, Any], name: str, game_dir: Path) -> bool:
     """True when another game keeps the copy itself or something inside it (#1372 step 2)."""
     claim = location.overlapping(

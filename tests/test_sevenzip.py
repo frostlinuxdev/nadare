@@ -26,6 +26,34 @@ def test_system_candidates_are_preferred_in_order(tmp_path):
         assert calls == seen
 
 
+def _noexec_at(folder_of: Path):
+    """A run that fails like a noexec mount for files in ``folder_of``'s folder only."""
+
+    def run(argv, **kwargs):
+        if Path(argv[0]).parent == folder_of.parent:
+            raise OSError("noexec")
+        return subprocess.CompletedProcess(argv, 0)
+
+    return run
+
+
+def test_a_cache_on_a_noexec_drive_falls_back_to_the_system_7zip(tmp_path):
+    """The cached copy is run once before it is trusted (#2260)."""
+    src = tmp_path / "7zzs"
+    data = b"trusted test executable"
+    src.write_bytes(data)
+    src.chmod(0o755)
+    digest = hashlib.sha256(data).hexdigest()
+
+    def noexec(*args, **kwargs):
+        raise OSError("noexec")
+
+    found = sevenzip.find(which=lambda name: f"/usr/bin/{name}", bundled=src,
+                          expected_sha256=digest, cache_dir=lambda: tmp_path / "cache",
+                          run=noexec)
+    assert found is not None and found.startswith("/usr/bin/")
+
+
 def test_bundled_binary_requires_digest_and_is_cached(tmp_path, monkeypatch):
     src = tmp_path / "7zzs"
     data = b"trusted test executable"
@@ -33,19 +61,17 @@ def test_bundled_binary_requires_digest_and_is_cached(tmp_path, monkeypatch):
     digest = hashlib.sha256(data).hexdigest()
     cache = tmp_path / "cache"
     assert sevenzip.find(which=lambda _: None, bundled=src, expected_sha256=digest,
-                         cache_dir=lambda: cache) is not None
+                         cache_dir=lambda: cache, run=_noexec_at(src)) is not None
     expected = cache / "bin" / f"7zzs-{digest[:12]}"
     assert expected.stat().st_mode & 0o777 == 0o755
     src.chmod(0o755)
     # Test the copy path directly with an injected exec failure.
     result = sevenzip.find(which=lambda _: None, bundled=src, expected_sha256=digest,
                            cache_dir=lambda: cache,
-                           run=lambda *a, **k: (_ for _ in ()).throw(OSError("noexec")))
+                           run=_noexec_at(src))
     assert result == str(expected) and expected.read_bytes() == data
     assert expected.stat().st_mode & 0o777 == 0o755
-    def noexec(*args, **kwargs):
-        raise OSError("noexec")
-
+    noexec = _noexec_at(src)
     assert sevenzip.find(which=lambda _: None, bundled=src, expected_sha256=digest,
                          cache_dir=lambda: cache, run=noexec) == str(expected)
     expected.write_bytes(b"tampered")

@@ -96,8 +96,7 @@ def test_the_test_default_is_off_unless_a_test_asks():
 
 @pytest.mark.parametrize("kind", SUPPORTED)
 def test_the_settings_option_shows_the_kinds_own_default(kind):
-    # On for most kinds; off where the Sandbox breaks the game (#2045), so Settings shows
-    # what actually runs.
+    # Settings shows what actually runs: on for most kinds, off where a kind says so (CZN).
     option = next(o for o in backends.get(kind).options if o.key == "secure_mode")
     assert option.default is backends.sandbox_default(kind)
 

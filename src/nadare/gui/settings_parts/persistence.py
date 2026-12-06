@@ -26,8 +26,10 @@ from ...core.backends import kinds, supports_remake_prefix, supports_remember_me
 from ...core.config import Config, ProfileRemovedElsewhere, as_bool
 from .. import i18n
 from ..library import profile_title
+from .options import MultiChoiceEditor
 from .shared import (
     GAME_SUBTITLE,
+    _fill_gpu_combo,
     _fill_monitor_combo,
     _text_to_env,
 )
@@ -54,6 +56,7 @@ class PersistenceMixin:
             "steam_deck_mode": self.steam_deck_mode.isChecked(),
             "hide_uninstalled": self.hide_uninstalled.isChecked(),
             "default_monitor": self.default_monitor.currentData(),
+            "gpu": self.gpu.currentData(),
         }
         for key, widget in self._option_widgets.items():
             if key == "runner":
@@ -68,6 +71,8 @@ class PersistenceMixin:
                 state[key] = widget.value()
             elif isinstance(widget, QComboBox):
                 state[key] = widget.currentData()
+            elif isinstance(widget, MultiChoiceEditor):
+                state[key] = tuple(widget.values())
         return state
 
     def _has_unsaved_changes(self) -> bool:
@@ -151,6 +156,9 @@ class PersistenceMixin:
         _fill_monitor_combo(self.default_monitor, saved_monitor)
         monitor_index = self.default_monitor.findData(str(saved_monitor or ""))
         self.default_monitor.setCurrentIndex(monitor_index if monitor_index >= 0 else 0)
+        _fill_gpu_combo(self.gpu, config.data.get("gpu"))
+        gpu_index = self.gpu.findData(str(config.data.get("gpu") or ""))
+        self.gpu.setCurrentIndex(gpu_index if gpu_index >= 0 else 0)
 
     def _set_app_only(self, app_only: bool) -> None:
         self._app_only = app_only
@@ -205,6 +213,10 @@ class PersistenceMixin:
             settings["default_monitor"] = self.default_monitor.currentData()
         else:
             settings.pop("default_monitor", None)
+        if self.gpu.currentData():
+            settings["gpu"] = self.gpu.currentData()
+        else:
+            settings.pop("gpu", None)
 
     def _confirm_environment(self, data: dict[str, Any]) -> bool:
         """Ask before saving a changed, non-empty Environment; True means go ahead.
@@ -326,6 +338,7 @@ class PersistenceMixin:
                     previous=str(data.get("custom_background") or ""),
                 )
 
+                option_backend = self._option_backend(data["backend"], data)
                 for option in self._backend_options(data["backend"]):
                     if option.key in ("install_dir", "runner"):
                         continue
@@ -336,9 +349,10 @@ class PersistenceMixin:
                         continue
                     existing = self._option_value(data, option.key)
                     value = self._read_editor(option, editor, warnings)
-                    if self._is_default_option_value(option, value) and not (
+                    default = self._option_default(option, option_backend)
+                    if self._is_default_option_value(option, value, default) and not (
                         existing not in (None, "", {}, [])
-                        and existing != option.default
+                        and existing != default
                     ):
                         # Defaults (and empty text) are not persisted; the backend
                         # already falls back to them when the key is absent.

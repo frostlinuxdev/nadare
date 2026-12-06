@@ -42,6 +42,8 @@ from ..core.directkinds import (
     HOYO_KINDS,
     LAUNCHER_KINDS,
     LAUNCHER_WIZARD,
+    NATIVE_KINDS,
+    NATIVE_WIZARD,
     TIER_HELP,
     hoyo_visible,
     tier_of,
@@ -148,6 +150,22 @@ _CATALOG: tuple[GameType, ...] = (
             ),
         )
         for kind, title, root, subdir, exe in LAUNCHER_WIZARD
+    ),
+    *(
+        GameType(
+            title,
+            kind,
+            install_subdir=subdir,
+            install_root=root,
+            exes=(exe,),
+            badge=tier_of(kind),
+            badge_help=(
+                "The game's official Linux build, downloaded from the publisher. "
+                + TIER_HELP[tier_of(kind)]
+                + " It updates itself."
+            ),
+        )
+        for kind, title, root, subdir, exe in NATIVE_WIZARD
     ),
 )
 
@@ -987,9 +1005,11 @@ class AddGameDialog(QDialog):
                     )
                 self.reused = reuse
                 owned_dirs.append(str(game_dir))
-                if kind in PREFIX_KINDS:
+                if kind in NATIVE_KINDS or kind in PREFIX_KINDS:
+                    # A native game keeps the "<game>/install" layout its default folder
+                    # uses, so a reused copy is found in the same place.
                     chosen = (reuse.install_dir if reuse else None) or game_dir / "install"
-                    if not self._prefix_touched:
+                    if kind in PREFIX_KINDS and not self._prefix_touched:
                         prefix_value = str((reuse.prefix if reuse else None) or game_dir / "prefix")
                 else:
                     chosen = (reuse.install_dir if reuse else None) or game_dir

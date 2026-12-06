@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...core import (
+    backends,
     paths,
     process,
     shortcuts,
@@ -97,6 +98,11 @@ class RemovalMixin:
         )
         if _selinux_note:
             info = f"{info}\n\n{_selinux_note}"
+        note = backends.removal_note(
+            str(self.config.profiles[profile].get("backend") or "")
+        )
+        if note:
+            info = f"{info}\n\n{note}"
         box.setInformativeText(info)
         # One idea per line, the path on a line of its own: a single long line made the box
         # wider than the screen and cut the end off (b23-rc4 click-through).
@@ -246,6 +252,8 @@ class RemovalMixin:
         QThreadPool.globalInstance().start(task)
 
     def _on_game_removed(self, profile: str, result: object) -> None:
+        if sip.isdeleted(self) or self._closing:
+            return
         title = self._game_title(profile)
         self._busy.pop(profile, None)
         if self._removal_changed_nothing(result):
@@ -320,6 +328,8 @@ class RemovalMixin:
             pass
 
     def _on_remove_failed(self, profile: str, message: str) -> None:
+        if sip.isdeleted(self) or self._closing:
+            return
         self._busy.pop(profile, None)
         if profile == self._current_profile:
             self.game.fail(message, quiet=True)

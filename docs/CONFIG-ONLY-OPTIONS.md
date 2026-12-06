@@ -36,6 +36,10 @@ Example (`~/.config/nadare/config.json`, one game under `profiles`):
 | `umu_binary` | Use this umu-run instead of Nadare's own | Wine games that run through umu; not Chaos Zero Nightmare |
 | `sandbox_share_pid` | Give the game this computer's process list instead of its own (PID namespace). Only for a game that cannot start without it | Sandboxed games |
 | `sandbox_host_tmp` | Give the game this computer's `/tmp` instead of a private one. Only for a game that needs a file Nadare cannot put there | Sandboxed games |
+| `sandbox_read_only` | A list of absolute paths the game may read (a mods folder on another disk). Checked at each launch; see `SECURE-MODE.md` | Sandboxed games |
+| `sandbox_bind` | A list of absolute paths the game may read and write. Checked at each launch; see `SECURE-MODE.md` | Sandboxed games |
+| `sandbox_symlinks` | A list of links made inside the Sandbox, each `{"link": "/abs/path", "target": "/abs/path"}`; see `SECURE-MODE.md` | Sandboxed games (not in the Flatpak) |
+| `sandbox_tmpfs` | A list of absolute paths given to the game as empty private folders in memory; see `SECURE-MODE.md` | Sandboxed games (not in the Flatpak) |
 | `exe_name` | The game or launcher executable inside the game folder; shown in Settings for Wine and Script games only | all but Wine and Script |
 | `process_match` | Text used to find the running game; shown in Settings for Script games only, config-only for every other kind | all but Script |
 | `stop_grace_seconds` | How long Stop asks the game to close before it is forced (default 8; `0` skips the request). Only for the games Nadare launches itself (launcher-based and direct); CZN stops at once | launcher-based and direct games |

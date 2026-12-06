@@ -16,6 +16,7 @@ from nadare.core.directkinds import (
     CATALOG_KINDS,
     DIRECT_LABEL,
     HELD_BACK_KINDS,
+    NATIVE_KINDS,
     TIER_EXPERIMENTAL,
     TIER_HELP,
     TIER_VERIFIED,
@@ -40,7 +41,7 @@ def test_entries_cover_catalog_once_and_sort_verified_first() -> None:
     assert len(kinds) == len(set(kinds))
     steam_tiles = {kind for kind in kinds if steamstore.app_id_of(kind)}
     assert steam_tiles  # Steam games are tiles of their own (see test_steamstore.py)
-    assert set(kinds) - steam_tiles == (set(CATALOG_KINDS) | LEGACY_KINDS) - set(
+    assert set(kinds) - steam_tiles == (set(CATALOG_KINDS) | LEGACY_KINDS | NATIVE_KINDS) - set(
         backends.unavailable()
     ) - HELD_BACK_KINDS
     assert [entry.tier == TIER_VERIFIED for entry in result] == sorted(

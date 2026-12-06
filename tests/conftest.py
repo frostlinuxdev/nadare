@@ -26,6 +26,9 @@ _SRC = _REPO_ROOT / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+# A worker ended by pytest-timeout must not leave --dist loadfile waiting forever.
+from _xdist_loadfile import pytest_xdist_make_scheduler  # noqa: E402, F401
+
 
 @pytest.fixture(autouse=True)
 def _isolated_environment(
@@ -130,6 +133,23 @@ def _host_userns_unrestricted(monkeypatch, request):
     from nadare.core import userns
 
     monkeypatch.setattr(userns, "restricted", lambda *a, **k: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_host_systemd_creds(monkeypatch):
+    """Tests never reach the host's credential service: by default it cannot seal (#2279).
+
+    Tests of the sealed copy replace ``sealed._run`` with their own fake.
+    """
+    import subprocess
+
+    from nadare.core import sealed
+
+    def unavailable(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="not in tests")
+
+    monkeypatch.setattr(sealed, "_run", unavailable)
+    monkeypatch.setattr(sealed, "_available", None)
 
 
 @pytest.fixture(autouse=True)
@@ -265,6 +285,16 @@ def _no_live_publisher_news(monkeypatch):
         return request(method, url, **kwargs)
 
     monkeypatch.setattr(news, "_request", offline)
+
+
+@pytest.fixture(autouse=True)
+def _no_remembered_dead_addresses():
+    """Addresses that never answered are remembered process-wide (#2216); not across tests."""
+    from nadare.core import download
+
+    download._DEAD_ADDRESSES.clear()
+    yield
+    download._DEAD_ADDRESSES.clear()
 
 
 @pytest.fixture(autouse=True)

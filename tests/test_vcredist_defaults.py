@@ -16,6 +16,7 @@ SKIPPED = (
     "direct-genshin",
     "direct-hsr",
     "direct-zzz",
+    "direct-petit-planet",
     "arknights-yostar",
     "stellasora-yostar",
     "direct-wuwa",

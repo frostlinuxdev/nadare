@@ -9,7 +9,9 @@ left it behind on failure; only some kept a symlinked config a symlink.
 from __future__ import annotations
 
 import ast
+import json
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -116,3 +118,84 @@ def test_migrated_writers_have_no_private_copy(rel):
             own = "mkstemp" in src or ".part" in src
             assert not own, f"{rel}:{fn.name} still rolls its own"
             assert "atomicfile.write" in src, f"{rel}:{fn.name} should call atomicfile.write"
+
+
+# Private writers that copied the temp+rename by hand; they now go through the helper too.
+# ``backends/czn/auth.py`` keeps its own: it runs as a standalone helper without Nadare.
+PRIVATE_WRITERS = [
+    ("backends/czn/backend_parts/credentials.py", "_write_private"),
+    ("core/kurotokens.py", "_write"),
+    ("core/steamundo.py", "_write"),
+    ("backends/winegame_parts/versions.py", "_write_install_marker"),
+    ("core/flatpakmove.py", "_write_json"),
+    ("core/secrets.py", "_save_file"),
+]
+
+
+@pytest.mark.parametrize(("rel", "name"), PRIVATE_WRITERS)
+def test_private_writers_use_the_helper(rel, name):
+    tree = ast.parse((SRC / rel).read_text(encoding="utf-8"))
+    found = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name]
+    assert found, f"{rel}:{name} is gone"
+    src = ast.unparse(found[0])
+    assert "mkstemp" not in src, f"{rel}:{name} still rolls its own"
+    assert "atomicfile.write" in src, f"{rel}:{name} should call atomicfile.write"
+
+
+def test_kuro_tokens_and_steam_undo_files_stay_private(tmp_path):
+    from nadare.core import kurotokens, steamundo
+
+    tokens = tmp_path / "kuro" / "tokens.json"
+    kurotokens._write(tokens, b"{}")
+    assert tokens.read_bytes() == b"{}"
+    assert stat.S_IMODE(tokens.stat().st_mode) == 0o600
+
+    steamundo._write({"a": 1}, tmp_path / "state")
+    undo = steamundo._path(tmp_path / "state")
+    assert json.loads(undo.read_text()) == {"a": 1}
+    assert stat.S_IMODE(undo.stat().st_mode) == 0o600
+    assert [p.name for p in undo.parent.iterdir()] == [undo.name]
+
+
+def test_flatpak_move_journal_keeps_its_format_and_stays_private(tmp_path):
+    from nadare.core import flatpakmove
+
+    path = tmp_path / "move" / "journal.json"
+    flatpakmove._write_json(path, {"b": 1, "a": [2]})
+    assert path.read_text(encoding="utf-8") == '{\n  "a": [\n    2\n  ],\n  "b": 1\n}\n'
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert [p.name for p in path.parent.iterdir()] == ["journal.json"]
+
+
+def test_install_marker_replaces_a_planted_link_and_stays_private(tmp_path):
+    from nadare.backends.winegame_parts.versions import INSTALL_MARKER, VersionsMixin
+
+    class Backend(VersionsMixin):
+        def install_dir(self):
+            return tmp_path / "game"
+
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    marker = tmp_path / "game" / INSTALL_MARKER
+    marker.parent.mkdir()
+    marker.symlink_to(victim)
+    Backend()._write_install_marker(("1.0", "2.0"))
+    assert victim.read_text() == "keep"
+    assert not marker.is_symlink()
+    assert marker.read_text() == "sync in progress\nupdate from 1.0 to 2.0\n"
+    assert stat.S_IMODE(marker.stat().st_mode) == 0o600
+    assert [p.name for p in marker.parent.iterdir()] == [INSTALL_MARKER]
+
+
+def test_secret_fallback_file_keeps_its_format_and_is_private_again(tmp_path):
+    from nadare.core import secrets
+
+    path = tmp_path / "cfg" / "secrets.json"
+    store = secrets.SecretStore(path)
+    store._save_file({"b": "2", "a": "1"})
+    assert path.read_text(encoding="utf-8") == '{\n  "a": "1",\n  "b": "2"\n}\n'
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    path.chmod(0o644)  # a backup tool restored it loosely: the next save is private again
+    store._save_file({})
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert [p.name for p in path.parent.iterdir()] == ["secrets.json"]

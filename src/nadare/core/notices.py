@@ -12,6 +12,12 @@ document (``<index base>/notices.json``)::
 
 Only text is accepted. The link is shown as a button the user must click, and only on an
 allow-listed host. The answer is cached on disk and a failure is silent.
+
+The same document can turn an external translation tool off (#2060)::
+
+    {"external_tools": {"cpdd-en": {"enabled": false, "reason": "..."}}}
+
+Builds that predate it read only ``notices`` and ignore the field. See :func:`tool_switches`.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 from urllib.parse import urlparse
 
@@ -32,8 +39,13 @@ log = logging.getLogger(__name__)
 CACHE_NAME = "notices.json"
 FRESH_SECONDS = 6 * 3600
 BACKOFF_SECONDS = 3600
+#: After a failed operation the feed is read again when the copy is older than this (#2093).
+AFTER_FAILURE_SECONDS = 30 * 60
 MAX_NOTICES = 10
+MAX_PER_GAME = 5  # rows in a game page's known-issues list (#2093)
 MAX_TEXT = 280
+MAX_REASON = 200
+TOOL_OFF_REASON = "Nadare has turned off this tool for now."
 MAX_BYTES = 64 * 1024
 SEVERITIES = ("info", "warn", "block")  # least to most severe
 _ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
@@ -49,6 +61,7 @@ class Notice:
     link: str | None = None
     below: str | None = None  # applies to running versions older than this
     kinds: tuple[str, ...] = ()  # applies to users who have one of these game kinds
+    added: str | None = None  # the date the index recorded, when it records one
 
 
 def feed_url() -> str:
@@ -60,6 +73,16 @@ def feed_url() -> str:
 def _clean_text(value: Any) -> str:
     text = "".join(ch if ch.isprintable() else " " for ch in str(value))
     return " ".join(text.split())[:MAX_TEXT]
+
+
+def _added(value: Any) -> str | None:
+    """The recorded date as ``YYYY-MM-DD``, or ``None`` when it is missing or not a date."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value.strip()).isoformat()
+    except ValueError:
+        return None
 
 
 def link_allowed(value: Any, feed: str) -> str | None:
@@ -102,11 +125,16 @@ def _one(raw: Any, feed: str) -> Notice | None:
         return None
     if not all(isinstance(k, str) and _KIND_RE.fullmatch(k) for k in kinds):
         return None
-    return Notice(nid, text, severity, _link(raw.get("link"), feed), below, tuple(kinds))
+    added = _added(raw.get("added", raw.get("added_at")))
+    return Notice(
+        nid, text, severity, _link(raw.get("link"), feed), below, tuple(kinds), added
+    )
 
 
-def parse(document: Any, *, url: str = "") -> list[Notice]:
-    """The valid notices in ``document`` (at most :data:`MAX_NOTICES`, ids unique)."""
+def parse(
+    document: Any, *, url: str = "", limit: int | None = MAX_NOTICES
+) -> list[Notice]:
+    """The valid notices in ``document`` (at most ``limit``, ids unique; ``None`` = no cap)."""
     rows = document.get("notices") if isinstance(document, dict) else None
     if not isinstance(rows, list):
         return []
@@ -117,9 +145,42 @@ def parse(document: Any, *, url: str = "") -> list[Notice]:
         if item is not None and item.id not in seen:
             seen.add(item.id)
             found.append(item)
-        if len(found) >= MAX_NOTICES:
+        if limit is not None and len(found) >= limit:
             break
     return found
+
+
+def tool_switches(document: Any) -> dict[str, str]:
+    """``{tool id: reason}`` for each tool the document turns off (#2060).
+
+    Only ``"enabled": false`` (a real JSON false) turns a tool off: a missing, garbled or
+    wrongly typed field leaves every tool on. The reason is plain text, capped at
+    :data:`MAX_REASON` characters; without one a plain sentence stands in. Ids are not checked
+    against the known tools here (see :func:`nadare.core.externalpatch.switched_off_in`).
+    """
+    table = document.get("external_tools") if isinstance(document, dict) else None
+    if not isinstance(table, dict):
+        return {}
+    found: dict[str, str] = {}
+    for tool_id, entry in table.items():
+        if not isinstance(tool_id, str) or not _ID_RE.fullmatch(tool_id):
+            continue
+        if not isinstance(entry, dict) or entry.get("enabled") is not False:
+            continue
+        raw = entry.get("reason")
+        reason = _clean_text(raw)[:MAX_REASON] if isinstance(raw, str) else ""
+        found[tool_id] = reason or TOOL_OFF_REASON
+    return found
+
+
+def cached_document(url: str | None = None) -> dict[str, Any] | None:
+    """The last notices document fetched for ``url`` (the feed by default), read from the
+    cache only, or ``None``. Never touches the network and never raises."""
+    url = feed_url() if url is None else url
+    if not url.startswith("https://"):
+        return None
+    payload = _read_cache(url).get("payload")
+    return payload if isinstance(payload, dict) else None
 
 
 def applies(item: Notice, running: str, installed_kinds: Iterable[str]) -> bool:
@@ -177,6 +238,23 @@ def _write_cache(entry: dict[str, Any]) -> None:
         log.debug("could not write the notices cache", exc_info=True)
 
 
+def for_kind(
+    items: Iterable[Notice], running: str, kind: str, *, limit: int = MAX_PER_GAME
+) -> list[Notice]:
+    """The notices a game page lists as known issues (#2093), most severe first.
+
+    Only notices whose ``kinds`` name ``kind`` (a notice without kinds is for the whole
+    launcher and stays in the banner) and whose ``below`` still holds for ``running``.
+    Dismissing the banner does not hide one here: it stays until the index drops it.
+    Feed order is kept within a severity; at most ``limit`` come back.
+    """
+    if not kind:
+        return []
+    found = [x for x in items if kind in x.kinds and applies(x, running, (kind,))]
+    found.sort(key=lambda x: -SEVERITIES.index(x.severity))  # stable: feed order kept
+    return found[:limit]
+
+
 def _within(stamp: Any, now: float, seconds: float) -> bool:
     return isinstance(stamp, (int, float)) and 0 <= now - stamp < seconds
 
@@ -187,18 +265,28 @@ def load(
     fetch: Callable[[str, int], Any] | None = None,
     now: float | None = None,
     timeout: int = 10,
+    limit: int | None = MAX_NOTICES,
+    strict: bool = False,
+    fresh_seconds: float = FRESH_SECONDS,
 ) -> list[Notice]:
-    """The current notices; never raises. Cached six hours, one-hour backoff after a failure."""
+    """The current notices; cached six hours, one-hour backoff after a failure.
+
+    A failed fetch is silent and falls back to the last good copy, unless
+    ``strict`` is set: then it raises, so a command that must tell the user can.
+    ``limit`` caps how many notices come back (the banner only ever needs one, but
+    ``nadare notices --all`` shows the whole feed). ``fresh_seconds`` is how old the
+    cached copy may be (shorter after a failed operation, #2093); the backoff stays.
+    """
     url = feed_url() if url is None else url
     if not url.startswith("https://"):
         return []
     now = time.time() if now is None else now
     entry = _read_cache(url)
     good = entry.get("payload") if isinstance(entry.get("payload"), dict) else None
-    if good is not None and _within(entry.get("ok_at"), now, FRESH_SECONDS):
-        return parse(good, url=url)
+    if good is not None and _within(entry.get("ok_at"), now, fresh_seconds):
+        return parse(good, url=url, limit=limit)
     if _within(entry.get("failed_at"), now, BACKOFF_SECONDS):
-        return parse(good, url=url)
+        return parse(good, url=url, limit=limit)
     try:
         payload = (fetch or _default_fetch)(url, timeout)
         if not isinstance(payload, dict) or len(json.dumps(payload)) > MAX_BYTES:
@@ -208,9 +296,22 @@ def load(
         _write_cache(
             {"url": url, "ok_at": entry.get("ok_at"), "failed_at": now, "payload": good}
         )
-        return parse(good, url=url)
+        if strict:
+            raise
+        return parse(good, url=url, limit=limit)
     _write_cache({"url": url, "ok_at": now, "failed_at": None, "payload": payload})
-    return parse(payload, url=url)
+    return parse(payload, url=url, limit=limit)
 
 
-__all__ = ["Notice", "applies", "feed_url", "link_allowed", "load", "parse", "pick"]
+__all__ = [
+    "Notice",
+    "applies",
+    "cached_document",
+    "feed_url",
+    "for_kind",
+    "link_allowed",
+    "load",
+    "parse",
+    "pick",
+    "tool_switches",
+]

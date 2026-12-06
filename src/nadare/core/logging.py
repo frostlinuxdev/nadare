@@ -154,6 +154,9 @@ class MaskingFilter(logging.Filter):
             record.exc_text = mask_traceback(record.exc_text)
         if record.stack_info:
             record.stack_info = mask_traceback(record.stack_info)
+        if not isinstance(record.msg, str):
+            # ``log.error(exc)``: the message is formatted with str() anyway; mask that (#2232).
+            record.msg = str(record.msg)
         if isinstance(record.msg, str) and not isinstance(record.args, dict):
             try:
                 record.msg = mask(record.getMessage())
@@ -169,13 +172,20 @@ class MaskingFilter(logging.Filter):
                     k: (
                         _REDACTED
                         if is_secret_key(k)
-                        else (mask(v) if isinstance(v, str) else v)
+                        else _mask_arg(v)
                     )
                     for k, v in record.args.items()
                 }
             else:
                 record.args = tuple(mask(a) if isinstance(a, str) else a for a in record.args)
         return True
+
+
+def _mask_arg(value: Any) -> Any:
+    """A dict arg masked: numbers and None stay as they are for ``%d``/``%f`` (#2232)."""
+    if value is None or isinstance(value, (int, float)):
+        return value
+    return mask(value if isinstance(value, str) else str(value))
 
 
 def _fallback_handler(

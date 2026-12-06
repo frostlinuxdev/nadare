@@ -165,13 +165,24 @@ class Measurement:
         self.lock = threading.Lock()
         self.active = self.opened = self.bytes = 0
         self.hosts = set()
+        self.last_endpoint: tuple[str, int] | None = None
         self.started = time.monotonic()
 
     def opened_response(self, url, opened):
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        try:
+            port = parts.port
+        except ValueError:
+            port = None
+        if port is None:
+            port = 443 if parts.scheme == "https" else 80
         with self.lock:
             self.active += 1
             self.opened += int(opened)
-            self.hosts.add(urlsplit(url).hostname or "")
+            self.hosts.add(host)
+            if host:
+                self.last_endpoint = (host, port)
 
     def summary(self):
         seconds = max(time.monotonic() - self.started, 1e-9)
@@ -207,31 +218,53 @@ def measure(workers, emit):
             emit(Event("log", message, data=data))
 
 
+def _response_method(response) -> str | None:
+    """The request method behind ``response``, when the transport records it."""
+    for candidate in (response, getattr(response, "_response", None)):
+        method = getattr(candidate, "_method", None)
+        if isinstance(method, str):
+            return method.upper()
+    return None
+
+
 def _declared_length(response) -> int | None:
-    """Declared ``Content-Length`` for a response whose body is not chunked or empty-by-status."""
+    """Declared body length of a response, or None when its framing is unknown.
+
+    A HEAD answer, a 1xx/204/304 status and any ``Transfer-Encoding`` have no declared
+    body length, and ``Content-Length`` beside ``Transfer-Encoding`` is ignored
+    (RFC 9112 6.3). Repeated ``Content-Length`` fields count only when they agree;
+    anything else is unknown, so the early-EOF check stays off instead of guessing.
+    """
     status = getattr(response, "status", None)
-    if status in (204, 304):
+    if isinstance(status, int) and (100 <= status < 200 or status in (204, 304)):
+        return None
+    if _response_method(response) == "HEAD":
         return None
     headers = getattr(response, "headers", None)
     if headers is None:
         return None
-    raw_len = None
-    transfer_enc = None
+    lengths: list[str] = []
+    transfer_encoding = False
     if hasattr(headers, "items"):
         for key, value in headers.items():
             lower = str(key).lower()
-            if lower == "content-length" and raw_len is None:
-                raw_len = value
+            if lower == "content-length":
+                lengths.append(str(value))
             elif lower == "transfer-encoding":
-                transfer_enc = value
+                transfer_encoding = True
     elif hasattr(headers, "get"):
         raw_len = headers.get("Content-Length")
-        transfer_enc = headers.get("Transfer-Encoding")
-    if transfer_enc and "chunked" in str(transfer_enc).lower():
+        if raw_len is not None:
+            lengths.append(str(raw_len))
+        transfer_encoding = headers.get("Transfer-Encoding") is not None
+    if transfer_encoding or not lengths:
         return None
-    if raw_len is None:
+    values = {
+        part.strip() for value in lengths for part in value.split(",") if part.strip()
+    }
+    if len(values) != 1:
         return None
-    text = str(raw_len).strip()
+    text = next(iter(values))
     if not text.isdigit():
         return None
     return int(text)

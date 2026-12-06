@@ -127,6 +127,7 @@ OPTION_KINDS = (
     "int",
     "bool",
     "choice",
+    "multichoice",
     "runner",
     "args",
     "env",
@@ -154,7 +155,7 @@ class Option:
     def __post_init__(self) -> None:
         if self.kind not in OPTION_KINDS:
             raise ValueError(f"unknown option kind: {self.kind!r}")
-        if self.kind == "choice" and not self.choices:
+        if self.kind in ("choice", "multichoice") and not self.choices:
             raise ValueError(f"choice option {self.key!r} needs choices")
 
 
@@ -196,6 +197,10 @@ CONFIG_ONLY_KEYS = frozenset(
         "umu_binary",
         "sandbox_share_pid",
         "sandbox_host_tmp",
+        "sandbox_read_only",
+        "sandbox_bind",
+        "sandbox_symlinks",
+        "sandbox_tmpfs",
         "stop_grace_seconds",
     }
 )
@@ -304,6 +309,10 @@ class GameBackend(ABC):
     #: defaults to "Learn more". Purely informational; never blocks anything.
     page_notice: ClassVar[tuple[str, str] | tuple[str, str, str] | None] = None
 
+    #: One line the removal dialog adds, for data the game keeps outside its folders
+    #: (osu!'s beatmaps in ``~/.local/share/osu``): what stays when the game is uninstalled.
+    removal_note: ClassVar[str | None] = None
+
     #: The key of one ``choice`` option the Store's install confirm asks for before the first
     #: download (#990), e.g. a resource quality; ``install_choice_sizes`` gives each value's
     #: download size so the confirm can say how much it fetches.
@@ -339,6 +348,14 @@ class GameBackend(ABC):
             return False
         data = self.ctx.profile if profile is None else profile
         return not bool(data.get("accept_account_notice", False))
+
+    def option_default(self, option: Option) -> Any:
+        """The effective default for ``option`` on this profile (default: ``option.default``).
+
+        Override when an unset key behaves differently for an existing install than for a
+        fresh one, so Settings shows the live value and persists an explicit override.
+        """
+        return option.default
 
     # Convenience for subclasses.
     def info(self, message: str, **data: Any) -> None:
@@ -646,6 +663,14 @@ def supports_update(kind: str) -> bool:
         return False
 
 
+def self_updates(kind: str) -> bool:
+    """Whether ``kind``'s game updates and repairs itself, so Nadare leaves both to it."""
+    try:
+        return bool(getattr(get(kind), "self_updates", False))
+    except BackendError:
+        return False
+
+
 def supports_sandbox(kind: str) -> bool:
     """Whether ``kind`` can run its game in the Sandbox (safe for unknown kinds)."""
     try:
@@ -715,6 +740,14 @@ def page_notice(kind: str) -> tuple[str, str] | tuple[str, str, str] | None:
     """The backend's informational ``(text, url[, link_label])`` page note, if any."""
     try:
         return getattr(get(kind), "page_notice", None)
+    except BackendError:
+        return None
+
+
+def removal_note(kind: str) -> str | None:
+    """What the backend keeps outside its folders when uninstalled, else ``None``."""
+    try:
+        return getattr(get(kind), "removal_note", None) or None
     except BackendError:
         return None
 
@@ -805,6 +838,7 @@ __all__ = [
     "page_notice",
     "PREFIX_HELP",
     "page_summary",
+    "removal_note",
     "supports_news",
     "supports_media",
     "supports_hero",

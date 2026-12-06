@@ -226,7 +226,8 @@ class DownloadRowWidget(QFrame):
             set_state_property(self.badge, pill_state)
         running = row.state == "running"
         waiting = row.state == "waiting"
-        paused = row.state == "paused"
+        paused_offline = row.state == "paused_offline"
+        paused = row.state in ("paused", "paused_offline")
         elsewhere = row.state == "elsewhere"
         if elsewhere:
             self._set_status(_ELSEWHERE_TEXT)
@@ -240,6 +241,11 @@ class DownloadRowWidget(QFrame):
                 self._set_status(f"{word} · Next in line")
             else:
                 self._set_status(f"{word} · {tr_n('{n} installs ahead', row.ahead)}")
+        elif paused_offline:
+            self._set_status(
+                f"{_operation_word(row.operation)} · "
+                "Paused: offline. Resumes automatically when the connection returns."
+            )
         else:
             self._set_status(
                 f"{_operation_word(row.operation)} · "

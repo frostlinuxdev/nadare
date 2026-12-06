@@ -133,21 +133,39 @@ def test_an_outage_keeps_the_accepted_pin(feed):
     tick_was()
 
 
-@pytest.mark.parametrize(
-    "tag,reason",
-    [
-        ("dwproton-11.0-16", "older than the built-in pin"),
-        ("dwproton-11.0-17", "changes the built-in pin"),
-    ],
-)
-def test_floor_cannot_be_replaced_even_at_a_high_epoch(feed, tag, reason, caplog):
+def test_floor_cannot_be_replaced_even_at_a_high_epoch(feed, caplog):
     caplog.set_level(logging.WARNING)
     feed["doc"]["epoch"] = 999
-    feed["doc"]["runners"]["dwproton"].update(tag=tag, sha256="f" * 64, previous_tag=NEW)
+    feed["doc"]["runners"]["dwproton"].update(tag=OLD, sha256="f" * 64, previous_tag=NEW)
     assert feed["refresh"]() == []
     assert runners.pinned_tag("dwproton") == OLD
     assert runners._spec("dwproton").tested == runners.RUNNERS["dwproton"].tested
-    assert any(reason in record.message for record in caplog.records), caplog.text
+    assert any("changes the built-in pin" in r.message for r in caplog.records), caplog.text
+
+
+def test_family_older_than_builtin_pin_is_skipped_and_logged_while_rest_applies(feed, caplog):
+    """#1903: a family older than the running app's floor is skipped, not the whole file."""
+    caplog.set_level(logging.INFO)
+    feed["doc"]["epoch"] = 999
+    feed["doc"]["runners"]["dwproton"].update(tag="dwproton-11.0-16", sha256="f" * 64)
+    feed["doc"]["runners"]["ge"] = _row("GE-Proton11-15")
+    change, = feed["refresh"]()
+    assert (change.family, change.tag) == ("ge", "GE-Proton11-15")
+    assert runners.pinned_tag("ge") == "GE-Proton11-15"
+    assert runners.pinned_tag("dwproton") == OLD
+    assert runners._spec("dwproton").tested == runners.RUNNERS["dwproton"].tested
+    matches = [
+        r.message for r in caplog.records
+        if "dwproton" in r.message and "older than the built-in pin" in r.message
+    ]
+    assert len(matches) == 1, caplog.text
+    feed["tick"]()
+    assert feed["refresh"]() == []
+    matches = [
+        r.message for r in caplog.records
+        if "dwproton" in r.message and "older than the built-in pin" in r.message
+    ]
+    assert len(matches) == 1, caplog.text
 
 
 @pytest.mark.parametrize("mode", ["epoch", "tag", "same_epoch", "wrong_previous"])
@@ -615,18 +633,152 @@ def test_a_changed_body_at_the_same_epoch_is_refused(feed):
 
 @pytest.mark.parametrize("mode", ["omitted", "untested", "requires_new_app"])
 def test_later_manifest_cannot_silently_restore_the_floor(feed, mode):
+    """#1903: an omitted or ineligible family keeps its last accepted pin; the rest applies."""
     assert feed["refresh"]()
     feed["tick"]()
     feed["doc"]["epoch"] += 1
+    feed["doc"]["runners"]["ge"] = _row("GE-Proton11-15")
     row = feed["doc"]["runners"]["dwproton"]
     if mode == "omitted":
-        feed["doc"]["runners"] = {"ge": _row("GE-Proton11-8")}
+        feed["doc"]["runners"].pop("dwproton")
     elif mode == "untested":
         row["tested"]["yes"] = False
     else:
         row["min_nadare"] = "99.0"
+    change, = feed["refresh"]()
+    assert (change.family, change.tag) == ("ge", "GE-Proton11-15")
+    assert runners.pinned_tag("ge") == "GE-Proton11-15"
+    assert runners.pinned_tag("dwproton") == NEW
+    # A later file still cannot silently move dwproton back below its last accepted pin.
+    feed["tick"]()
+    feed["doc"]["epoch"] += 1
+    feed["doc"]["runners"]["dwproton"] = _row("dwproton-11.0-18")
     assert feed["refresh"]() == []
     assert runners.pinned_tag("dwproton") == NEW
+
+
+def test_retained_pin_is_reverified_and_supports_explicit_rollback(feed):
+    """#1903: retained family pins stay signed on disk and still allow explicit rollback."""
+    from nadare.core import runnerindex
+
+    assert feed["refresh"]()
+    feed["tick"]()
+    feed["doc"]["epoch"] += 1
+    feed["doc"]["runners"] = {"ge": _row("GE-Proton11-15")}
+    assert feed["refresh"]()
+    assert runners.pinned_tag("dwproton") == NEW
+
+    # Tampering with the retained envelope on disk drops only that family back to its floor.
+    cache = runnerindex.cache_path()
+    saved = cache.read_text()
+    tampered = json.loads(saved)
+    tampered["retained"]["dwproton"]["body"] = tampered["retained"]["dwproton"]["body"].replace(
+        NEW, "dwproton-11.0-99"
+    )
+    cache.write_text(json.dumps(tampered))
+    assert runners.pinned_tag("dwproton") == OLD
+    assert runners.pinned_tag("ge") == "GE-Proton11-15"
+
+    # Restore valid state and verify an explicit rollback against the retained pin succeeds.
+    cache.write_text(saved)
+    assert runners.pinned_tag("dwproton") == NEW
+    feed["tick"]()
+    feed["doc"]["epoch"] += 1
+    feed["doc"]["runners"]["dwproton"] = _row("dwproton-11.0-18", previous_tag=NEW)
+    change, = feed["refresh"]()
+    assert (change.family, change.previous_tag, change.tag) == ("dwproton", NEW, "dwproton-11.0-18")
+    assert runners.pinned_tag("dwproton") == "dwproton-11.0-18"
+
+
+@pytest.mark.parametrize("failure", ["wrong_signature", "html_body", "bad_utf8", "bad_ascii_sig"])
+def test_bad_mirror_falls_through_to_next_mirror(feed, monkeypatch, failure):
+    """#1903: decode or verification failure on one mirror falls through to the next."""
+    mirror1 = "https://mirror1.invalid/index/"
+    mirror2 = "https://mirror2.invalid/index/"
+    monkeypatch.setattr(hosting, "index_bases", lambda: [mirror1, mirror2])
+    orig_fetch = indexfetch.open_bytes
+
+    def fetch(url, **kw):
+        if url.startswith(mirror1):
+            feed["calls"].append(url)
+            if failure == "wrong_signature":
+                if url.endswith(".asc"):
+                    prev = feed["signature"]
+                    feed["signature"] = "wrong"
+                    try:
+                        return orig_fetch(url, **kw)
+                    finally:
+                        feed["signature"] = prev
+                return orig_fetch(url, **kw)
+            if failure == "html_body":
+                return b"not-a-sig" if url.endswith(".asc") else b"<html><body>error</body></html>"
+            if failure == "bad_utf8":
+                return b"\xff\xfe" if not url.endswith(".asc") else b"sig"
+            return b"{}" if not url.endswith(".asc") else b"\xff\xfe"
+        return orig_fetch(url, **kw)
+
+    monkeypatch.setattr(indexfetch, "open_bytes", fetch)
+    change, = feed["refresh"]()
+    assert (change.family, change.tag) == ("dwproton", NEW)
+    assert runners.pinned_tag("dwproton") == NEW
+    assert any(u.startswith(mirror1) for u in feed["calls"])
+    assert any(u.startswith(mirror2) for u in feed["calls"])
+
+
+def test_all_mirrors_failing_verification_starts_backoff(feed, monkeypatch):
+    """#1903: only when every mirror fails does the 6 h backoff start."""
+    mirror1 = "https://mirror1.invalid/index/"
+    mirror2 = "https://mirror2.invalid/index/"
+    monkeypatch.setattr(hosting, "index_bases", lambda: [mirror1, mirror2])
+    feed["signature"] = "wrong"
+    assert feed["refresh"]() == []
+    assert runners.pinned_tag("dwproton") == OLD
+    assert any(u.startswith(mirror1) for u in feed["calls"])
+    assert any(u.startswith(mirror2) for u in feed["calls"])
+    calls_after_first = len(feed["calls"])
+    assert feed["refresh"]() == []
+    assert len(feed["calls"]) == calls_after_first
+
+
+def test_effective_caches_verified_document_until_state_file_changes(feed, monkeypatch):
+    """#1903: effective() caches verified state by file bytes hash and re-verifies on change."""
+    from nadare.core import runnerindex
+
+    verify = releasesig.verify_detached
+    verify_calls = []
+
+    def counting_verify(path, sig):
+        verify_calls.append(path)
+        return verify(path, sig)
+
+    monkeypatch.setattr(releasesig, "verify_detached", counting_verify)
+    assert feed["refresh"]()
+    verify_calls.clear()
+
+    for _ in range(5):
+        assert runners.pinned_tag("dwproton") == NEW
+    assert len(verify_calls) == 1
+
+    # A new accepted state file changes the bytes hash and triggers one re-verification.
+    feed["tick"]()
+    feed["doc"]["epoch"] += 1
+    feed["doc"]["runners"]["dwproton"] = _row("dwproton-11.0-20")
+    assert feed["refresh"]()
+    verify_calls.clear()
+    assert runners.pinned_tag("dwproton") == "dwproton-11.0-20"
+    assert runners.pinned_tag("dwproton") == "dwproton-11.0-20"
+    assert len(verify_calls) == 1
+
+    # Tampering with the state file on disk changes its bytes hash and re-verifies (failing).
+    cache = runnerindex.cache_path()
+    state = json.loads(cache.read_text())
+    state["accepted"]["body"] = state["accepted"]["body"].replace(
+        "dwproton-11.0-20", "dwproton-11.0-99"
+    )
+    cache.write_text(json.dumps(state))
+    verify_calls.clear()
+    assert runners.pinned_tag("dwproton") == OLD
+    assert len(verify_calls) == 1
 
 
 @pytest.mark.parametrize("field,value", [("sha256", "f" * 64), ("size", 8)])

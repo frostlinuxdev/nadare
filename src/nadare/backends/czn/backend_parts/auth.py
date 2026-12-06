@@ -285,6 +285,7 @@ class AuthMixin:
                 4,
             )
         if self._restore_code == 3:
+            self._fail_in_maintenance(3)  # a live maintenance window, not a dead login (#2155)
             raise BackendError(
                 "The saved STOVE login expired or was used elsewhere. Log in again.",
                 3,

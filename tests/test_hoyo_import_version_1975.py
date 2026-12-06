@@ -11,6 +11,7 @@ from nadare.backends import winegame as wg
 from nadare.backends.direct import (
     GenshinBackend,
     Hi3Backend,
+    PetitPlanetBackend,
     StarRailBackend,
     ZenlessBackend,
 )
@@ -22,6 +23,7 @@ HOYO = [
     (StarRailBackend, "direct-hsr"),
     (ZenlessBackend, "direct-zzz"),
     (Hi3Backend, "direct-hi3"),
+    (PetitPlanetBackend, "direct-petit-planet"),
 ]
 
 CONFIG = "[general]\nchannel=1\ncps=hyp_hoyoverse\ngame_version={v}\nsub_channel=0\nsdk_version=\n"

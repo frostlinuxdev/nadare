@@ -295,6 +295,13 @@ class ProcessQuery:
     #: With :attr:`require_name`: executables that are never the game, not even through
     #: :attr:`match` (the launcher and its windowless helpers, #1852).
     not_names: tuple[str, ...] = ()
+    #: An AppImage's path: a process belongs when its ``APPIMAGE`` environment names it. The
+    #: AppImage runtime sets that for the program it starts, so a second copy of the same
+    #: game elsewhere on disk is never counted (osu!, #2127).
+    appimage: str = ""
+    #: With :attr:`appimage`: the program the AppImage starts. Only it counts through
+    #: ``APPIMAGE``; a browser the game opens inherits that variable and is not the game.
+    appimage_inner: str = ""
     _extra: tuple[str, ...] = field(default=(), repr=False)
 
 
@@ -326,9 +333,7 @@ def _environ_map(entry: Path) -> dict[str, str]:
     return out
 
 
-def environ_of(
-    pid: int, *, proc_root: str | os.PathLike[str] = "/proc"
-) -> dict[str, str]:
+def environ_of(pid: int, *, proc_root: str | os.PathLike[str] = "/proc") -> dict[str, str]:
     """The environment ``pid`` was started with, or ``{}`` when it cannot be read."""
     return _environ_map(Path(proc_root) / str(pid))
 
@@ -357,6 +362,37 @@ def _executable_path(argv: list[str]) -> str:
     first = argv[0].lower() if argv else ""
     end = first.find(".exe")
     return first if end < 0 else first[: end + 4]
+
+
+def _appimage_argv_target(argv: list[str]) -> tuple[str, list[str]]:
+    """Return ``(executable, remaining_args)`` for direct or ``flatpak-spawn --host`` (#2127)."""
+    if not argv:
+        return "", []
+    if os.path.basename(argv[0]) == "flatpak-spawn":
+        host = False
+        idx = 1
+        while idx < len(argv):
+            part = argv[idx]
+            if part == "--":
+                idx += 1
+                break
+            if part == "--host":
+                host = True
+                idx += 1
+                continue
+            if part.startswith("-"):
+                idx += 1
+                continue
+            break
+        if host and idx < len(argv):
+            return argv[idx], argv[idx + 1 :]
+        return "", []
+    return argv[0], argv[1:]
+
+
+#: Public names for the osu! backend, which matches host processes by the same rules (#2127).
+appimage_argv_target = _appimage_argv_target
+same_path = _same_path
 
 
 def _query_matches(query: ProcessQuery, argv: list[str], env: dict[str, str]) -> bool:
@@ -389,6 +425,15 @@ def _query_matches(query: ProcessQuery, argv: list[str], env: dict[str, str]) ->
             return False
         return bool(extra) and extra.lower() in _executable_path(argv)
     belongs = bool(prefix) and any(_is_prefix(value, prefix) for value in env_prefixes)
+    if not belongs and query.appimage:
+        target, rest = _appimage_argv_target(argv)
+        if "--appimage-extract" not in rest:
+            inner_ok = not query.appimage_inner or (
+                os.path.basename(target) == query.appimage_inner
+            )
+            belongs = (inner_ok and _same_path(env.get("APPIMAGE"), query.appimage)) or _same_path(
+                target, query.appimage
+            )
     if not belongs and names and not env_prefixes:
         basename = os.path.basename(argv[0]).lower()
         belongs = basename in names
@@ -415,7 +460,7 @@ def _scan_query(query: ProcessQuery, *, proc_root: str | os.PathLike[str] = "/pr
     names = {name.lower() for name in query.names if name}
     extra = str(query.match).strip() if query.match else ""
     wanted_args = {arg for arg in query.args if arg}
-    if not prefix and not names and not extra and not wanted_args:
+    if not prefix and not names and not extra and not wanted_args and not query.appimage:
         return []
     me = _own_pid()
     uid = os.getuid()
@@ -441,8 +486,8 @@ def _scan_query(query: ProcessQuery, *, proc_root: str | os.PathLike[str] = "/pr
         argv = cmdline_argv(entry)
         if not argv:
             continue
-        # The environment only matters to the prefix and basename branches below.
-        env = _environ_map(entry) if (prefix or names) else {}
+        # The environment only matters to the prefix, AppImage and basename branches below.
+        env = _environ_map(entry) if (prefix or names or query.appimage) else {}
         if _query_matches(query, argv, env):
             hits.append(pid)
     return hits
@@ -540,9 +585,7 @@ def game_processes(backend) -> Callable[[], bool] | None:
                 names = tuple(
                     name
                     for name in getattr(query, "names", ())
-                    if name
-                    and name.lower() not in launcher_names
-                    and name.lower() not in excluded
+                    if name and name.lower() not in launcher_names and name.lower() not in excluded
                 )
                 if not names:
                     return None
@@ -782,10 +825,8 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         A ``wine_binary`` always means that Wine. Otherwise an empty runner means
         the recommended Proton, never an auto-detected system Wine.
         """
-        raw = profile_setting(self.ctx.profile, "proton_runner") or profile_setting(
-            self.ctx.profile, "runner"
-        )
-        chosen = str(raw).strip() if raw else ""
+        # Valve's Proton reads as unset here too: the game runs on Default (#2242, #2260).
+        chosen = runners.profile_runner_value(self.ctx.profile)
         if chosen.lower() in ("wine", "system", "none"):
             chosen = ""
         if chosen:
@@ -794,19 +835,29 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             return None
         return runners.DEFAULT_FAMILY
 
+    def _runner_line(self, runner: str | None) -> str:
+        """The launch log line for the runner: Proton or Wine, and the folder used with its
+        source, so a log says which copy ran (#2165)."""
+        tag = "Proton" if runner else "Wine"
+        return runners.runner_log_line(self._runner_used(runner), name=tag)
+
+    def _runner_used(self, runner: str | None) -> Path | None:
+        """The Proton tree ``runner`` names (a family's own pin, or a path or name), or ``None``."""
+        if not runner:
+            return None
+        try:
+            if runner in runners.RUNNERS:
+                return runners.installed_pinned(runner)
+            return runners.resolve_runner(runner)
+        except runners.RunnerError:
+            return None
+
     def _runner_facts(self, runner: str | None) -> dict:
         """The runner this launch uses, for the game page's failure box (#1732)."""
         wine = str(profile_setting(self.ctx.profile, "wine_binary") or "").strip() or None
         if not runner:
             return runners.launch_facts(None, wine=wine)
-        try:
-            path = (
-                runners.installed_pinned(runner)
-                if runner in runners.RUNNERS
-                else runners.resolve_runner(runner)
-            )
-        except runners.RunnerError:
-            path = None
+        path = self._runner_used(runner)
         return runners.launch_facts(path, wine=wine) if path else {}
 
     def _runner_path(self, runner: str) -> Path:
@@ -824,9 +875,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         if runner not in runners.RUNNERS:
             return self._runner_path(runner)
         try:
-            return runners.ensure_pinned(
-                runner, emit=self.ctx.emit, cancel=self.ctx.cancel
-            )
+            return runners.ensure_pinned(runner, emit=self.ctx.emit, cancel=self.ctx.cancel)
         except (runners.RunnerError, download.DownloadError, OSError) as exc:
             raise BackendError(f"could not set up the Proton runner: {exc}") from exc
 
@@ -917,6 +966,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             env["WINEDLLOVERRIDES"] = ";".join(overrides)
         kind = "proton" if runner else "wine"
         env.update(graphics.renderer_env(self.ctx.profile, kind=kind, environ=env))
+        graphics.apply_env(env, self.ctx, report=self.info)
         monitors.apply_env(env, self.ctx)
         shadercache.prepare(
             self.ctx.name,
@@ -933,7 +983,10 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         # After the profile's Environment, so a value the user set is kept (#1448).
         protoncmd.play_speedups(env, prefix, proton=kind == "proton", info=self.info)
         shadercache.log_caches(
-            self.ctx.name, prefix, env, lambda line: self.info(line),
+            self.ctx.name,
+            prefix,
+            env,
+            lambda line: self.info(line),
             sandboxed=sandboxed,
         )
         return argv, process.sanitize_game_env(
@@ -945,9 +998,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         # Also reads the list text an older Settings saved (#2041; b29 final review).
         args = launchargs.parse(profile_setting(self.ctx.profile, "launch_args"))
         target = self._target()
-        argv, env = self._prefix_command(
-            [str(target), *args], sandboxed=self.secure_mode_enabled()
-        )
+        argv, env = self._prefix_command([str(target), *args], sandboxed=self.secure_mode_enabled())
         process.apply_first_frame_env(env)  # the game only, not wineboot or an installer
         argv, env = self._secure_wrap(argv, env)
         return argv, env, self._prefix(), target
@@ -1084,7 +1135,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             runner = self._runner()
             tag = "Proton" if runner else "Wine"
             self.ctx.emit(Event("step", f"{tag}: launching {target.name}"))
-            self.info(f"runner: {tag}", **self._runner_facts(runner))
+            self.info(self._runner_line(runner), **self._runner_facts(runner))
             self.info(self._redacted("exec: " + " ".join(shlex.quote(part) for part in argv)))
             _renderer, note = graphics.effective_renderer(self.ctx.profile)
             if note:

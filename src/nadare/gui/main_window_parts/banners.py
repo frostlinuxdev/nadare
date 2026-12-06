@@ -12,6 +12,7 @@ import threading
 from typing import Any
 
 from PyQt6.QtCore import (
+    QTimer,
     QUrl,
 )
 from PyQt6.QtGui import QDesktopServices, QGuiApplication
@@ -109,15 +110,25 @@ class BannersMixin:
         QGuiApplication.clipboard().setText(self._graphics_fix)
         self.graphics_banner.action_button.setText("Copied")
 
-    def _start_notices_check(self) -> None:
-        """Read the project's notices feed once per start, off the GUI thread."""
-        if not self.config.data.get("check_notices", True):
-            return
+    def _start_notices_check(self, fresh_seconds: float | None = None) -> None:
+        """Read the project's notices feed off the GUI thread: at start, then every six
+        hours and after a failed operation while the window stays open (#2093)."""
         from ...core import notices
+
+        if getattr(self, "_notices_timer", None) is None:
+            self._notices_timer = QTimer(self)
+            self._notices_timer.setInterval(int(notices.FRESH_SECONDS * 1000))
+            self._notices_timer.timeout.connect(lambda: self._start_notices_check())
+        if not self.config.data.get("check_notices", True):
+            self._notices_timer.stop()
+            return
+        if not self._notices_timer.isActive():
+            self._notices_timer.start()
+        kwargs = {} if fresh_seconds is None else {"fresh_seconds": fresh_seconds}
 
         def run() -> None:
             try:
-                self.notices_found.emit(notices.load())
+                self.notices_found.emit(notices.load(**kwargs))
             except RuntimeError:
                 pass  # the window closed before the feed arrived
             except Exception:  # noqa: BLE001 - a background check must never die
@@ -145,6 +156,8 @@ class BannersMixin:
         kinds = {str(p.get("backend") or "") for p in self.config.profiles.values()}
         dismissed = self.config.data.get("dismissed_notices") or []
         self._notice = notices.pick(items, __version__, kinds, dismissed=dismissed)
+        # The game page keeps its own list, dismissals or not (#2093).
+        self.game.set_known_issues(items)
         if self._notice is None:
             self.notice_banner.hide_banner()
             return

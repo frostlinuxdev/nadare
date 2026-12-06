@@ -82,6 +82,9 @@ _CANCEL_GRACE_S = 0.5
 #: A game that exits non-zero after at least this long had a real session; a quicker
 #: non-zero exit is a failed launch. Stop-requested signal codes are always normal.
 _LAUNCH_EXIT_GRACE_S = 30.0
+#: How long a Wine abort seen before the game started waits before its box shows: Wine prints
+#: the module table after the crash line, and the box names the module from it (#2161).
+_WAITING_CRASH_SETTLE_MS = 1500
 
 _PAUSED_TEXT = "Paused. Everything downloaded so far is kept."
 
@@ -142,11 +145,16 @@ def can_pause_kind(kind: str) -> bool:
     return supports_resume(kind)
 
 
+#: Progress stages that count bytes, so a rate means something. A Sophon install reports
+#: "install" while it downloads chunks; it had no rate at all (#2196).
+_RATE_STAGES = frozenset({"download", "install"})
+
+
 class BusyMixin:
     """Mixin for :class:`GameView`; see the module text."""
 
     # ---- lifecycle ---------------------------------------------------------
-    def set_busy(self, operation: str) -> None:
+    def set_busy(self, operation: str, *, waiting_crash_shown: bool = False) -> None:
         """Mark ``operation`` as running and start the elapsed clock."""
         resumed = self._paused_op is not None
         self._paused_op = None
@@ -163,6 +171,11 @@ class BusyMixin:
         self._set_detail("")
         if operation == "launch":
             self._wine_crash = WineCrash()
+            self._game_seen = False  # the backend saw the game's own process (#2163)
+            # "" until Wine aborts before the game started, then "pending" until the box
+            # shows ("shown"); a pending crash still counts when the launch is stopped (#2161).
+            self._waiting_crash = "shown" if waiting_crash_shown else ""
+            self._waiting_crash_timer().stop()
             self._launch_runner = {}  # what this launch runs on, once the backend says (#1732)
             # What this launch has is fixed now; the switch can change later, the process cannot.
             # Only a guess until the backend reports: never one the machine cannot keep.
@@ -288,6 +301,13 @@ class BusyMixin:
             # The pause survives a background refresh, and so does its message (#1207 b160).
             self.step_label.setText(_PAUSED_TEXT)
         if operation == "launch":
+            self._waiting_crash_timer().stop()
+            waiting_crash = getattr(self, "_waiting_crash", "")
+            self._waiting_crash = ""
+            if waiting_crash == "shown":
+                # Reported and counted while the launch still waited (#2161): one box is enough.
+                self._append_line(f"Game closed (exit code {exit_code})", "status")
+                return
             crash = "" if stop_requested else crash_signal(exit_code)
             fast_failure = (
                 not stop_requested and exit_code != 0
@@ -296,10 +316,18 @@ class BusyMixin:
             success = not stop_requested and (
                 exit_code == 0 or (elapsed >= _LAUNCH_EXIT_GRACE_S and not crash)
             )
+            wine_crash = getattr(self, "_wine_crash", None)
+            # Wine aborting before the game started is a startup failure even when the player
+            # then stopped the launch that kept waiting for it (#2161).
+            startup_wine_crash = wine_crash is not None and wine_crash.detected and (
+                fast_failure or waiting_crash == "pending"
+            )
             facts = getattr(self, "_launch_runner", None) or {}
             runner_notice = runner_failures.record_result(
                 self._profile, str(facts.get("runner") or ""),
-                "failure" if fast_failure else "success" if success else "neutral",
+                "failure" if fast_failure or startup_wine_crash
+                else "success" if success else "neutral",
+                wine_crash=startup_wine_crash,
             )
             if exit_code == 0:
                 if self._last_done.lower() not in _GAME_END_LINES:  # CZN says it itself
@@ -315,21 +343,7 @@ class BusyMixin:
                         self._append_line("game exited normally", "done")
                 return
             runner_note, other_runner = self._runner_note()
-            broken_runner = ""
-            if runner_notice:
-                name = str(facts["runner"])
-                default = str(facts.get("runner_default") or "the recommended runner")
-                advice = (
-                    " This is already the recommended runner. Open the logs for details."
-                    if facts.get("runner_recommended") else
-                    f" Try the recommended runner ({default}): in this game's settings, "
-                    "set Runner to Default · recommended."
-                )
-                broken_runner = (
-                    f"Different games failed at startup on {name} in the last 24 hours."
-                    f" This runner may be broken.{advice}"
-                )
-            wine_crash = getattr(self, "_wine_crash", None)
+            broken_runner = self._broken_runner_text(facts) if runner_notice else ""
             if not stop_requested and wine_crash is not None and wine_crash.detected:
                 module = wine_crash.module
                 message = (
@@ -398,6 +412,103 @@ class BusyMixin:
                 retry_op=retry_op,
                 failed=True,
             )
+
+    def _waiting_crash_timer(self):
+        """The single-shot timer that shows a crash seen while the launch waits (#2161)."""
+        timer = getattr(self, "_crash_timer", None)
+        if timer is None:
+            from PyQt6.QtCore import QTimer
+
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._report_waiting_crash)
+            self._crash_timer = timer
+        return timer
+
+    def _broken_runner_text(self, facts: dict) -> str:
+        """The one-time several-games notice (#1733) for the runner in ``facts``."""
+        name = str(facts["runner"])
+        default = str(facts.get("runner_default") or "the recommended runner")
+        advice = (
+            " This is already the recommended runner. Open the logs for details."
+            if facts.get("runner_recommended") else
+            f" Try the recommended runner ({default}): in this game's settings, "
+            "set Runner to Default · recommended."
+        )
+        return (
+            f"Different games failed at startup on {name} in the last 24 hours."
+            f" This runner may be broken.{advice}"
+        )
+
+    def _report_waiting_crash(self) -> None:
+        """Wine aborted before the game started and the launch is still waiting: say so now.
+
+        umu does not always exit when wineboot aborts, so the exit-time box (#1734) would only
+        come when the player gives up; the crash is counted against the runner here (#1733,
+        #2162) so a stop afterwards does not lose it (#2161).
+        """
+        crash = getattr(self, "_wine_crash", None)
+        if (
+            self._busy_op != "launch"
+            or self._waiting_crash != "pending"
+            or self._game_seen
+            or crash is None
+            or not crash.detected
+        ):
+            return
+        self._waiting_crash = "shown"
+        if self._profile:
+            self.waiting_crash_reported.emit(self._profile)
+        facts = getattr(self, "_launch_runner", None) or {}
+        name = str(facts.get("runner") or "")
+        notice = runner_failures.record_result(self._profile, name, "failure", wine_crash=True)
+        runner_note, other_runner = self._runner_note()
+        missing = crash.missing_export
+        redownload = False
+        if crash.runner_damaged and missing is not None:
+            dll, function = missing
+            runner = f"The runner ({name})" if name else "The runner"
+            message = (
+                f"The game crashed while starting: Wine could not find {function} in {dll}, "
+                f"which the runner provides itself. {runner} or the copies of its files in "
+                "this game's prefix look damaged."
+            )
+            redownload = bool(name and facts.get("runner_recommended"))
+            if redownload:
+                message += " Download the runner again to replace it."
+            elif other_runner:
+                default = str(facts.get("runner_default") or "the recommended runner")
+                message += (
+                    f" It is not the recommended runner ({default}): in this game's settings, "
+                    "set Runner to Default · recommended."
+                )
+            else:
+                message += " Open the logs for details."
+        else:
+            module = crash.module
+            message = (
+                f"The game crashed inside {module} (Wine) while starting."
+                if module else "The game crashed (Wine) while starting."
+            )
+            message += (
+                f" {self._broken_runner_text(facts)}" if notice and name
+                else f"{runner_note} Open the logs for details."
+            )
+        choice = self.show_error(
+            "The game crashed",
+            message,
+            None,  # the launch is still running: Retry would start a second one
+            failed=True,
+            settings=other_runner and not redownload,
+            redownload=redownload,
+        )
+        if choice == "redownload":
+            runner_failures.request_reinstall(name)
+            self._append_line(
+                f"{name} will be downloaded again at the next launch.", "status"
+            )
+            if self._busy_op == "launch":
+                self.action_requested.emit("stop")
 
     def _runner_note(self) -> tuple[str, bool]:
         """A sentence naming the runner this launch used, and whether it is not the recommended
@@ -496,8 +607,17 @@ class BusyMixin:
             # The game is starting. A bar shown earlier for a runner download has done its job.
             self.progress.setRange(0, 100)
             self.progress.setVisible(False)
+        if self._busy_op == "launch" and kind == "game_running":
+            self._game_seen = True
         if self._busy_op == "launch" and kind == "log":
             self._wine_crash.feed(event.message or "")
+            if (
+                self._wine_crash.detected
+                and not self._game_seen
+                and not self._waiting_crash
+            ):
+                self._waiting_crash = "pending"
+                self._waiting_crash_timer().start(_WAITING_CRASH_SETTLE_MS)
         if kind == "log" and self._busy_op in ("repair", "update") and event.message:
             match = _SYNC_SUMMARY.search(event.message)
             if match:
@@ -574,10 +694,10 @@ class BusyMixin:
             self._set_progress(event.progress)
 
     def _with_speed(self, event: Event) -> str:
-        """The progress text, with the download speed after it when the event counts bytes."""
+        """The progress text, with the rate after it when the event counts bytes."""
         data = event.data or {}
         done = data.get("done")
-        if data.get("stage") != "download" or not isinstance(done, int | float):
+        if data.get("stage") not in _RATE_STAGES or not isinstance(done, int | float):
             return event.message
         speed = format_speed(self._speed.update(float(done), time.monotonic()))
         return f"{event.message}  ·  {speed}" if speed else event.message

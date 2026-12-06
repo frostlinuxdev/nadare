@@ -125,11 +125,25 @@ def _unreal_logs(
                 stack.append((here, level + 1))
 
 
+def _real_dir(path: Path) -> bool:
+    """True when ``path`` is a real directory, never a symlink (#2267)."""
+    try:
+        return not path.is_symlink() and path.is_dir()
+    except OSError:
+        return False
+
+
 def _users(prefix: Path, budget: _Budget) -> Iterator[Path]:
     drive = prefix / "drive_c"
-    if not drive.is_dir() and (prefix / "pfx" / "drive_c").is_dir():
-        drive = prefix / "pfx" / "drive_c"  # a Proton compatdata folder (#1875 review)
-    for entry in _entries(drive / "users", budget):
+    if not _real_dir(drive):
+        pfx = prefix / "pfx"
+        if not (_real_dir(pfx) and _real_dir(pfx / "drive_c")):
+            return
+        drive = pfx / "drive_c"  # a Proton compatdata folder (#1875 review)
+    users = drive / "users"
+    if not _real_dir(users):
+        return
+    for entry in _entries(users, budget):
         if _is_dir(entry) and entry.name.lower() != "public":
             yield Path(entry.path)
 
@@ -164,12 +178,14 @@ def find(
                 add(Path(entry.path), f"prefix/{entry.name}", mtime)
         for user in _users(prefix, budget):
             appdata = user / "AppData"
+            if not _real_dir(appdata):
+                continue
             low = appdata / "LocalLow"
-            if low.is_dir() and not low.is_symlink():
+            if _real_dir(low):
                 for path, mtime in _walk_logs(low, _LOCALLOW_DEPTH, budget, oldest):
                     add(path, _named(path, appdata, "prefix/AppData"), mtime)
             local = appdata / "Local"
-            if local.is_dir() and not local.is_symlink():
+            if _real_dir(local):
                 for path, mtime in _unreal_logs(local, 1, budget, oldest):
                     add(path, _named(path, appdata, "prefix/AppData"), mtime)
     if install is not None and install.is_dir():
@@ -181,23 +197,95 @@ def find(
 
 
 #: A key that names an account (``uid: 123``, ``uid=123``, ``"accountId":"123"``). SDK logs print
-#: these freely; the usual redaction only knows tokens and passwords.
+#: these freely; the usual redaction only knows tokens and passwords. A key and value quoted as
+#: JSON escaped inside another string (``\"cuid\":\"123\"``) count too (#2157). So do a numbered
+#: copy (``LOGIN_UID_2``), the sign-in name and the ``aid``/``mid``/``combo_id`` ids that SDK logs
+#: on the test machines carry; ``aid``/``mid`` only whole or after a separator (``paid`` stays).
 _ACCOUNT_VALUE = re.compile(
     r"""(?ix)
     (\b(?:[a-z_-]{0,24}?(?:uid|guid|hgid|open[_-]?id|user[_-]?id|account[_-]?id|device[_-]?id|
-          unique[_-]?id|unique[_-]?identifier|distinct[_-]?id|player[_-]?id|role[_-]?id)|
-          user[_-]?name|nick[_-]?name|phone|mobile)\b"?\s*[:=]\s*"?)
-    ([^\s",}\]]+)
+          unique[_-]?id|unique[_-]?identifier|distinct[_-]?id|player[_-]?id|role[_-]?id|
+          combo[_-]?id)|
+          (?:[a-z]{1,16}[_-])?(?:aid|mid)|
+          (?:user|nick|login|account)[_-]?name|phone|mobile|
+          (?:e[_-]?)?mail(?:[_-]?addr(?:ess)?)?)(?:[_-]\d{1,2})?\b
+          (?:\\?")?\s*[:=]\s*(?:\\?")?)
+    ([^\s",}\]\\]+)
     """
 )
 #: A JSON web token anywhere in a line.
 _JWT = re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}")
 
+#: A bare session blob (#2157). 32 characters is the shortest common encoding of a 128-bit
+#: session id or key (32 hex digits; 24 random bytes in base64), and longer than the build
+#: numbers, short hashes and Wine addresses (16 hex digits at most) a game log is full of.
+_HEX_BLOB = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{32,}(?![0-9A-Za-z])")
+_B64_BLOB = re.compile(r"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_=-])")
+_HEX_ONLY = re.compile(r"[0-9a-fA-F]+")
+#: A line that says its hex value is a hash (an asset bundle's, a download's) keeps it.
+_HASH_LABEL = re.compile(
+    r"(?i)(?<![a-z])(?:sha-?\d*|md5|crc\d*|hash|checksum|digest|commit|git|revision)(?![a-z])"
+)
+#: Readable words in a run: a path or a CamelCase name is mostly words, a random blob is not.
+_WORD = re.compile(r"[A-Z]?[a-z]{3,}|[A-Z]{2,}(?=[A-Z][a-z])")
+
+
+def _kind(char: str) -> int:
+    return 0 if char.isupper() else 1 if char.islower() else 2
+
+
+def _random_looking(body: str) -> bool:
+    """True for a generated blob, False for a path, a name or a dated file name.
+
+    A random base64 run switches between upper case, lower case and digits at about two in three
+    neighbouring characters; names and paths switch at about one in four or less, and a CamelCase
+    name with digits in it (``D3D11CreateDeviceAndSwapChain``) is mostly words. Measured on random
+    16 to 48 byte tokens, about 1 in 700 passes as readable.
+    """
+    pairs = [(a, b) for a, b in zip(body, body[1:], strict=False) if a.isalnum() and b.isalnum()]
+    switches = sum(_kind(a) != _kind(b) for a, b in pairs)
+    if switches < 0.3 * max(1, len(pairs)):
+        return False
+    words = sum(len(word) for word in _WORD.findall(body))
+    return words * 3 < len(body) * 2
+
+
+def _line_of(match: re.Match[str]) -> str:
+    text = match.string
+    start = text.rfind("\n", 0, match.start()) + 1
+    end = text.find("\n", match.end())
+    return text[start : len(text) if end < 0 else end]
+
+
+def _hex_blob(match: re.Match[str]) -> str:
+    return match[0] if _HASH_LABEL.search(_line_of(match)) else "<redacted>"
+
+
+def _b64_blob(match: re.Match[str]) -> str:
+    body = match[0].rstrip("=")
+    if _HEX_ONLY.fullmatch(body):
+        return match[0]  # hex: _hex_blob already decided, by the line's hash label
+    return "<redacted>" if _random_looking(body) else match[0]
+
 
 def mask(text: str) -> str:
-    """Hide account names and ids, and JSON web tokens, in a log the game wrote itself."""
+    """Hide account names and ids, JSON web tokens and session blobs in a game's own log."""
     out = _ACCOUNT_VALUE.sub(lambda m: f"{m.group(1)}<redacted>", text)
-    return _JWT.sub("<redacted>", out)
+    out = _JWT.sub("<redacted>", out)
+    out = _HEX_BLOB.sub(_hex_blob, out)
+    return _B64_BLOB.sub(_b64_blob, out)
+
+
+#: An account id in a game log's folder or file name (``uid_918273645/``, ``account-55667788``):
+#: an id is at least five digits, so dated names (``2026_11_26_07_09_32.log``) stay (#2157).
+_NAME_ID = re.compile(
+    r"(?i)((?:c?uid|user|account|player|role|open[_-]?id)(?:[_-]?id)?[_-]?)(\d{5,})(?!\d)"
+)
+
+
+def mask_name(name: str) -> str:
+    """Hide an account id or a session blob in a game log's path inside the zip (#2157)."""
+    return mask(_NAME_ID.sub(lambda m: f"{m.group(1)}<id>", name)).replace("<redacted>", "<id>")
 
 
 def folders(
@@ -225,4 +313,4 @@ def folders(
     return path("install_dir"), prefix
 
 
-__all__ = ["MAX_FILES", "GameLog", "find", "folders", "mask"]
+__all__ = ["MAX_FILES", "GameLog", "find", "folders", "mask", "mask_name"]

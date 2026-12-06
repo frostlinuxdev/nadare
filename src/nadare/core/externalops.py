@@ -11,13 +11,14 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+import stat
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import externalpatch, nativedll, patches, patchspecs, paths
+from . import atomicfile, externalpatch, nativedll, patches, patchspecs, paths
 from .backends import BackendError
 from .diskspace import human_size
 from .events import Cancelled, Event
@@ -197,6 +198,30 @@ def _windows_path(rel: str) -> str:
     return "C:\\" + rel.removeprefix("drive_c/").replace("/", "\\")
 
 
+def _check_prefix_parents(
+    prefix: Path,
+    parts: tuple[str, ...],
+    *,
+    error_type: type[Exception] = BackendError,
+) -> None:
+    """Refuse any symlink or non-directory along parent components under ``prefix`` (#2267)."""
+    cur = prefix
+    for part in parts:
+        cur = cur / part
+        try:
+            mode = cur.lstat().st_mode
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise error_type(f"cannot inspect {part} in the Wine prefix: {exc}") from exc
+        if stat.S_ISLNK(mode):
+            raise error_type(
+                f"{part} in this game's Wine prefix is a symlink; remove it and retry"
+            )
+        if not stat.S_ISDIR(mode):
+            raise error_type(f"{part} in this game's Wine prefix is not a folder")
+
+
 def _link_into_prefix(backend: Any, tool: externalpatch.ExternalTool, root: Path) -> None:
     """Put the game where the tool looks for it in the prefix (it refuses other drives).
 
@@ -206,7 +231,9 @@ def _link_into_prefix(backend: Any, tool: externalpatch.ExternalTool, root: Path
     prefix_fn = getattr(backend, "prefix", None)
     if not tool.prefix_path or not callable(prefix_fn):
         return
-    link = Path(prefix_fn()) / tool.prefix_path
+    prefix = Path(prefix_fn())
+    _check_prefix_parents(prefix, Path(tool.prefix_path).parts[:-1])
+    link = prefix / tool.prefix_path
     if link.is_symlink():
         if link.resolve() == root:
             return
@@ -303,7 +330,11 @@ def _cli(
 ) -> tuple[int, externalpatch.CliLog]:
     """Run ``--cli action`` and read its log; ``run_with`` runs it through :func:`run_tool`."""
     # In the prefix: the Sandbox hides Nadare's cache, and the prefix is writable there.
-    log = Path(backend.prefix()) / "nadare-external" / tool.id / f"{action}.log"
+    prefix = Path(backend.prefix())
+    _check_prefix_parents(
+        prefix, ("nadare-external", tool.id), error_type=externalpatch.ExternalToolError
+    )
+    log = prefix / "nadare-external" / tool.id / f"{action}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     log.unlink(missing_ok=True)
     args = ("--cli", action, "--game", _unix_to_wine(root), "--log", _unix_to_wine(log))
@@ -314,8 +345,13 @@ def _cli(
     except externalpatch.ExternalToolError as exc:
         code, error = 1, exc
     try:
-        result = externalpatch.parse_cli_log(log.read_text("utf-8", "replace"))
-    except OSError:
+        _check_prefix_parents(
+            prefix, ("nadare-external", tool.id), error_type=externalpatch.ExternalToolError
+        )
+        result = externalpatch.parse_cli_log(
+            atomicfile.read_regular_text(log, errors="replace")
+        )
+    except (OSError, externalpatch.ExternalToolError):
         result = externalpatch.CliLog()
     if result.error:
         raise externalpatch.ExternalToolError(f"{tool.short}: {result.error}")
@@ -572,6 +608,11 @@ def run(
     start can be recorded and the next older one tried (#2131).
     """
     tool = _tool(backend, tool_id)
+    off = externalpatch.switched_off().get(tool.id)
+    if off is not None:
+        # The index turned this tool off (#2060): it is not fetched or run. Undoing its edits
+        # (restore, forget) stays allowed so no game is stuck patched.
+        raise BackendError(f"{tool.short} is turned off for now: {off}")
     if not consent:
         raise BackendError(f"{tool.short} runs only after you accept the notice")
     root = _root(backend)

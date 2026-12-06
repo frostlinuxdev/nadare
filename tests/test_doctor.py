@@ -145,11 +145,13 @@ def _quiet_doctor(monkeypatch, which) -> None:
     monkeypatch.setattr(runners, "all_runners", list)
 
 
-def test_doctor_names_a_system_7zip_and_mingw_when_present(monkeypatch, capsys) -> None:
+def test_doctor_names_a_system_7zip_and_mingw_when_present(monkeypatch, capsys, tmp_path) -> None:
     from nadare.core import sevenzip
 
     _quiet_doctor(monkeypatch, lambda name, **k: f"/usr/bin/{name}")
     monkeypatch.setattr(sevenzip.shutil, "which", lambda name, *_a, **_k: f"/usr/bin/{name}")
+    # A bundled build comes first (#2015); with none, the system one is named.
+    monkeypatch.setattr(sevenzip, "BUNDLED", tmp_path / "absent")
     monkeypatch.delenv("CC", raising=False)
 
     assert run_cli(["doctor"]) == 0

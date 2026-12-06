@@ -78,12 +78,21 @@ def test_ensure_pinned_downloads_the_pin_once_when_only_other_builds_exist(root,
     assert calls == [("dwproton", False)], "the pin is downloaded once and never as --latest"
 
 
-def test_a_pin_already_in_steams_tool_dir_is_reused(root, tmp_path, monkeypatch):
+def test_a_pin_already_in_steams_tool_dir_is_downloaded_over(root, tmp_path, monkeypatch):
+    # #2165: a Steam copy of the pinned tag is not Nadare's checked copy; the pin is downloaded.
     steam = tmp_path / "steam" / "GE-Proton11-14-x86_64"
     make_runner_layout(steam, version="1789520217 GE-Proton11-14")
     monkeypatch.setattr(runners, "steam_runners", lambda: [steam])
-    monkeypatch.setattr(runners, "install", lambda *a, **k: pytest.fail("downloaded"))
-    assert runners.ensure_pinned("ge") == steam
+    own = root / "GE-Proton11-14"
+    calls: list = []
+
+    def fake_install(family, *, latest=False, emit=None, cancel=None, force=False):
+        calls.append(family)
+        return make_runner_layout(own, version="1789520217 GE-Proton11-14")
+
+    monkeypatch.setattr(runners, "install", fake_install)
+    assert runners.ensure_pinned("ge") == own
+    assert calls == ["ge"]
 
 
 def test_the_pin_is_not_called_outdated_because_a_newer_build_exists(root, monkeypatch):

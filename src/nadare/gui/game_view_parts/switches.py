@@ -8,17 +8,31 @@ Split out of :mod:`nadare.gui.game_view`; the code is unchanged.
 from __future__ import annotations
 
 import html
+from typing import Any
+
+from PyQt6.QtCore import Qt
 
 from ...core import externalpatch, gamefacts, patchspecs
 from ...core.gamefacts import SandboxFacts
 from .. import i18n
 from .shared import (
     _EXTERNAL_LOCK_TIP,
+    _GRAPHICS_TIP,
     _LANGUAGE_TIP,
     _PATCH_TIP,
     _PATCH_UPDATE_TIP,
     _SANDBOX_TIP,
 )
+
+
+def _off_reasons(view: Any) -> dict[str, str]:
+    """The tools the index turned off and why (#2060); none when the state was never set.
+
+    A view, or a stand-in for one, that never received the index's off-switch still offers
+    its tools rather than failing.
+    """
+    off = getattr(view, "_external_off", None)
+    return off if isinstance(off, dict) else {}
 
 
 class SwitchesMixin:
@@ -95,6 +109,44 @@ class SwitchesMixin:
 
     def _apply_sandbox_lock(self) -> None:
         self._apply_sandbox()
+        self._apply_graphics_lock()
+
+    # ---- the Graphics API choice (#2219) ------------------------------------------------
+    def set_graphics_api(self, choices: tuple[tuple[str, str], ...], value: str) -> None:
+        """Show the choice for a game marked for it; ``choices`` as ``graphicsapi.choices``.
+
+        Empty ``choices`` hides the row. A saved value the game no longer offers shows as the
+        first choice (Automatic), as the launch reads it.
+        """
+        combo = self.graphics_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for label, data in choices:
+            combo.addItem(label, data)  # as Settings shows them
+        index = combo.findData(value)
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        combo.blockSignals(False)
+        shown = bool(choices)
+        combo.setVisible(shown)
+        self.graphics_label.setVisible(shown)
+        self._apply_graphics_lock()
+
+    def _apply_graphics_lock(self) -> None:
+        """Locked while the game runs: it was started with the old switch."""
+        if not hasattr(self, "graphics_combo"):
+            return
+        running = self._busy_op == "launch" or gamefacts.is_running(self._status)
+        self.graphics_combo.setEnabled(not running)
+        self.graphics_combo.setToolTip(
+            "The game is running: stop the game to change the graphics API."
+            if running
+            else _GRAPHICS_TIP
+        )
+
+    def _on_graphics_index_changed(self, index: int) -> None:
+        value = self.graphics_combo.itemData(index)
+        if value is not None:
+            self.graphics_api_chosen.emit(str(value))
 
     def _on_sandbox_clicked(self, checked: bool) -> None:
         self._apply_sandbox()
@@ -171,13 +223,27 @@ class SwitchesMixin:
         self.patch_update_requested.emit(self._profile)
 
     # ---- the Language row: third-party patchers (#2054) ---------------------------------
-    def set_external(self, tools: tuple, state: str = "none", *, active: str = "") -> None:
+    def set_external(
+        self,
+        tools: tuple,
+        state: str = "none",
+        *,
+        active: str = "",
+        disabled: dict[str, str] | None = None,
+    ) -> None:
         """Show the Language row for the tools the backend offers, and what the install holds.
 
         ``state`` is the state of the tool ``active`` (default: the first tool); only one tool's
-        edits are ever in the game at a time.
+        edits are ever in the game at a time. ``disabled`` maps a tool the index turned off to
+        its reason (#2060): its entries are greyed out and the reason is shown; Restore
+        Japanese stays available.
         """
         self._external_tools = tuple(tools)
+        self._external_off = {
+            tool.id: str((disabled or {})[tool.id])
+            for tool in self._external_tools
+            if tool.id in (disabled or {})
+        }
         ids = [tool.id for tool in self._external_tools]
         self._external_active = active if active in ids else (ids[0] if ids else "")
         self._external_state = str(state) if self._external_tools else "none"
@@ -212,7 +278,20 @@ class SwitchesMixin:
                     label = f"{entry.language} · {shorts[entry.tool_id]}"
                 if entry.default:
                     label += " " + i18n.tr("(recommended)")
-                combo.addItem(label, f"{entry.tool_id}:{entry.language}")
+                key = f"{entry.tool_id}:{entry.language}"
+                reason = _off_reasons(self).get(entry.tool_id)
+                if reason is not None:
+                    label += " · " + i18n.tr("turned off")
+                combo.addItem(label, key)
+                if reason is not None:  # greyed out: it cannot be picked (#2060)
+                    index = combo.count() - 1
+                    item = combo.model().item(index)
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+                    combo.setItemData(
+                        index,
+                        f"<p>{html.escape(reason)}</p>" if reason else "",
+                        Qt.ItemDataRole.ToolTipRole,
+                    )
             note = i18n.tr(externalpatch.COMMUNITY_NOTE)  # i18n: dynamic
             combo.setToolTip(_LANGUAGE_TIP + "\n\n" + note)
         if not self._external_tools:
@@ -220,6 +299,8 @@ class SwitchesMixin:
             return  # the tools are not known yet: choose nothing until they are
         holder = self._in_place_tool()
         choice = self._language_choice
+        if choice.split(":", 1)[0] in _off_reasons(self):
+            choice = ""  # the index turned that tool off since it was picked (#2060)
         # What the game holds. A refill with the same holdings (a background refresh) keeps
         # the user's pick; new holdings show what is in the game now (#2059 review).
         holdings = (holder.id if holder else "", self._external_state, self._patch_applied)
@@ -240,8 +321,15 @@ class SwitchesMixin:
         elif not choice:  # nothing in place: a pick of the user's stays as it is
             undone = self._external_tool() if self._external_state == "undone" else None
             default = next(
-                (t for t in externalpatch.TRANSLATIONS if t.default and t.tool_id in shorts), None
+                (
+                    t
+                    for t in externalpatch.TRANSLATIONS
+                    if t.default and t.tool_id in shorts and t.tool_id not in _off_reasons(self)
+                ),
+                None,
             )
+            if undone is not None and undone.id in _off_reasons(self):
+                undone = None  # it cannot be applied again while it is turned off
             if undone is not None:
                 choice = first_of(undone.id)  # a game update undid it: offer it again
             elif default is not None:
@@ -283,6 +371,12 @@ class SwitchesMixin:
         tool = next((t for t in self._external_tools if t.id == tool_id), None)
         if tool is None:
             return i18n.tr("Apply"), False, ""
+        reason = _off_reasons(self).get(tool.id)
+        if reason is not None:  # the index turned it off (#2060); Japanese stays one pick away
+            tip = i18n.tr(
+                "{tool} is turned off for now: {reason}", tool=tool.short, reason=reason
+            )
+            return i18n.tr("Apply"), False, f"<p>{html.escape(tip)}</p>"
         first = (
             " " + i18n.tr("Nadare first removes the old KiboTL English patch.") if kibotl else ""
         )
@@ -338,6 +432,13 @@ class SwitchesMixin:
                 "The old KiboTL English patch is in the game; Nadare no longer offers it. Pick "
                 "a language and apply it: Nadare removes KiboTL first."
             )
+        off = [
+            i18n.tr("{tool} is turned off for now: {reason}", tool=t.short, reason=reason)
+            for t in self._external_tools
+            if (reason := _off_reasons(self).get(t.id)) is not None
+        ]
+        if shown and off:
+            line = "\n".join([*([line] if line else []), *off])
         self.external_status.setText(line)
         self.external_status.setVisible(shown and bool(line))
         guide = next((t.guide_url for t in self._external_tools if t.guide_url), "")

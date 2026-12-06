@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import time
 from pathlib import Path
@@ -19,7 +20,7 @@ try:
 except Exception:  # pragma: no cover - optional GUI dependencies
     pytest.skip("PyQt6 is not importable in this interpreter", allow_module_level=True)
 
-from nadare.core import artwork, selfupdate
+from nadare.core import artwork, paths, selfupdate
 from nadare.core.config import Config
 from nadare.core.updatecheck import UpdateInfo
 from nadare.gui import main_window as mw_mod
@@ -298,6 +299,10 @@ def test_the_old_backup_goes_once_the_new_version_runs(tmp_path, qapp, monkeypat
     running.write_bytes(b"new")
     backup = running.parent / "Nadare-0.1.0b19-x86_64.AppImage.previous"
     backup.write_bytes(b"old")
+    # The receipt the update wrote: only the backup it names is removed (#1478, #2015).
+    receipt = paths.state_dir() / selfupdate.RECEIPT
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write_text(json.dumps({"backup": str(backup), "new": str(running)}))
     monkeypatch.setattr(selfupdate, "appimage_target", lambda *a, **k: running)
     config = Config.load(tmp_path / "config.json")
     window = MainWindow(config)

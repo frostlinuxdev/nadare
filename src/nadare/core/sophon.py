@@ -23,10 +23,10 @@ import shutil
 import stat
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from concurrent.futures import CancelledError as FutureCancelled
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +49,17 @@ _CHUNK_NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,199}")
 
 
 class SophonError(RuntimeError):
-    """A manifest, a chunk or the local install is invalid."""
+    """A manifest, a chunk or the local install is invalid.
+
+    Its text reaches the run log and the error dialog, so every URL in it is cut to
+    scheme, host and path (no query string, fragment or userinfo).
+    """
+
+    def __init__(self, *args: object) -> None:
+        args = tuple(
+            download_module.public_text(a) if isinstance(a, str) else a for a in args
+        )
+        super().__init__(*args)
 
 
 class _ProtobufDecodeError(SophonError):
@@ -90,6 +100,59 @@ class FileEntry:
 
 
 @dataclass(frozen=True)
+class PatchSource:
+    """Where the publisher's per-file diffs from one installed version are (#1937)."""
+
+    #: The installed version the diffs start from (a ``diff_tags`` entry).
+    tag: str
+    #: The patch manifest (zstd-compressed protobuf).
+    manifest_url: str
+    #: MD5 hex digest of the unpacked patch manifest, when the publisher gives one.
+    manifest_md5: str = ""
+    #: Diff blobs are ``<diff_url>/<blob id><diff_suffix>``.
+    diff_url: str = ""
+    diff_suffix: str = ""
+    #: What the diffs from :attr:`tag` weigh, when the publisher says (``stats[tag]``); else 0.
+    download_bytes: int = 0
+
+
+#: HoYo names a voice package ``<game>-<version>-audio-<language>``, ZZZ 3.4 split into
+#: numbered chapter parts (``...-audio-en-us-10101``).
+_VOICE_RE = re.compile(r"(?:^|-)audio-([a-z]{2}-[a-z]{2})(?:-\d+)?$")
+_VOICE_NAMES = {"en-us": "English", "ja-jp": "Japanese", "zh-cn": "Chinese", "ko-kr": "Korean"}
+
+
+def describe(pkg: SophonPackage) -> str:
+    """What a package is, for the player: "the game files" or "English voices" (#2196)."""
+    match = _VOICE_RE.search(pkg.name)
+    if match is None:
+        return "the game files"
+    code = match.group(1)
+    name = _VOICE_NAMES.get(code)
+    return f"{name} voices" if name else f"voices ({code})"
+
+
+def _checking_reporter(say: Emitter, total: int, *, every: int = 0) -> Callable[[], None]:
+    """A tick per checked file; says "n of total" every ``every`` files and at the end.
+
+    The scan of the installed files can hash tens of GB; archives already said so (#2196).
+    """
+    every = every or max(1000, total // 20)
+    done = 0
+    lock = threading.Lock()
+
+    def tick() -> None:
+        nonlocal done
+        with lock:
+            done += 1
+            current = done
+        if current % every == 0 or current == total:
+            say(Event("step", f"Checking the files already on disk: {current:,} of {total:,}"))
+
+    return tick
+
+
+@dataclass(frozen=True)
 class SophonPackage:
     name: str
     manifest_url: str
@@ -113,6 +176,16 @@ class SophonPackage:
     #: path contains one of them (case-insensitively) is not fetched again; one already on
     #: disk is not removed either.
     exclude: frozenset[str] = frozenset()
+    #: Given the name of an earlier version of this package (an installed ledger matching
+    #: :attr:`supersedes`), that version's package, or ``None``. Its manifest says where the
+    #: old chunks are on disk, so a chunk that moved to another file or offset is copied rather
+    #: than downloaded (#1964). Called once per sync, and only when such a ledger exists.
+    previous: Callable[[str], SophonPackage | None] | None = field(
+        default=None, compare=False, repr=False
+    )
+    patch: Callable[[str], PatchSource | None] | None = field(
+        default=None, compare=False, repr=False
+    )
 
 
 class _CombinedCancel:
@@ -318,6 +391,10 @@ def _parse_file(data: bytes) -> FileEntry | None:
     return FileEntry(path=path, size=size, md5=md5, chunks=tuple(chunks))
 
 
+#: The suffix a sync stages a changed file under; no manifest member may end in it.
+_STAGING_SUFFIX = ".nadare-new"
+
+
 def parse_manifest(data: bytes) -> list[FileEntry]:
     """Parse a decompressed ``Manifest`` protobuf into its files (directories dropped)."""
     entries: list[FileEntry] = []
@@ -328,6 +405,10 @@ def parse_manifest(data: bytes) -> list[FileEntry]:
             if entry is not None:
                 if entry.path in seen:
                     raise SophonError(f"the manifest lists {entry.path!r} twice")
+                # A sync stages files under this suffix and deletes leftovers of that name, which
+                # would delete such a member (audit 11-30 P04 F8, #2015).
+                if entry.path.lower().endswith(_STAGING_SUFFIX):
+                    raise SophonError(f"the manifest lists {entry.path!r}, a reserved name")
                 seen.add(entry.path)
                 entries.append(entry)
     return entries
@@ -454,11 +535,52 @@ def owned_files(pkg: SophonPackage, root: Path) -> Ownership:
     return Ownership(frozenset(entries), True)
 
 
+def all_owned_files(root: Path) -> Ownership:
+    """Every validated path listed by any Sophon receipt in ``root``, or why it cannot say (#1971).
+
+    Reads every ``sophon-*.files`` ledger under :data:`STATE_DIR`. If the state directory
+    does not exist, returns an empty certain set; if the state directory or any receipt is
+    a symlink, unreadable, or contains an unsafe path, returns ``certain=False`` so callers
+    prune nothing.
+    """
+    state = root / STATE_DIR
+    try:
+        mode = state.lstat().st_mode
+    except FileNotFoundError:
+        return Ownership(frozenset(), True)
+    except OSError as exc:
+        return Ownership(frozenset(), False, f"cannot inspect {STATE_DIR}: {exc}")
+    if stat.S_ISLNK(mode):
+        return Ownership(frozenset(), False, f"{STATE_DIR} metadata directory is a symlink")
+    if not stat.S_ISDIR(mode):
+        return Ownership(frozenset(), False, f"{STATE_DIR} metadata path is not a directory")
+    try:
+        ledgers = sorted(state.glob("sophon-*.files"))
+    except OSError as exc:
+        return Ownership(frozenset(), False, f"cannot list {STATE_DIR}: {exc}")
+    collected: set[str] = set()
+    for ledger in ledgers:
+        try:
+            _check_state_storage(root, ledger)
+            raw = ledger.read_text(encoding="utf-8")
+            for line in raw.splitlines():
+                if line:
+                    collected.add(_validate_ledger_entry(line, ledger))
+        except (OSError, UnicodeError, SophonError) as exc:
+            return Ownership(frozenset(), False, f"cannot read {ledger.name}: {exc}")
+    return Ownership(frozenset(collected), True)
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     """Write ``text`` through a temporary file and ``os.replace`` (never the target)."""
     if path.parent.name == STATE_DIR:
         _check_state_storage(path.parent.parent, path)
     atomicfile.write(path, text, make_parent=True)
+
+
+def _flush(folder: Path) -> None:
+    if not atomicfile.sync_filesystem(folder):
+        log.warning("could not flush %s to disk before marking it done", folder)
 
 
 def _superseded_ledgers(pkg: SophonPackage, root: Path) -> list[Path]:
@@ -609,6 +731,64 @@ def _cleanup_stale_files(
     return complete
 
 
+
+def retire_packages(root: Path, pattern: str, keep: Iterable[str]) -> list[str]:
+    """Remove the installed packages whose names fullmatch ``pattern``; return their names.
+
+    A package in ``keep`` (the plan's own) is never removed. Each removed package's files go,
+    except those another installed package's receipt lists and those changed since its
+    install; then its receipt and marker go. A receipt that cannot be read, or a cleanup that
+    cannot finish, keeps the package for the next sync. Never raises: dropping a voice language
+    (#1946) must not fail an otherwise good sync.
+    """
+    keep_names = set(keep)
+    state = root / STATE_DIR
+    try:
+        _check_state_storage(root)
+        candidates = sorted(state.glob("sophon-*.files"))
+    except (OSError, SophonError):
+        return []
+    retiring: dict[str, Path] = {}
+    for ledger in candidates:
+        name = ledger.name[len("sophon-") : -len(".files")]
+        try:
+            matched = re.fullmatch(pattern, name)
+        except re.error:
+            return []
+        if matched and name not in keep_names:
+            retiring[name] = ledger
+    retired: list[str] = []
+    for name, ledger in retiring.items():
+        probe = SophonPackage(name, "", "", "", 0)
+        try:
+            entries, raw = _read_ledger(probe, root)
+            changed_after = ledger.stat().st_mtime
+        except (OSError, SophonError) as exc:
+            log.warning("keeping %s: %s", name, exc)
+            continue
+        if raw is None:
+            continue
+        # The other packages being removed protect nothing: their files go as well.
+        others = frozenset(path for path in retiring.values() if path != ledger)
+        try:
+            complete = _cleanup_stale_files(
+                root, entries, [], ledger, others, changed_after=changed_after
+            )
+        except (OSError, SophonError) as exc:
+            log.warning("keeping %s: %s", name, exc)
+            continue
+        if not complete:
+            log.info("keeping %s: some of its files could not be removed", name)
+            continue
+        try:
+            ledger.unlink(missing_ok=True)
+            _marker_path(probe, root).unlink(missing_ok=True)
+        except OSError:
+            log.warning("could not remove the receipt of %s", name, exc_info=True)
+            continue
+        retired.append(name)
+    return retired
+
 #: Attempts per request before an error fails the install (the CDN drops a connection now and then).
 _ATTEMPTS = 4
 #: Attempts to fetch and decode a manifest when a CDN edge returns damaged bytes.
@@ -624,8 +804,22 @@ _MAX_CHUNK_BYTES = 256 << 20
 _MAX_FILE_BYTES = 64 << 30
 #: Fewest seconds between two install progress events (the last one always goes out).
 _PROGRESS_INTERVAL = 0.1
-#: Chunks of one file handled by one task (a 1 MB-chunk file of 10 GB is spread over many workers).
+#: Most chunks of one file handled by one task (a 1 MB-chunk file of 10 GB is spread over many
+#: workers). Small packages get fewer per task: see :func:`_chunks_per_task` (#2217).
 _CHUNKS_PER_TASK = 32
+#: Tasks per worker a package should give before batches grow past one chunk (#2217).
+_TASKS_PER_WORKER = 4
+
+
+def _chunks_per_task(chunks: int, workers: int) -> int:
+    """How many chunks one task takes, so ``workers`` all stay busy (#2217).
+
+    With 32 chunks per task, a package of a few hundred chunks (most ZZZ content and voice
+    packages) gave fewer tasks than workers, and the rest sat idle while a few long tasks
+    finished one chunk after another. A package gives about :data:`_TASKS_PER_WORKER` tasks
+    per worker, one chunk each at the smallest and :data:`_CHUNKS_PER_TASK` at the largest.
+    """
+    return max(1, min(_CHUNKS_PER_TASK, chunks // (max(1, workers) * _TASKS_PER_WORKER)))
 
 
 def _fetch_bytes(
@@ -651,7 +845,8 @@ def _fetch_bytes(
             last = exc
         except SophonError as exc:
             last = exc
-    raise SophonError(f"cannot download {url}: {last}") from last
+    cause = download_module.scrub_exception(last) if last is not None else None
+    raise SophonError(f"cannot download {url}: {last}") from cause
 
 
 def _unzstd(body: bytes, limit: int, what: str) -> bytes:
@@ -813,6 +1008,113 @@ def _read_cached_chunk(path: Path, chunk: ChunkEntry) -> bytes | None:
         return None
 
 
+#: Where the installed version keeps a chunk: md5 -> (path, offset, size) per copy (#1964).
+_ChunkIndex = dict[str, list[tuple[str, int, int]]]
+
+#: Opening a copy source never follows a link and never waits on a FIFO.
+_SOURCE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+
+def patch_download_bytes(pkg: SophonPackage, root: Path) -> int | None:
+    """What updating ``pkg`` from the installed version through its diffs downloads (#1937).
+
+    ``None`` when nothing earlier is installed, there are no diffs from it, the lookup fails, or
+    the publisher gives no size: the update then takes the chunk path, which this cannot weigh.
+    May ask the patch build, so it is for the background update check, never ``status()``.
+    """
+    if pkg.patch is None:
+        return None
+    name = _installed_name(_superseded_ledgers(pkg, root))
+    if name is None:
+        return None
+    try:
+        source = pkg.patch(name)
+    except Exception:  # noqa: BLE001 - no figure is the safe answer
+        log.info("no patch size for %s from %s", pkg.name, name, exc_info=True)
+        return None
+    if source is None or source.download_bytes <= 0:
+        return None
+    return source.download_bytes
+
+
+def _installed_name(superseded: list[Path]) -> str | None:
+    """The package name of the newest earlier ledger (``sophon-<name>.files``), if any."""
+
+    def changed_at(ledger: Path) -> float:
+        try:
+            return ledger.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    if not superseded:
+        return None
+    newest = max(superseded, key=changed_at)
+    return newest.name[len("sophon-") : -len(".files")]
+
+
+def _previous_chunks(
+    pool: download_module.HttpClientPool,
+    pkg: SophonPackage,
+    superseded: list[Path],
+    cancel: Any,
+) -> _ChunkIndex:
+    """Where the installed version's chunks are on disk, from its own manifest (#1964).
+
+    Hi3 renames its asset bundles every patch and publishes no diff, so most of an update is
+    already on disk under old names. Empty when there is no earlier ledger or its build cannot
+    be had: the update then downloads as before, and never fails because of this step.
+    """
+    name = _installed_name(superseded)
+    if pkg.previous is None or name is None:
+        return {}
+    try:
+        old = pkg.previous(name)
+        if old is None:
+            return {}
+        files = _load_manifest(pool, old, cancel)
+    except Cancelled:
+        raise
+    except Exception:  # noqa: BLE001 - no reuse is the safe answer
+        log.info(
+            "no chunk reuse for %s: the %s build is not available", pkg.name, name, exc_info=True
+        )
+        return {}
+    index: _ChunkIndex = {}
+    for entry in files:
+        for chunk in entry.chunks:
+            index.setdefault(chunk.md5.lower(), []).append(
+                (entry.path, chunk.offset, chunk.size)
+            )
+    return index
+
+
+def _read_moved_chunk(root: Path, chunk: ChunkEntry, index: _ChunkIndex) -> bytes | None:
+    """``chunk``'s bytes from where the installed version kept them, when they still check out.
+
+    Only a regular file inside the install is read, and the bytes count only when their md5 is
+    the chunk's: a copy the update has already replaced, or one that is damaged, is skipped.
+    """
+    for path, offset, size in index.get(chunk.md5.lower(), ()):
+        if size != chunk.size:
+            continue
+        try:
+            source = _target_path(root, path)
+            fd = os.open(source, _SOURCE_FLAGS)
+        except (OSError, SophonError):
+            continue
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                continue
+            data = os.pread(fd, size, offset)
+        except OSError:
+            continue
+        finally:
+            os.close(fd)
+        if len(data) == size and hashlib.md5(data).hexdigest().lower() == chunk.md5.lower():
+            return data
+    return None
+
+
 def chunk_url(pkg: SophonPackage, chunk: Any) -> str:
     """Where one chunk of ``pkg`` is downloaded from.
 
@@ -886,6 +1188,7 @@ def sync_package(
             # An unreadable earlier ledger: keep everything it owns, as before.
             superseded = []
         changed_after = _latest_mtime([_ledger_path(pkg, root), *superseded])
+        reused = 0
         previous = list(dict.fromkeys(previous))
         if lowered:
             # A file the player deleted in the game is not the sync's to remove either.
@@ -910,6 +1213,11 @@ def sync_package(
                     return
                 last_emit = current
             download_module._emit_progress(say, "install", current, total)
+
+        def count_reused(amount: int) -> None:
+            nonlocal reused
+            with lock:
+                reused += amount
 
         matched_chunks: dict[str, set[ChunkEntry]] = {}
         existing: set[str] = set()
@@ -945,9 +1253,11 @@ def sync_package(
                 futures = {
                     executor.submit(inspect_file, entry): entry for entry in inspect_entries
                 }
+                checked = _checking_reporter(say, len(inspect_entries))
                 for future in as_completed(futures):
                     entry = futures[future]
                     matched_chunks[entry.path] = future.result()
+                    checked()
         if cancel is not None:
             cancel.raise_if_cancelled()
 
@@ -961,6 +1271,30 @@ def sync_package(
                 unchanged.add(entry.path)
                 for chunk in entry.chunks:
                     add_progress(chunk.size)
+
+        # The publisher's diffs from the installed version come first (#1937): a file they
+        # build (checked against its md5) needs nothing from the chunk path below.
+        work = [entry for entry in files if entry.path not in unchanged]
+        if pkg.patch is not None and work:
+            from . import sophon_ldiff
+
+            patched = sophon_ldiff.apply_patches(
+                pool,
+                pkg,
+                _installed_name(superseded),
+                root,
+                work,
+                cancel=cancel,
+                changed=changed,
+                staging_paths=staging_paths,
+            )
+            for entry in work:
+                if entry.path in patched:
+                    unchanged.add(entry.path)
+                    existing.add(entry.path)
+                    add_progress(entry.size)
+        remaining = any(entry.path not in unchanged for entry in files)
+        moved = _previous_chunks(pool, pkg, superseded, cancel) if remaining else {}
 
         def install_chunks(
             entry: FileEntry,
@@ -1000,6 +1334,12 @@ def sync_package(
                             # Matched in an earlier scan: check the bytes again now, as the
                             # file may have changed or shrunk since (#2013).
                             data = _reusable_chunk(old_file, chunk)
+                        if data is None and moved:
+                            # Fresh files are written before any changed file is replaced, so
+                            # a renamed file finds its old copy still in place (#1964).
+                            data = _read_moved_chunk(root, chunk, moved)
+                            if data is not None:
+                                count_reused(chunk.size)
                         if data is None:
                             data = _fetch_chunk_cached(
                                 pool, pkg, chunk, combined, chunk_cache
@@ -1049,28 +1389,28 @@ def sync_package(
             if errors:
                 raise next((e for e in errors if isinstance(e, Cancelled)), Cancelled())
 
-        def batches(entry: FileEntry) -> list[tuple[ChunkEntry, ...]]:
-            return [
-                entry.chunks[i : i + _CHUNKS_PER_TASK]
-                for i in range(0, len(entry.chunks), _CHUNKS_PER_TASK)
-            ]
+        def batches(entry: FileEntry, size: int) -> list[tuple[ChunkEntry, ...]]:
+            return [entry.chunks[i : i + size] for i in range(0, len(entry.chunks), size)]
 
         # New files can be written in place: there is no old copy to protect,
         # and keeping the final path lets an interrupted first install resume.
         fresh_entries = [entry for entry in files if entry.path not in existing]
         if fresh_entries:
             diskspace.check_space(root, sum(entry.size for entry in fresh_entries))
+            diskspace.check_files(root, len(fresh_entries))
         fresh_tasks: list[
             tuple[FileEntry, tuple[ChunkEntry, ...], Path, Path | None, set[ChunkEntry]]
         ] = []
         if fresh_entries and changed is not None:
             changed.set()
+        fresh_size = _chunks_per_task(sum(len(entry.chunks) for entry in fresh_entries), workers)
         for entry in fresh_entries:
             target = _target_path(root, entry.path)
             with open(target, "w+b") as fh:
                 fh.truncate(entry.size)
             fresh_tasks.extend(
-                (entry, chunk_batch, target, None, set()) for chunk_batch in batches(entry)
+                (entry, chunk_batch, target, None, set())
+                for chunk_batch in batches(entry, fresh_size)
             )
         run_tasks(fresh_tasks)
 
@@ -1088,7 +1428,7 @@ def sync_package(
                 fh.truncate(entry.size)
             update_tasks = [
                 (entry, chunk_batch, temporary, target, matched_chunks[entry.path])
-                for chunk_batch in batches(entry)
+                for chunk_batch in batches(entry, _chunks_per_task(len(entry.chunks), workers))
             ]
             run_tasks(update_tasks)
             target = _target_path(root, entry.path)
@@ -1111,6 +1451,8 @@ def sync_package(
 
     if total:
         download_module._emit_progress(say, "install", total, total)
+    if reused:
+        log.info("%s: %d bytes copied from the installed version's files", pkg.name, reused)
 
     current = list(dict.fromkeys(entry.path for entry in files))
     ledger = _ledger_path(pkg, root)
@@ -1121,6 +1463,8 @@ def sync_package(
     # the best-effort cleanup: if the process dies from here on, the next sync
     # still knows the old paths and can prune them. Only once the prune has run
     # is the ledger narrowed to the new build alone.
+    # The files reach the disk before the marker that vouches for them (#2015).
+    _flush(root)
     known = set(previous)
     pending = previous + [path for path in current if path not in known]
     _atomic_write_text(ledger, "".join(f"{path}\n" for path in pending))
@@ -1198,7 +1542,13 @@ def _needed_chunks(
 def _store_chunk(cache: Path, chunk: ChunkEntry, body: bytes) -> None:
     """Write a verified compressed chunk through ``.part`` and an atomic replace."""
     temporary = cache / f"{chunk.name}.part"
-    with open(temporary, "wb") as fh:
+    # The cache is in the game folder and a predownload runs while the game runs: a planted
+    # link at the .part name is removed, never followed (audit 11-30 P04 F1, #2015).
+    temporary.unlink(missing_ok=True)
+    fd = os.open(
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644
+    )
+    with os.fdopen(fd, "wb") as fh:
         fh.write(body)
         fh.flush()
         os.fsync(fh.fileno())
@@ -1308,6 +1658,7 @@ def predownload_package(
 
         if cancel is not None:
             cancel.raise_if_cancelled()
+        _flush(cache)
         _atomic_write_text(_predownload_ready_path(pkg, cache), pkg.manifest_id)
         return downloaded
     finally:

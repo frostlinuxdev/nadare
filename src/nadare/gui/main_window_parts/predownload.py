@@ -24,6 +24,14 @@ class PredownloadMixin:
         profile = self._current_profile
         if not profile:
             return
+        if self.controller.is_paused(profile):
+            self._show_predownload_error(profile, "Resume or cancel the paused download first.")
+            return
+        if self._busy.get(profile) not in (None, "launch", "stop", "status"):
+            self._show_predownload_error(
+                profile, "Wait for the current operation to finish before predownloading."
+            )
+            return
         if not self.predownloads.start(profile, "predownload"):
             self._show_predownload_error(
                 profile, "A predownload for this game is already running."

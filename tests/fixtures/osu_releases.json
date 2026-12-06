@@ -1,0 +1,65 @@
+[
+  {
+    "tag_name": "2026.1201.0-tachyon",
+    "name": "2026.1201.0-tachyon",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2026-12-01T09:41:00Z",
+    "assets": [
+      {
+        "name": "osu.AppImage",
+        "size": 191402240,
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "browser_download_url": "https://github.com/ppy/osu/releases/download/2026.1201.0-tachyon/osu.AppImage"
+      },
+      {
+        "name": "releases.linux-x64.json",
+        "size": 512,
+        "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "browser_download_url": "https://github.com/ppy/osu/releases/download/2026.1201.0-tachyon/releases.linux-x64.json"
+      }
+    ]
+  },
+  {
+    "tag_name": "2026.1117.0-lazer",
+    "name": "2026.1117.0-lazer",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-11-17T10:12:34Z",
+    "assets": [
+      {
+        "name": "RELEASES",
+        "size": 1024,
+        "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "browser_download_url": "https://github.com/ppy/osu/releases/download/2026.1117.0-lazer/RELEASES"
+      },
+      {
+        "name": "osu.AppImage",
+        "size": 191367672,
+        "digest": "sha256:4ebbcb5b581c036f16785500af5c8d13ad1e6d93196fd36be8f245c2a0ea1d2d",
+        "browser_download_url": "https://github.com/ppy/osu/releases/download/2026.1117.0-lazer/osu.AppImage"
+      },
+      {
+        "name": "releases.linux-x64.json",
+        "size": 512,
+        "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+        "browser_download_url": "https://github.com/ppy/osu/releases/download/2026.1117.0-lazer/releases.linux-x64.json"
+      }
+    ]
+  },
+  {
+    "tag_name": "2026.1115.0-lazer",
+    "name": "2026.1115.0-lazer",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-11-15T08:02:11Z",
+    "assets": [
+      {
+        "name": "osu.AppImage",
+        "size": 191350016,
+        "digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "browser_download_url": "https://github.com/ppy/osu/releases/download/2026.1115.0-lazer/osu.AppImage"
+      }
+    ]
+  }
+]

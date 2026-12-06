@@ -23,13 +23,12 @@ import json
 import logging
 import os
 import subprocess
-import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import location, paths, process, relocate, runlock, sandbox
+from . import atomicfile, location, paths, process, relocate, runlock, sandbox
 from .flatpakfs import APP_ID
 
 log = logging.getLogger(__name__)
@@ -231,18 +230,8 @@ def _aside(folder: Path) -> None:
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    text = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    atomicfile.write(path, text, mode=0o600, make_parent=True)
 
 
 def _rewritten(data: dict[str, Any], journal: dict[str, str]) -> dict[str, Any]:

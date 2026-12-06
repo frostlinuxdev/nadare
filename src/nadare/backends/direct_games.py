@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,8 @@ from typing import Any
 from ..core import (
     directdl,
     endfield_shim,
+    endfieldpatch,
+    fastexit,
     hoyoconfig,
     launchargs,
     nte_launcher,
@@ -18,12 +21,14 @@ from ..core import (
 )
 from ..core.backends import BackendError, Option
 from ..core.diskspace import free_needed, human_size
-from ..core.sandboxed import FREE_SPACE_SANDBOX_HELP, sandbox_off_by_default
+from ..core.events import Cancelled, Event
 from ..core.sources import (
+    Fetch,
     aethergazer,
     bd2,
     dna,
     endfield,
+    fetch_cancel,
     gfl2,
     hoyo,
     kuro,
@@ -33,6 +38,7 @@ from ..core.sources import (
     snowbreak,
 )
 from . import (
+    aethergazer_assets,
     bd2_news,
     endfield_news,
     gfl2_news,
@@ -44,11 +50,14 @@ from . import (
 )
 from .direct import GB, DirectBackend, game_subdir, publish_game_exports
 from .direct_patches import ObjectPatchMixin
+from .graphics_api import GraphicsApiMixin
+from .hoyo_voices import VOICE_OPTION, HoyoVoicesMixin, voice_plan, voice_predownload
 from .launcher_guard import PublisherLauncherGuard
 from .nmlogin import NetmarbleLoginMixin
 from .webview2_signin import WebView2SignInMixin
 from .wine import profile_setting
 from .winegame_parts.sizes import DOWNLOAD_KEY, INSTALL_KEY
+from .zzz_packs import CONTENT_PACKS_OPTION, ContentPacksMixin
 
 
 class BrownDust2Backend(DirectBackend):
@@ -97,6 +106,34 @@ class AetherGazerBackend(DirectBackend):
     launcher_names = (direct_exe,)
     install_size_hint = int(10.4 * GB)
     plan_factory = staticmethod(aethergazer.resolve)
+    #: Reads the game's hot-update asset list; ``None`` is the shared HTTP stack (tests
+    #: point this at recorded replies, as ``plan_factory`` does for the plan).
+    asset_fetch: Fetch | None = None
+
+    def repair(self) -> None:
+        """The base files, then the game's own hot-update bundles (#2082).
+
+        A bundle that does not match the publisher's list is removed, so the game fetches
+        it again at its next start. A list that cannot be read changes nothing: Repair then
+        does exactly what it did before, and says the asset check was skipped.
+        """
+        super().repair()
+        self.ctx.emit(Event("step", f"{self.display_name}: checking the game's asset files"))
+        try:
+            with fetch_cancel(self.ctx.cancel):
+                report = aethergazer_assets.repair_bundles(
+                    self.install_dir(), self.asset_fetch, cancel=self.ctx.cancel
+                )
+        except directdl.DirectError as exc:
+            self.info(f"{self.display_name}: the asset check was skipped ({exc})")
+            return
+        if report.removed:
+            self.info(
+                f"{self.display_name}: removed {report.removed} damaged game asset(s); "
+                "the game downloads them again at its next start"
+            )
+        elif report.checked:
+            self.info(f"{self.display_name}: game assets match the publisher's list")
 
 
 DNA_ACCOUNT_NOTICE = """\
@@ -212,6 +249,20 @@ class DnaBackend(DirectBackend):
             super().repair()
         finally:
             self._force_full = False
+
+    def _sync_patch_bytes(self, plan: directdl.Plan, fetched_bytes: int) -> int:
+        """The incremental ``.hdiff`` is this game's update patch (#2126).
+
+        A DNA update downloads one directory diff (``v<old>_to_v<new>.hdiff``) and nothing
+        else, so the sync's bytes are the patch, not whole files. A plan that also has loose
+        files splits by the diff's own size; a resumed download counts only what it fetched.
+        """
+        delta = sum(
+            int(archive.source.size or 0)
+            for archive in plan.archives
+            if archive.unwrap == ("hdiff-delta",)
+        )
+        return min(fetched_bytes, delta)
 
 
 #: The installed client (the Store's figure and what a fresh install fetches).
@@ -365,6 +416,15 @@ class Gfl2Backend(DirectBackend):
             voice = "all" if self._read_version_file() else gfl2.DEFAULT_VOICE
         return {"voice": str(voice)}
 
+    def _sync_direct(self) -> dict[str, Any]:
+        voice = self.plan_kwargs()["voice"]
+        summary = super()._sync_direct()
+        try:
+            gfl2.write_voice_config(self.install_dir(), voice)
+        except (OSError, ValueError, directdl.DirectError) as exc:  # the download stays (#2260)
+            self.ctx.emit(Event("log", f"could not set the voice in GameConfig.cfg: {exc}"))
+        return summary
+
 
 #: The client plus the whole game data set (every voice language); Nadare installs one.
 GFL2_HAOPLAY_BYTES = int(94.0 * GB)
@@ -409,7 +469,7 @@ ENDFIELD_DOWNLOAD_BYTES = int(62 * GB)
 ENDFIELD_INSTALLED_BYTES = int(68.3 * GB)
 
 
-class EndfieldBackend(DirectBackend):
+class EndfieldBackend(GraphicsApiMixin, DirectBackend):
     kind = "direct-endfield"
     news_source = staticmethod(endfield_news.fetch_endfield_news)
     official_image_hosts = endfield_news.IMAGE_HOSTS
@@ -432,6 +492,60 @@ class EndfieldBackend(DirectBackend):
         "https://endfield.gryphline.com/",
         "Official site",
     )
+
+    def plan_kwargs(self) -> dict[str, Any]:
+        """The installed version, so the version check offers the patch from it (#1936)."""
+        record = self._read_version_file()
+        version = str(record.get("version") or "") if record else ""
+        return {"installed_version": version} if version else {}
+
+    def update_space_needed(self) -> int:
+        """Never refuse on the patch's figure: short of room, the full download runs (#1936)."""
+        return 0
+
+    def _apply_update_patches(
+        self,
+        plan: directdl.Plan,
+        installed: str,
+        changed: threading.Event,
+        cache: Path | None = None,
+    ) -> tuple[str, ...]:
+        """The publisher's patch archive first, then the full sync as always (#1936).
+
+        One line says which way this update went and why. Any failure of the patch leaves the
+        update to the full sync that follows, which checks every file; a Stop stops both.
+        """
+        extra = plan.extra if isinstance(plan.extra, Mapping) else {}
+        head = f"{self.display_name}: update {installed} -> {plan.version}"
+        info = extra.get(endfieldpatch.EXTRA_KEY)
+        if not isinstance(info, endfieldpatch.PatchInfo):
+            why = extra.get(endfieldpatch.NO_PATCH_KEY) or "no patch offered"
+            self.info(f"{head} by full download ({why})")
+            return ()
+        if info.from_version != installed:
+            self.info(f"{head} by full download (the patch is from {info.from_version})")
+            return ()
+        try:
+            outcome = endfieldpatch.apply(
+                info,
+                self.install_dir(),
+                fetch=self._patch_fetch,
+                emit=self.ctx.emit,
+                cancel=self.ctx.cancel,
+                changed=changed,
+            )
+        except Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - any patch problem: the full download runs
+            self.info(f"{head} by full download (the patch failed: {exc})")
+            return ()
+        self._patch_numbers["patch_bytes"] = outcome.downloaded_bytes
+        self._patch_numbers["publisher"] = info.package_size
+        self.info(
+            f"{head} by patch ({endfieldpatch.describe(outcome)}; "
+            f"{human_size(outcome.downloaded_bytes)} downloaded), then the full check"
+        )
+        return outcome.deletes
 
     def launch(self) -> int:
         """Play, with the shader cache kept from a cut-short save (#1421)."""
@@ -518,7 +632,7 @@ class NteDirectBackend(PublisherLauncherGuard, ObjectPatchMixin, DirectBackend):
         return [str(launcher), "/launcher", "/autoplay", *super()._direct_argv(target)[1:]]
 
 
-class GenshinBackend(DirectBackend):
+class GenshinBackend(HoyoVoicesMixin, DirectBackend):
     kind = "direct-genshin"
     imported_version_reader = staticmethod(hoyoconfig.read_game_version)
     game_tag = "genshin"
@@ -527,22 +641,30 @@ class GenshinBackend(DirectBackend):
     direct_exe = "GenshinImpact.exe"
     launcher_names = (direct_exe,)
     install_size_hint = int(154.7 * GB)
+    fast_exit_artifacts = (
+        fastexit.Artifact(
+            "driverError.log",
+            20,
+            "Genshin Impact closed in its first seconds and wrote driverError.log, its own "
+            "report of a graphics driver error. Update the graphics driver, or choose another "
+            "runner in the game's settings.",
+        ),
+    )
     news_source = staticmethod(hoyo_news.fetch_genshin_news)
     official_image_hosts = hoyo_news.IMAGE_HOSTS
     art_source = staticmethod(hoyo_art.fetch_genshin_art)
     art_image_hosts = hoyo_art.IMAGE_HOSTS
-    plan_factory = staticmethod(lambda fetch=None: hoyo.resolve("hk4e_global", fetch))
+    options = DirectBackend.options + (VOICE_OPTION,)
+    plan_factory = voice_plan("hk4e_global")
     supports_predownload = True
-    predownload_factory = staticmethod(
-        lambda fetch=None: hoyo.resolve_predownload("hk4e_global", fetch)
-    )
+    predownload_factory = voice_predownload("hk4e_global")
 
 
 #: The installed client (offline fallback; live ``config.size`` wins when available, #2081).
 PGR_BYTES = int(68.42 * GB)
 
 
-class PgrBackend(DirectBackend):
+class PgrBackend(GraphicsApiMixin, DirectBackend):
     kind = "direct-pgr"
     news_source = staticmethod(kuro_news.fetch_pgr_news)
     official_image_hosts = kuro_news.IMAGE_HOSTS
@@ -593,7 +715,7 @@ class PgrBackend(DirectBackend):
         return sizes
 
 
-class StarRailBackend(DirectBackend):
+class StarRailBackend(HoyoVoicesMixin, DirectBackend):
     kind = "direct-hsr"
     imported_version_reader = staticmethod(hoyoconfig.read_game_version)
     game_tag = "hsr"
@@ -606,11 +728,10 @@ class StarRailBackend(DirectBackend):
     official_image_hosts = hoyo_news.IMAGE_HOSTS
     art_source = staticmethod(hoyo_art.fetch_hsr_art)
     art_image_hosts = hoyo_art.IMAGE_HOSTS
-    plan_factory = staticmethod(lambda fetch=None: hoyo.resolve("hkrpg_global", fetch))
+    options = DirectBackend.options + (VOICE_OPTION,)
+    plan_factory = voice_plan("hkrpg_global")
     supports_predownload = True
-    predownload_factory = staticmethod(
-        lambda fetch=None: hoyo.resolve_predownload("hkrpg_global", fetch)
-    )
+    predownload_factory = voice_predownload("hkrpg_global")
 
     def plan_exclusions(self) -> frozenset[str]:
         """Quests the player deleted in the game, so Update and Repair skip them (#1959).
@@ -641,7 +762,7 @@ class Hi3Backend(DirectBackend):
     )
 
 
-class ZenlessBackend(DirectBackend):
+class ZenlessBackend(ContentPacksMixin, HoyoVoicesMixin, GraphicsApiMixin, DirectBackend):
     kind = "direct-zzz"
     imported_version_reader = staticmethod(hoyoconfig.read_game_version)
     game_tag = "zzz"
@@ -649,20 +770,29 @@ class ZenlessBackend(DirectBackend):
     install_subdir = game_subdir("ZenlessZoneZero")
     direct_exe = "ZenlessZoneZero.exe"
     launcher_names = (direct_exe,)
-    install_size_hint = int(85.9 * GB)
+    #: 3.4.0: game + en-us voice 68.7 GB, story and video packages 22.05 GB (#2197).
+    install_size_hint = int(91.0 * GB)
     news_source = staticmethod(hoyo_news.fetch_zzz_news)
     official_image_hosts = hoyo_news.IMAGE_HOSTS
     art_source = staticmethod(hoyo_art.fetch_zzz_art)
     art_image_hosts = hoyo_art.IMAGE_HOSTS
-    plan_factory = staticmethod(lambda fetch=None: hoyo.resolve("nap_global", fetch))
+    plan_factory = voice_plan("nap_global")
     supports_predownload = True
-    predownload_factory = staticmethod(
-        lambda fetch=None: hoyo.resolve_predownload("nap_global", fetch)
+    predownload_factory = voice_predownload("nap_global")
+    #: The game's own first-run download (#2197): Nadare installs its content packages.
+    page_notice = (
+        "Nadare installs the game's story and video packages with it. If the game asks for a "
+        "resource package after the first sign-in, choose Full Version: it then fetches only "
+        "its newest patch data. With Story and video packages off, the game "
+        "downloads them itself at that step; Nadare's install is not unfinished.",
+        "https://zenless.hoyoverse.com/",
+        "Official site",
     )
-    #: Off until the Sandbox reports the real free space (#2045): the game's own resource
-    #: download asks to free up space the disk has.
-    sandbox_default_on = False
-    options = sandbox_off_by_default(DirectBackend.options, FREE_SPACE_SANDBOX_HELP)
+    page_summary = (
+        "Nadare installs the story and video packages too; after the first sign-in the "
+        "game fetches only its newest patch data (choose Full Version if it asks)."
+    )
+    options = DirectBackend.options + (VOICE_OPTION, CONTENT_PACKS_OPTION)
 
 
 publish_game_exports(__name__, globals())

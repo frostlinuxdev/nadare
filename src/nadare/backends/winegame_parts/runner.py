@@ -72,10 +72,19 @@ class RunnerMixin:
         syncs files and needs no runtime until launch). A cancel passes through.
         """
         family = self._wanted_family()
-        if family is None or runners.installed_pinned(family) is not None:
+        if family is None:
             self._runner_setup_error = None
             return
-        self.ctx.emit(Event("step", "Setting up the Proton runner (one-time download)"))
+        already = runners.installed_pinned(family)
+        if (
+            already is not None
+            and not runners.needs_full_check(already)
+            and not runners.needs_reinstall(already)  # asked from the crash box (#2260)
+        ):
+            self._runner_setup_error = None
+            return
+        if already is None:
+            self.ctx.emit(Event("step", "Setting up the Proton runner (one-time download)"))
         try:
             runners.ensure_pinned(family, emit=self.ctx.emit, cancel=self.ctx.cancel)
         except (runners.RunnerError, download.DownloadError, BackendError, OSError) as exc:

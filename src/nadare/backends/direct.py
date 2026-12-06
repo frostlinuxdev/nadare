@@ -19,7 +19,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import shutil
 import stat
 import threading
@@ -31,6 +30,7 @@ from typing import Any
 
 from ..core import (
     archivepins,
+    atomicfile,
     directdl,
     diskspace,
     gamedrive,
@@ -53,11 +53,6 @@ from .winegame import (
     WineGameBackend,
     atomic_write_json,
 )
-
-#: A version that may name a predownload cache folder ("3.4.0", "3.8.0+pack-3.8.1"):
-#: no separators or leading dot. ``+`` is a valid filename character and keeps the name
-#: exactly as the version record stores it, so a Kuro tier plan and its cache agree (#W10-F5).
-_SAFE_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,31}")
 
 
 def _plan_identity(plan: directdl.Plan) -> str:
@@ -351,15 +346,11 @@ class DirectBackend(WineGameBackend):
     def _read_leftover_state(self) -> list[str]:
         """Retired names this install still owes, or ``[]`` when absent, stale or unsafe."""
         try:
-            fd = os.open(self._leftover_state_path(), os.O_RDONLY | os.O_NOFOLLOW)
-        except OSError:
-            return []
-        try:
-            with os.fdopen(fd, "rb") as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    return []
-                raw = handle.read(64 * 1024)
-        except OSError:
+            directdl._check_work_dirs(self.install_dir())
+            raw = atomicfile.read_regular_text(
+                self._leftover_state_path(), max_bytes=64 * 1024, errors="replace"
+            )
+        except (OSError, directdl.DirectError):
             return []
         try:
             payload = json.loads(raw)
@@ -369,15 +360,15 @@ class DirectBackend(WineGameBackend):
             return []
         version = payload.get("version")
         names = payload.get("names")
-        if not isinstance(version, str) or not version or not isinstance(names, list):
-            return []
-        if not all(isinstance(name, str) and name for name in names):
+        valid = isinstance(version, str) and bool(version) and isinstance(names, list)
+        if not valid or not all(isinstance(name, str) and name for name in names):
             return []
         record = self._read_version_file()
         installed = str(record.get("version") or "") if record else ""
         return names if version == installed else []
 
     def _write_leftover_state(self, version: str, names: Iterable[str]) -> None:
+        directdl._check_work_dirs(self.install_dir())
         atomic_write_json(
             self._leftover_state_path(),
             {"version": str(version), "names": sorted(set(names))},
@@ -385,8 +376,9 @@ class DirectBackend(WineGameBackend):
 
     def _clear_leftover_state(self) -> None:
         try:
+            directdl._check_work_dirs(self.install_dir())
             self._leftover_state_path().unlink(missing_ok=True)
-        except OSError as exc:
+        except (OSError, directdl.DirectError) as exc:
             log.debug("%s: could not remove leftover state: %s", self.display_name, exc)
 
     def _leftovers_on_disk(self, names: Iterable[str]) -> list[str]:
@@ -412,7 +404,7 @@ class DirectBackend(WineGameBackend):
     def _predownload_cache(self, version: str) -> Path:
         """The cache folder for ``version``; a path-like version is refused, never mapped."""
         name = str(version)
-        if not _SAFE_VERSION.fullmatch(name):
+        if not directdl.plain_version_name(name):
             raise BackendError(f"{self.display_name}: unusable version name {name!r}")
         return self._predownload_cache_root() / name
 
@@ -697,6 +689,7 @@ class DirectBackend(WineGameBackend):
         try:
             with fetch_cancel(self.ctx.cancel):
                 plan = type(self).predownload_factory(None, **self.plan_kwargs())
+            directdl._check_work_dirs(self.install_dir())  # never through a linked .nadare (#2232)
         except directdl.DirectError as exc:
             raise BackendError(f"{self.display_name}: {exc}") from exc
         if plan is None or self._plan_not_newer(plan.version):
@@ -759,6 +752,10 @@ class DirectBackend(WineGameBackend):
     def _sync_direct(self) -> dict[str, Any]:
         self._refuse_if_running("installing, updating or repairing it")
         self._refuse_if_no_space()  # cached publisher figures (#1966)
+        try:  # the update patches clear their staging before the sync's own check (#2232)
+            directdl._check_work_dirs(self.install_dir())
+        except directdl.DirectError as exc:
+            raise BackendError(f"{self.display_name}: {exc}") from exc
         self._before_sync()
         self._pin_notes: list[str] = []
         plan = self._load_manifest()
@@ -872,12 +869,14 @@ class DirectBackend(WineGameBackend):
             self._remove_outdated_predownloads(plan)
         self._remove_retired(plan, retired)
         if update is not None and update[0] and update[0] != update[1]:
+            # What came over the network; a predownloaded file is not counted (#1830).
+            fetched_bytes = int(getattr(summary, "fetched_bytes", fetched[0]))
+            sync_patch_bytes = self._sync_patch_bytes(plan, fetched_bytes)
             text, too_big = update_receipt(
                 update[0],
                 str(plan.version),
-                patch_bytes=int(self._patch_numbers.get("patch_bytes", 0)),
-                # What came over the network; a predownloaded file is not counted (#1830).
-                whole_bytes=int(getattr(summary, "fetched_bytes", fetched[0])),
+                patch_bytes=int(self._patch_numbers.get("patch_bytes", 0)) + sync_patch_bytes,
+                whole_bytes=max(0, fetched_bytes - sync_patch_bytes),
                 publisher_bytes=int(self._patch_numbers.get("publisher", 0)),
             )
             self.info(f"{self.display_name}: {text}")
@@ -888,6 +887,10 @@ class DirectBackend(WineGameBackend):
             f"{summary.get('skipped', 0)} already up to date"
         )
         return summary
+
+    def _sync_patch_bytes(self, plan: directdl.Plan, fetched_bytes: int) -> int:
+        """Bytes of ``fetched_bytes`` that were an update patch; 0 here, DNA overrides (#2126)."""
+        return 0
 
     def _apply_update_patches(
         self,
@@ -939,8 +942,9 @@ class DirectBackend(WineGameBackend):
     _TIDY_MARK = "tidied-{version}"
 
     def _tidy_mark_is_current(self, mark: Path) -> bool:
-        try:
-            return mark.read_text(encoding="utf-8") == TIDY_MARK_GENERATION
+        try:  # never follow a link planted at the mark (#2267)
+            text = atomicfile.read_regular_text(mark, max_bytes=64, errors="replace")
+            return text == TIDY_MARK_GENERATION
         except OSError:
             return False
 
@@ -972,6 +976,7 @@ class DirectBackend(WineGameBackend):
         if record is None or self._install_incomplete():
             return
         version = str(record.get("version") or "")
+        directdl._check_work_dirs(self.install_dir())
         state = self.install_dir() / directdl.STATE_DIR
         mark = state / self._TIDY_MARK.format(version=version.replace("/", "_"))
         if not version or self._tidy_mark_is_current(mark):
@@ -979,13 +984,15 @@ class DirectBackend(WineGameBackend):
         plan = self._load_manifest()
         if str(plan.version) != version or self._game_running():
             return  # an update is waiting (it tidies itself), or the game is open
+        # Lists first, unlocked (a slow CDN must not hold Play up); disk again under it (#1853).
+        fetch = kuropatch.CachedFetch(self._patch_fetch)
+        early = kuropatch.retired_scan(plan, self.install_dir(), fetch)
         lock = process.OperationLock(self.ctx.name)
         try:
             lock.acquire()
         except process.ProfileLockError:
             # Another operation has the game: say what it will need to tidy, without deleting.
-            scan = kuropatch.retired_scan(plan, self.install_dir(), self._patch_fetch)
-            postponed = self._tidy_names(scan.names)
+            postponed = self._tidy_names(early.names)
             if postponed:
                 self._write_leftover_state(version, postponed)
                 self.info(
@@ -997,7 +1004,8 @@ class DirectBackend(WineGameBackend):
             # The game may start between the cheap pre-check above and the lock.
             if self._game_running():
                 return
-            scan = kuropatch.retired_scan(plan, self.install_dir(), self._patch_fetch)
+            directdl._check_work_dirs(self.install_dir())
+            scan = kuropatch.retired_scan(plan, self.install_dir(), fetch)
             names, _ = installedfiles.split_changed(  # a file the player changed stays (#1837)
                 self.install_dir(), self._tidy_names(scan.names), self._installed_files()
             )
@@ -1025,8 +1033,7 @@ class DirectBackend(WineGameBackend):
             else:
                 self._clear_leftover_state()
             if scan.complete and not remaining:
-                state.mkdir(parents=True, exist_ok=True)
-                mark.write_text(TIDY_MARK_GENERATION, encoding="utf-8")
+                atomicfile.write(mark, TIDY_MARK_GENERATION, make_parent=True)  # never via a link
         finally:
             lock.release()
 
@@ -1169,6 +1176,7 @@ _GAME_EXPORTS = {
     "R1999Backend": "direct_r1999",
     "StrinovaBackend": "direct_strinova",
     "BpsrBackend": "direct_bpsr",
+    "PetitPlanetBackend": "direct_petit_planet",
 }
 
 
@@ -1183,6 +1191,7 @@ def publish_game_exports(module_name: str, names: Mapping[str, Any]) -> None:
 from . import (  # noqa: E402, F401
     direct_bpsr,
     direct_games,
+    direct_petit_planet,
     direct_r1999,
     direct_strinova,
     direct_tof,

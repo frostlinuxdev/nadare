@@ -158,7 +158,7 @@ def test_quiet_and_verbose_work_after_the_command_or_nested_action() -> None:
 
 def test_profile_option_is_not_offered_by_commands_that_ignore_it() -> None:
     parser = app.build_parser()
-    for command in ("list", "doctor"):
+    for command in ("list", "doctor", "notices"):
         with pytest.raises(SystemExit):
             parser.parse_args([command, "-p", "nope"])
     # `gui -p` is valid: it opens that profile's page.

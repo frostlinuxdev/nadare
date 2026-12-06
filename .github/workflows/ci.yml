@@ -149,7 +149,8 @@ jobs:
         # (module-scoped Qt fixtures). 6 workers cut a job from ~19 min to ~3 (2026-11-06).
         # Fixed at 4, not auto: three jobs share one 12-core runner host, and -n auto in each
         # ran it out of memory on 2026-11-28 (OOM killer took other work down).
-        timeout-minutes: 25
+        # Backstop for hangs outside a test; pytest-timeout (pyproject) names a hung test (#2154).
+        timeout-minutes: 15
         run: uv run --frozen --extra dev python -m pytest ${{ steps.pick.outputs.targets || 'tests' }} -q -n 4 --dist loadfile
 
       - name: Lifecycle lane (production policies, #1463)

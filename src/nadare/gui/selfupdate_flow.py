@@ -17,6 +17,7 @@ from typing import Any
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal, pyqtSlot
 
 from ..core import selfupdate
+from ..core.download import DownloadError, IntegrityError
 from ..core.events import Cancel, Cancelled, Event
 from ..core.updatecheck import UpdateInfo
 
@@ -84,6 +85,7 @@ class _Task(QRunnable):
                 raise selfupdate.SelfUpdateError("this copy of Nadare cannot update itself")
             expected = steps.expected_sha256(self._info)
             tmp = target.with_name("." + urls.filename + ".download")
+            selfupdate.drop_other_parts(target.parent, tmp.with_name(tmp.name + ".part"))
             steps.download_verified(
                 urls.appimage,
                 tmp,
@@ -103,7 +105,10 @@ class _Task(QRunnable):
             self._emit("cancelled")
         except Exception as exc:  # noqa: BLE001 - always shown to the user, never lost
             log.debug("self-update failed", exc_info=True)
-            self._cleanup(tmp)
+            # A network failure keeps the partial file: the next try resumes from it (audit
+            # 11-30 P08 F4, #2015). Bad bytes, or any later step's failure, leave nothing.
+            network = isinstance(exc, DownloadError) and not isinstance(exc, IntegrityError)
+            self._cleanup(tmp, keep_part=network)
             self._emit("failed", str(exc) or exc.__class__.__name__)
         else:
             self._emit("installed", new)
@@ -111,10 +116,11 @@ class _Task(QRunnable):
             self._emit("finished")
 
     @staticmethod
-    def _cleanup(tmp: Path | None) -> None:
+    def _cleanup(tmp: Path | None, *, keep_part: bool = False) -> None:
         if tmp is None:
             return
-        for leftover in (tmp, tmp.with_name(tmp.name + ".part")):
+        leftovers = (tmp,) if keep_part else (tmp, tmp.with_name(tmp.name + ".part"))
+        for leftover in leftovers:
             with contextlib.suppress(OSError):
                 leftover.unlink(missing_ok=True)
 

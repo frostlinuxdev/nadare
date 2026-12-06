@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -17,12 +19,62 @@ FLEX_URL = "https://gf2-launcher-us.sunborngame.com/flexible_config"
 #: The Haoplay global build publishes the same flexible config on its own host.
 HAOPLAY_FLEX_URL = "https://gf2-launcher-intl.haoplay.com/flexible_config"
 DATA_DIR = "GF2_Exilium_Data/LocalCache/Data/"
+BUNDLES_DIR = DATA_DIR + "AssetBundles_Windows/"
+GAME_CONFIG_PATH = DATA_DIR + "GameConfig.cfg"
 ARCHIVE_NAME = "GF2_Exilium_Origin.zip"
 
 #: The voice languages Sunborn's launcher offers, as their ``.gf`` file name prefix (#2080).
 _VOICE_PREFIXES = {"cn": "CN", "jp": "JP", "kr": "KR"}
+#: Numeric ``AvgVoiceKey`` values written to ``GameConfig.cfg`` by Sunborn's launcher (#2125).
+_VOICE_CONFIG_VALUES = {"cn": "0", "jp": "1", "kr": "2"}
 #: Sunborn's own launcher defaults to Japanese; most players outside CN use it.
 DEFAULT_VOICE = "jp"
+
+
+def write_voice_config(install_dir: Path | str, voice: str) -> bool:
+    """Set ``AvgVoiceKey`` in ``GameConfig.cfg`` to the chosen voice language (#2125).
+
+    Creates ``GameConfig.cfg`` if absent and preserves all other keys, values (including
+    those containing ``:``), and line endings. Returns ``False`` without touching disk when
+    ``voice`` does not name a single language (e.g. ``"all"``).
+    """
+    code = _VOICE_CONFIG_VALUES.get(voice_of(voice))
+    if code is None:
+        return False
+    cfg = directdl._safe_destination_path(Path(install_dir), GAME_CONFIG_PATH, directory=False)
+    newline = "\n"
+    lines: list[str] = []
+    if cfg.exists():
+        raw = cfg.read_bytes().decode("utf-8", "replace")
+        if "\r\n" in raw:
+            newline = "\r\n"
+        lines = raw.splitlines()
+    entry = f"AvgVoiceKey:{code}"
+    updated: list[str] = []
+    replaced = False
+    for line in lines:
+        key, sep, _val = line.partition(":")
+        if sep and key == "AvgVoiceKey":
+            if not replaced:
+                updated.append(entry)
+                replaced = True
+        else:
+            updated.append(line)
+    if not replaced:
+        updated.append(entry)
+    payload = newline.join(updated) + newline
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cfg.with_name(f"{cfg.name}.nadare-tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload.encode("utf-8"))
+        os.replace(tmp, cfg)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return True
 
 
 def voice_of(value: object) -> str:
@@ -140,15 +192,43 @@ def resolve(
                 if prefix in (None, wanted)
             ]
 
+    client_archive = directdl.Archive(
+        name=directdl.safe_relative_path(ARCHIVE_NAME),
+        source=directdl.RemoteFile(
+            path=directdl.safe_relative_path(ARCHIVE_NAME),
+            url=require_https(_join(download_addr, client_version, ARCHIVE_NAME), "archive URL"),
+        ),
+        stream=True,
+    )
+    archives: list[directdl.Archive] = [client_archive]
+
     for name, md5, size, ver in rows:
         rel = name.removeprefix("{0}/").lstrip("/")
-        dest = directdl.safe_relative_path(DATA_DIR + "AssetBundles_Windows/" + rel)
-        url = _join(cdn, "AssetBundles_Windows", ver, quote(rel, safe="/"))
-        files.append(
-            directdl.RemoteFile(
-                path=dest, url=require_https(url, "asset URL"), size=_int(size), md5=md5
-            )
+        url = require_https(
+            _join(cdn, "AssetBundles_Windows", ver, quote(rel, safe="/")), "asset URL"
         )
+        if rel.lower().endswith(".gf"):
+            # Sunborn's launcher extracts every .gf ZIP into AssetBundles_Windows/ and removes
+            # the archive afterwards; using directdl.Archive records the extracted members so
+            # verify/repair/prune track them (#2125).
+            archives.append(
+                directdl.Archive(
+                    name=directdl.safe_relative_path(BUNDLES_DIR + rel),
+                    source=directdl.RemoteFile(
+                        path=directdl.safe_relative_path(rel),
+                        url=url,
+                        size=_int(size),
+                        md5=md5,
+                    ),
+                    unwrap=("zip",),
+                    dest_prefix=BUNDLES_DIR,
+                )
+            )
+        else:
+            dest = directdl.safe_relative_path(BUNDLES_DIR + rel)
+            files.append(
+                directdl.RemoteFile(path=dest, url=url, size=_int(size), md5=md5)
+            )
 
     if not client_only:
         version_dest = directdl.safe_relative_path(DATA_DIR + "Version_D.txt")
@@ -161,22 +241,13 @@ def resolve(
             )
         )
 
-    archive = directdl.Archive(
-        name=directdl.safe_relative_path(ARCHIVE_NAME),
-        source=directdl.RemoteFile(
-            path=directdl.safe_relative_path(ARCHIVE_NAME),
-            url=require_https(_join(download_addr, client_version, ARCHIVE_NAME), "archive URL"),
-        ),
-        stream=True,
-    )
-
     return directdl.Plan(
         game_tag=game_tag,
         # The client archive has its own version: a client-only update must change this too, or the
         # installed version still reads as current (#866).
         version=f"{version}+client-{client_version}",
         files=tuple(files),
-        archives=(archive,),
+        archives=tuple(archives),
         exe="GF2_Exilium.exe",
         # #1825: Version.txt is the whole asset set; a client-only plan lists none of it.
         prune_files=not client_only,

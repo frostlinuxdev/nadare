@@ -148,6 +148,33 @@ def check_space(
         )
 
 
+def check_files(path: str | os.PathLike[str], new_files: int) -> None:
+    """Raise :class:`BackendError` (code 4) when ``path`` cannot hold ``new_files`` more files.
+
+    Each new file takes a file entry (inode). Direct installs are often hundreds of thousands
+    of small files, and a filesystem with few inodes (an image file, a small volume, some
+    NAS shares) passed the byte check and failed near the end, on every retry (#2015, audit
+    11-30 P01 F6). A filesystem that reports no inode total (btrfs, many FUSE ones) has no
+    such limit, and one that cannot be queried is left to the byte check.
+    """
+    if new_files <= 0:
+        return
+    candidate = _existing(path)
+    try:
+        stat = os.statvfs(candidate)
+    except OSError:
+        return
+    if not stat.f_files:
+        return
+    available = int(stat.f_favail)
+    if available < new_files:
+        raise BackendError(
+            f"Not enough free file entries (inodes) on {mount_point(path)}: the install "
+            f"writes {new_files:,} new files and only {available:,} more can be created",
+            code=4,
+        )
+
+
 def tree_bytes(path: str | os.PathLike[str], *, limit: int = 500_000) -> int:
     """Bytes of the regular files under ``path`` (0 when missing); symlinks are not followed.
 

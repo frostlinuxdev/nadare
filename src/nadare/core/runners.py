@@ -12,10 +12,13 @@ testing; ``--latest`` (untested) falls back to the published ``.sha512sum``.
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import json
 import logging
 import os
 import re
 import shutil
+import stat
 import sys
 import tarfile
 import tempfile
@@ -29,7 +32,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from . import diskspace, download, ownerlease, paths
+from . import atomicfile, diskspace, download, ownerlease, paths, runner_failures
 from .config import profile_value  # the one reader (#1455 R4-11)
 from .directkinds import CATALOG_KINDS
 from .events import Cancel, Cancelled, Emitter, Event, emitter
@@ -175,8 +178,13 @@ def steam_runners() -> list[Path]:
 
 
 def all_runners() -> list[Path]:
-    """Every locally available runner, Nadare's own first, de-duplicated."""
-    return _unique(nadare_runners() + steam_runners())
+    """The runners Nadare offers and picks from: its own downloads only.
+
+    Steam's builds are not offered or used (#2242): Valve's Proton cannot start in the Sandbox
+    until Steam has run it once (#2240), and none of them is checked by Nadare. A folder the
+    player names is still honoured (see :func:`profile_runner_value`).
+    """
+    return _unique(nadare_runners())
 
 
 def _unique(paths_in: list[Path]) -> list[Path]:
@@ -306,18 +314,43 @@ def resolve_runner(value: str | os.PathLike[str] | None) -> Path | None:
     raise RunnerError(f"runner {text!r} not found (installed: {available})")
 
 
+def _resolved(path: Path) -> str:
+    try:
+        return str(path.resolve())
+    except (OSError, RuntimeError):
+        return str(path)
+
+
+def runner_source(runner: str | os.PathLike[str]) -> str:
+    """Where a runner comes from: ``"nadare"`` (Nadare's own download, checked by Nadare),
+    ``"steam"`` (a Steam or system tool folder, not checked by Nadare) or ``"custom"`` (a folder
+    the player named) (#2165)."""
+    key = _resolved(Path(runner).expanduser())
+    if key in {_resolved(p) for p in nadare_runners()}:
+        return "nadare"
+    if key in {_resolved(p) for p in steam_runners()}:
+        return "steam"
+    return "custom"
+
+
+def describe_runner(runner: str | os.PathLike[str]) -> str:
+    """``<folder> (<source>)`` for a launch log line: which copy ran and who checked it (#2165)."""
+    path = Path(runner)
+    return f"{path} ({runner_source(path)})"
+
+
 def list_runners() -> list[dict[str, Any]]:
-    """Metadata for the UI: Nadare-installed runners plus system/Steam ones."""
-    own = {str(p.resolve()): p for p in nadare_runners() if p.exists()}
+    """Metadata for ``nadare runners list``: Nadare-installed runners plus Steam's, which Nadare
+    does not use (``source`` says which)."""
+    own = {_resolved(p) for p in nadare_runners()}
     rows: list[dict[str, Any]] = []
-    for path in all_runners():
-        key = str(path.resolve()) if path.exists() else str(path)
+    for path in _unique(nadare_runners() + steam_runners()):
         rows.append(
             {
                 "name": path.name,
                 "path": str(path),
                 "version": runner_version(path),
-                "source": "nadare" if key in own else "system",
+                "source": "nadare" if _resolved(path) in own else "steam",
                 "tested": False,
             }
         )
@@ -622,21 +655,21 @@ def standing(runner: str | os.PathLike[str]) -> str:
 
 
 def installed_pinned(family: str = DEFAULT_FAMILY) -> Path | None:
-    """The already-installed pinned release of ``family``, or ``None``.
+    """Nadare's own installed copy of ``family``'s pinned release, or ``None``.
 
-    Looks in Nadare's own folder first, then Steam's tool dirs, so a pinned build
-    someone already has is reused and never downloaded again.
+    Only Nadare's folder counts: its download proved the release by sha256 and carries a file
+    manifest. A copy of the same tag in a Steam tool folder was never checked by Nadare, so it
+    is not the pin; the pin is downloaded instead (#2165). Steam's builds run only when the
+    player picks one, or as the offline stand-in (:func:`fallback_build`).
     """
     tag = pinned_tag(family)
     if not tag:
         return None
-    own = set(nadare_runners())
-    for path in all_runners():
+    for path in nadare_runners():
         if runner_family(path) != family or not _is_pin_folder(path.name, tag):
             continue
-        # Our downloads already proved the release by sha256, but files can go missing later.
-        # A copy from elsewhere must also show it is that release.
-        if (_own_copy_intact(path) if path in own else _is_complete_release(path, tag)):
+        # Our downloads proved the release by sha256, but files can go missing later.
+        if _own_copy_intact(path):
             return path
     return None
 
@@ -644,6 +677,240 @@ def installed_pinned(family: str = DEFAULT_FAMILY) -> Path | None:
 #: In a verified download whose layout lacks files we expect (a newer upstream layout): the
 #: files that were absent then. Only more missing files than that count as damage (#1735).
 _LAYOUT_NOTE = ".nadare-accepted-layout"
+
+#: Every installed regular file's relative path, size and sha256, written at pinned install (#2162).
+FILE_MANIFEST = ".nadare-files.json"
+_FILE_MANIFEST_MAX_BYTES = 32 * 1024 * 1024
+_HASH_CHUNK = 65536
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_METADATA_FILES = frozenset({FILE_MANIFEST, _LAYOUT_NOTE, ownerlease.MARKER})
+
+
+def _safe_relpath(rel: object) -> tuple[str, ...] | None:
+    """Split a manifest relative POSIX path; reject absolute paths, traversal and NULs."""
+    if not isinstance(rel, str) or not rel or "\x00" in rel or "\\" in rel:
+        return None
+    if rel.startswith("/") or rel.endswith("/"):
+        return None
+    parts = rel.split("/")
+    if not all(part and part not in (".", "..") for part in parts):
+        return None
+    return tuple(parts)
+
+
+def _hash_fd(fd: int, *, cancel: Cancel | None = None) -> str:
+    digest = hashlib.sha256()
+    while True:
+        if cancel is not None:
+            cancel.raise_if_cancelled()
+        chunk = os.read(fd, _HASH_CHUNK)
+        if not chunk:
+            return digest.hexdigest()
+        digest.update(chunk)
+
+
+def write_file_manifest(runner: Path) -> Path:
+    """Record every regular file in ``runner`` (relative path, size, sha256) atomically (#2162)."""
+    files: dict[str, dict[str, int | str]] = {}
+
+    def _walk(dir_fd: int, prefix: tuple[str, ...]) -> None:
+        with os.scandir(dir_fd) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    continue
+                if not prefix and entry.name in _METADATA_FILES:
+                    continue
+                rel_parts = (*prefix, entry.name)
+                if entry.is_dir(follow_symlinks=False):
+                    child_fd = os.open(
+                        entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd
+                    )
+                    try:
+                        _walk(child_fd, rel_parts)
+                    finally:
+                        os.close(child_fd)
+                elif entry.is_file(follow_symlinks=False):
+                    fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+                    try:
+                        st = os.fstat(fd)
+                        if stat.S_ISREG(st.st_mode):
+                            files["/".join(rel_parts)] = {
+                                "size": st.st_size,
+                                "sha256": _hash_fd(fd),
+                            }
+                    finally:
+                        os.close(fd)
+
+    root_fd = os.open(runner, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _walk(root_fd, ())
+    finally:
+        os.close(root_fd)
+
+    payload = json.dumps(
+        {"version": 1, "files": dict(sorted(files.items()))},
+        separators=(",", ":"),
+    )
+    target = runner / FILE_MANIFEST
+    atomicfile.write(target, payload, mode=0o644)
+    return target
+
+
+def _open_subdir(root_fd: int, parts: tuple[str, ...]) -> int | None:
+    """Walk ``parts`` from ``root_fd`` without following any symlink; return the leaf dir fd."""
+    cur = root_fd
+    for part in parts:
+        try:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
+        except OSError:
+            if cur != root_fd:
+                os.close(cur)
+            return None
+        if cur != root_fd:
+            os.close(cur)
+        cur = nxt
+    return cur
+
+
+def verify_runner(
+    runner: Path, *, full: bool = False, cancel: Cancel | None = None
+) -> tuple[str, ...]:
+    """Check ``runner`` against its install manifest (#2162).
+
+    ``full=False`` checks missing files and sizes; ``full=True`` also checks sha256.
+    Never follows symlinks or reads outside ``runner``. A runner installed without a
+    manifest returns ``()`` (not treated as damaged).
+    """
+    try:
+        root_fd = os.open(runner, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return (FILE_MANIFEST,)
+    try:
+        try:
+            mfd = os.open(FILE_MANIFEST, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=root_fd)
+        except FileNotFoundError:
+            return ()
+        except OSError:
+            return (FILE_MANIFEST,)
+        try:
+            mst = os.fstat(mfd)
+            if not stat.S_ISREG(mst.st_mode) or mst.st_size > _FILE_MANIFEST_MAX_BYTES:
+                return (FILE_MANIFEST,)
+            with os.fdopen(mfd, "rb") as handle:
+                mfd = -1
+                raw = handle.read(_FILE_MANIFEST_MAX_BYTES + 1)
+        except OSError:
+            return (FILE_MANIFEST,)
+        finally:
+            if mfd >= 0:
+                os.close(mfd)
+        if len(raw) > _FILE_MANIFEST_MAX_BYTES:
+            return (FILE_MANIFEST,)
+        try:
+            doc = json.loads(raw)
+        except (ValueError, UnicodeError):
+            return (FILE_MANIFEST,)
+        if (
+            not isinstance(doc, dict)
+            or doc.get("version") != 1
+            or not isinstance(doc.get("files"), dict)
+        ):
+            return (FILE_MANIFEST,)
+
+        bad: list[str] = []
+        by_dir: dict[tuple[str, ...], list[tuple[str, str, int, str]]] = {}
+        for rel, meta in doc["files"].items():
+            parts = _safe_relpath(rel)
+            if parts is None or not isinstance(meta, dict):
+                bad.append(str(rel))
+                continue
+            size = meta.get("size")
+            digest = meta.get("sha256")
+            if (
+                type(size) is not int
+                or size < 0
+                or not isinstance(digest, str)
+                or not _SHA256_RE.fullmatch(digest.lower())
+            ):
+                bad.append(rel)
+                continue
+            by_dir.setdefault(parts[:-1], []).append((rel, parts[-1], size, digest.lower()))
+
+        for parent_parts, items in by_dir.items():
+            parent_fd = _open_subdir(root_fd, parent_parts) if parent_parts else root_fd
+            if parent_fd is None:
+                bad.extend(rel for rel, *_ in items)
+                continue
+            try:
+                for rel, leaf, expected_size, expected_sha256 in items:
+                    if cancel is not None:
+                        cancel.raise_if_cancelled()
+                    if not full:
+                        try:
+                            st = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
+                        except OSError:
+                            bad.append(rel)
+                            continue
+                        if not stat.S_ISREG(st.st_mode) or st.st_size != expected_size:
+                            bad.append(rel)
+                    else:
+                        try:
+                            fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                        except OSError:
+                            bad.append(rel)
+                            continue
+                        try:
+                            st = os.fstat(fd)
+                            if not stat.S_ISREG(st.st_mode) or st.st_size != expected_size:
+                                bad.append(rel)
+                                continue
+                            if _hash_fd(fd, cancel=cancel) != expected_sha256:
+                                bad.append(rel)
+                        except OSError:
+                            bad.append(rel)
+                        finally:
+                            os.close(fd)
+            finally:
+                if parent_fd != root_fd:
+                    os.close(parent_fd)
+        return tuple(sorted(bad))
+    finally:
+        os.close(root_fd)
+
+
+def _runner_keys(runner: Path) -> tuple[str, ...]:
+    """Names under which :mod:`runner_failures` may have recorded ``runner``."""
+    words = runner_version(runner).split()
+    primary = words[-1] if words else runner.name
+    keys = [primary]
+    if runner.name not in keys:
+        keys.append(runner.name)
+    return tuple(k for k in keys if k)
+
+
+def needs_full_check(runner: Path) -> bool:
+    """True when a startup crash or repeated failure asked for a one-time sha256 check (#2162)."""
+    return any(runner_failures.needs_verify(key) for key in _runner_keys(runner))
+
+
+def needs_reinstall(runner: Path) -> bool:
+    """True when the player asked from a crash box to download ``runner`` again (#2161)."""
+    return any(runner_failures.reinstall_requested(key) for key in _runner_keys(runner))
+
+
+def _mark_full_check_done(runner: Path) -> None:
+    for key in _runner_keys(runner):
+        runner_failures.mark_verified(key)
+
+
+def mark_full_check_done(runner: Path) -> None:
+    """Record that ``runner`` passed its one-time full file check (#2162)."""
+    _mark_full_check_done(runner)
+
+
+def _clear_runner_failures(runner: Path) -> None:
+    for key in _runner_keys(runner):
+        runner_failures.clear_runner(key)
 
 
 def _own_copy_intact(path: Path) -> bool:
@@ -669,19 +936,8 @@ def _is_pin_folder(name: str, tag: str) -> bool:
     return re.search(pattern + r"\Z", name, re.IGNORECASE) is not None
 
 
-def _is_complete_release(path: Path, tag: str) -> bool:
-    """Whether a runner Nadare did not install is release ``tag`` and has Wine's core files."""
-    try:
-        words = (path / "version").read_text(encoding="utf-8", errors="replace").split()
-        if tag.lower() not in (word.lower() for word in words):
-            return False
-        return not _missing_core_files(path)
-    except (OSError, ValueError):
-        return False
-
-
 def _missing_core_files(path: Path) -> tuple[str, ...]:
-    """Wine's required files, shared by our downloads and Steam release checks.
+    """Wine's required files, checked in Nadare's own downloads.
 
     All three DLLs must live together in lib or lib64, as in the release check.
     Report the closer layout when neither is complete.
@@ -721,14 +977,37 @@ def launch_facts(proton: str | os.PathLike[str] | None, *, wine: str | None = No
     return {"runner": name, "runner_recommended": recommended, "runner_default": default}
 
 
-def installed_family(family: str) -> Path | None:
-    """The newest installed build of ``family``, pinned or not, or ``None``.
+def runner_log_line(
+    proton: str | os.PathLike[str] | None, *, wine: str | None = None, name: str | None = None
+) -> str:
+    """The launch log's runner line: ``runner: <name> from <folder> (<source>)`` (#2165).
 
-    This is the build CZN falls back to when the pinned release cannot be
-    downloaded, so cleanup must treat it as in use too.
+    The run log keeps only the message, so the folder used and who checked it (see
+    :func:`runner_source`) go in the text. ``name`` overrides the build name; plain Wine
+    (``proton`` is ``None``) is named as :func:`launch_facts` names it.
     """
-    candidates = [p for p in all_runners() if runner_family(p) == family]
+    line = f"runner: {name or launch_facts(proton, wine=wine)['runner']}"
+    return f"{line} from {describe_runner(proton)}" if proton else line
+
+
+def installed_family(family: str) -> Path | None:
+    """The newest build of ``family`` in Nadare's own folder, pinned or not, or ``None``.
+
+    This is the first build CZN falls back to when the pinned release cannot be downloaded,
+    so cleanup must treat it as in use too. A Steam copy is not Nadare's and never counts
+    here (#2165).
+    """
+    candidates = [p for p in nadare_runners() if runner_family(p) == family]
     return max(candidates, key=_runner_rank) if candidates else None
+
+
+def fallback_build(family: str) -> Path | None:
+    """The build that stands in when ``family``'s pin cannot be downloaded (offline, GitHub
+    down): Nadare's newest own build of the family, never a Steam one (#2242).
+
+    The caller says so with the untested notice naming the folder.
+    """
+    return installed_family(family)
 
 
 def ensure_pinned(
@@ -738,18 +1017,41 @@ def ensure_pinned(
     cancel: Cancel | None = None,
 ) -> Path:
     """The pinned release of ``family``: reuse an installed copy, else download it once."""
-    found = installed_pinned(family)
-    if found is not None:
-        return found
     say = emitter(emit)
-    tag = pinned_tag(family)
-    for path in nadare_runners():
-        if runner_family(path) == family and tag and _is_pin_folder(path.name, tag):
-            missing = _missing_core_files(path)
-            if missing:
-                say(Event("log", f"runner {path.name} is missing files {', '.join(missing)}; "
-                          "downloading it again"))
-    found = install(family, latest=False, emit=emit, cancel=cancel)
+    found = installed_pinned(family)
+    force = False
+    if found is not None and found in set(nadare_runners()) and needs_reinstall(found):
+        # Asked for from the crash box (#2161): the files may match the manifest and still
+        # not be what was loaded, so download it again without checking first.
+        say(Event("log", f"runner {found.name}: downloading it again, as asked after a crash"))
+        force = True
+    elif found is not None:
+        if not (found in set(nadare_runners()) and needs_full_check(found)):
+            return found
+        say(Event("step", "Checking runner files…"))
+        bad = verify_runner(found, full=True, cancel=cancel)
+        if not bad:
+            _mark_full_check_done(found)
+            return found
+        # Damaged: the check stays due until a new copy is in place, so a failed download
+        # is retried at the next launch (#2260). A finished install clears the record.
+        shown = ", ".join(bad[:3])
+        if len(bad) > 3:
+            shown += f" (+{len(bad) - 3} more)"
+        say(Event("log", f"runner {found.name} failed file check ({shown}); downloading it again"))
+        force = True
+    else:
+        tag = pinned_tag(family)
+        for path in nadare_runners():
+            if runner_family(path) == family and tag and _is_pin_folder(path.name, tag):
+                missing = _missing_core_files(path)
+                if missing:
+                    say(Event("log", f"runner {path.name} is missing files {', '.join(missing)}; "
+                              "downloading it again"))
+    if force:
+        found = install(family, latest=False, emit=emit, cancel=cancel, force=True)
+    else:
+        found = install(family, latest=False, emit=emit, cancel=cancel)
     missing = _missing_core_files(found)
     if missing:
         # A verified release may have changed its layout. Let this launch use it;
@@ -816,6 +1118,7 @@ def install(
     latest: bool = False,
     emit: Emitter | None = None,
     cancel: Cancel | None = None,
+    force: bool = False,
 ) -> Path:
     """Download, verify and extract one runner. Returns its directory."""
     say = emitter(emit)
@@ -878,7 +1181,7 @@ def install(
     # Two installs of the same runner must not share (and unlink) one cache file:
     # serialise them on a per-asset lock. The loser then finds the runner installed.
     with _asset_lock(cache, str(tar["name"])):
-        if installed_pinned(runner_id) is not None and not latest:
+        if not force and installed_pinned(runner_id) is not None and not latest:
             found = installed_pinned(runner_id)
             assert found is not None
             say(Event("done", f"installed {found.name}", data={"path": str(found)}))
@@ -910,6 +1213,9 @@ def install(
             _drop(result.path)
             raise
         _drop(result.path)
+        if not latest and dest.is_dir():
+            write_file_manifest(dest)
+            _clear_runner_failures(dest)
 
     source = "pinned sha256" if pinned else ("asset digest" if expected_sha256 else "sha512")
     say(Event("log", f"checksum ok ({source})"))
@@ -1143,10 +1449,41 @@ def runner_size(runner: str | os.PathLike[str]) -> int:
 _profile_value = profile_value
 
 
-def profile_runner_value(profile: Mapping[str, Any]) -> str:
-    """The profile's runner setting, top level or ``extra``, as the backends read it."""
+def _saved_runner(profile: Mapping[str, Any]) -> str:
     value = profile_value(profile, "proton_runner") or profile_value(profile, "runner")
     return str(value).strip() if value not in (None, "") else ""
+
+
+def is_valve_proton(value: str | os.PathLike[str]) -> bool:
+    """Whether ``value`` is Valve's Proton from Steam's ``steamapps/common`` (#2242).
+
+    Judged from the path alone (no folder scan): status polls read the profile's runner.
+    """
+    text = str(value).strip()
+    if os.sep not in text and not text.startswith("~"):
+        return False
+    path = Path(text).expanduser()
+    if not path.name.startswith("Proton"):
+        return False
+    parent = _resolved(path.parent)
+    return any(parent == _resolved(_expand(base)) for base in STEAM_COMMON_DIRS)
+
+
+def dropped_steam_runner(profile: Mapping[str, Any]) -> str | None:
+    """The folder name of Valve's Proton the profile was saved on, which Nadare no longer uses
+    (the game runs on Default instead, #2242); ``None`` otherwise."""
+    value = _saved_runner(profile)
+    return Path(value).expanduser().name if value and is_valve_proton(value) else None
+
+
+def profile_runner_value(profile: Mapping[str, Any]) -> str:
+    """The profile's runner setting, top level or ``extra``, as the backends read it.
+
+    Valve's Proton reads as unset, so the game runs on Default and the next Settings save drops
+    it (#2242).
+    """
+    value = _saved_runner(profile)
+    return "" if value and is_valve_proton(value) else value
 
 
 def _named_build(profile: Mapping[str, Any]) -> str | None:

@@ -14,12 +14,11 @@ import fcntl
 import json
 import logging
 import os
-import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from . import paths, steamtools, steamwayland
+from . import atomicfile, paths, steamtools, steamwayland
 
 log = logging.getLogger(__name__)
 
@@ -84,18 +83,7 @@ def _transaction(state_dir: Path | None) -> Iterator[None]:
 
 def _write(data: dict[str, Any], state_dir: Path | None) -> None:
     path = _path(state_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=".steam-undo.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=1)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(name, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(name)
-        raise
+    atomicfile.write(path, json.dumps(data, indent=1), mode=0o600, make_parent=True)
 
 
 def _encode(action: str, payload: object) -> dict[str, Any] | None:

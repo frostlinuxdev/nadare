@@ -14,6 +14,7 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+from PyQt6.QtCore import QCoreApplication, QEvent, QObject
 from PyQt6.QtWidgets import QApplication
 
 from nadare.core.backends import Status
@@ -83,6 +84,28 @@ def test_the_controller_result_names_its_operation(tmp_path, qapp, monkeypatch, 
         assert got[0][2] == expected
     finally:
         controller.shutdown()
+        _drain_and_delete(qapp, controller)
+
+
+def _drain_and_delete(qapp, controller) -> None:
+    """Run the ended worker's queued ``finished`` slots, then delete the controller.
+
+    ``finished`` connects the worker and its bridge to ``deleteLater``. Dropping the controller
+    with those deferred deletes still queued crashed the next event pump under PyQt 6.12
+    (a segfault inside ``sipQObject``'s destructor, seen as "node down" on CI).
+    """
+    end = time.monotonic() + 5
+    ended = (workers.BackendWorker, workers._WorkerBridge)
+    while (
+        any(isinstance(child, ended) for child in controller.findChildren(QObject))
+        and time.monotonic() < end
+    ):
+        qapp.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        time.sleep(0.01)
+    controller.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qapp.processEvents()
 
 
 def test_a_status_shaped_payload_from_verify_is_not_a_status(window):

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from . import process, vkprobe
+from .config import profile_value
 
 #: Renderer profile values, in Settings order.
 RENDERER_CHOICES: tuple[tuple[str, str], ...] = (
@@ -53,6 +54,37 @@ STALE_DAYS = 90
 
 
 @dataclass(frozen=True)
+class VulkanGpu:
+    """One physical GPU the Vulkan probe found, with its PCI IDs when the probe gives them."""
+
+    name: str
+    kind: str = "other"
+    #: PCI vendor and device IDs as four hex digits without ``0x`` (``"1002"``).
+    vendor: str = ""
+    device: str = ""
+
+
+@dataclass(frozen=True)
+class GpuDevice:
+    """One GPU the settings picker offers.
+
+    ``key`` names it by the PCI address and the PCI IDs, never by its position in
+    the probe's list, so a saved choice survives a probe that orders cards
+    differently or a card that moves to another slot.
+    """
+
+    name: str
+    kind: str
+    pci: str
+    ids: str
+    driver: str = ""
+
+    @property
+    def key(self) -> str:
+        return f"{self.pci}|{self.ids}"
+
+
+@dataclass(frozen=True)
 class VulkanInfo:
     """Result of the machine's Vulkan capability probe."""
 
@@ -63,6 +95,12 @@ class VulkanInfo:
     #: ``api_version`` is the loader's instance version, not a device's (no
     #: ``vulkaninfo``): a hardware ICD is present, but no GPU was enumerated.
     loader_only: bool = False
+    #: Every physical GPU the probe found, in probe order (no CPU rasteriser).
+    #: ``device`` is the one the renderer decision picked; on a hybrid laptop
+    #: that is not necessarily the one the game opens (#1984).
+    devices: tuple[str, ...] = ()
+    #: The same GPUs with the vendor/device IDs the picker joins to sysfs (#1947).
+    gpus: tuple[VulkanGpu, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -121,6 +159,29 @@ def _device_rank(device: Mapping[str, str], instance_version: str | None) -> tup
     return (numbers, discrete)
 
 
+def _device_kind(value: str) -> str:
+    """``discrete``/``integrated`` from a Vulkan ``deviceType`` name, else ``other``."""
+    upper = value.upper()
+    if upper.endswith("DISCRETE_GPU"):
+        return "discrete"
+    if upper.endswith("INTEGRATED_GPU"):
+        return "integrated"
+    return "other"
+
+
+def _hex_id(value: Any) -> str:
+    """A Vulkan vendor/device ID as four lower-case hex digits (``"1002"``)."""
+    if isinstance(value, int):
+        return f"{value:04x}"
+    text = str(value or "").strip().lower()
+    if text.startswith("0x"):
+        text = text[2:]
+    try:
+        return f"{int(text, 16):04x}" if text else ""
+    except ValueError:
+        return ""
+
+
 def parse_vulkan_summary(text: str) -> VulkanInfo:
     """Parse ``vulkaninfo --summary`` into a :class:`VulkanInfo`.
 
@@ -133,10 +194,23 @@ def parse_vulkan_summary(text: str) -> VulkanInfo:
     instance_version = _normalize_version(instance_match.group(1)) if instance_match else None
     best: Mapping[str, str] | None = None
     best_rank: tuple | None = None
+    names: list[str] = []
+    gpus: list[VulkanGpu] = []
     for device in _devices(text):
         kind = device.get("devicetype", "").upper()
         if kind.endswith("PHYSICAL_DEVICE_TYPE_CPU"):
             continue
+        name = device.get("devicename") or ""
+        if name and name not in names:
+            names.append(name)
+        gpus.append(
+            VulkanGpu(
+                name=name,
+                kind=_device_kind(kind),
+                vendor=_hex_id(device.get("vendorid")),
+                device=_hex_id(device.get("deviceid")),
+            )
+        )
         rank = _device_rank(device, instance_version)
         if best_rank is None or rank > best_rank:
             best, best_rank = device, rank
@@ -147,6 +221,8 @@ def parse_vulkan_summary(text: str) -> VulkanInfo:
         api_version=_normalize_version(best.get("apiversion")) or instance_version,
         device=best.get("devicename") or None,
         driver=best.get("drivername") or None,
+        devices=tuple(names),
+        gpus=tuple(gpus),
     )
 
 
@@ -310,10 +386,27 @@ def _info_from_probe(data: Mapping[str, Any]) -> VulkanInfo | None:
         return (numbers, device.get("type") == "discrete")
 
     best = max(gpus, key=rank)
+    names: list[str] = []
+    found: list[VulkanGpu] = []
+    for device in gpus:
+        name = str(device.get("name") or "")
+        if name and name not in names:
+            names.append(name)
+        kind = str(device.get("type") or "other")
+        found.append(
+            VulkanGpu(
+                name=name,
+                kind=kind if kind in ("discrete", "integrated") else "other",
+                vendor=_hex_id(device.get("vendor")),
+                device=_hex_id(device.get("device")),
+            )
+        )
     return VulkanInfo(
         available=True,
         api_version=_normalize_version(best.get("api")),
         device=str(best.get("name") or "") or None,
+        devices=tuple(names),
+        gpus=tuple(found),
     )
 
 
@@ -352,6 +445,43 @@ _LOADER_ONLY_NOTE = (
 )
 
 
+#: Variables that ask the Vulkan stack for a specific adapter. ``DRI_PRIME`` is
+#: deliberately not here: it only moves OpenGL/EGL, never the Vulkan device a
+#: Proton game uses (#1984).
+_DEVICE_PICK_VARS = ("DXVK_FILTER_DEVICE_NAME", "MESA_VK_DEVICE_SELECT")
+
+
+def gpu_available_text(info: VulkanInfo, environ: Mapping[str, str] | None = None) -> str:
+    """What the probe knows about this machine's GPUs, for the launch log (#1984).
+
+    Names every GPU the probe found. With more than one, the driver picks unless
+    the launch environment asks for a device, and the line says so instead of
+    naming one adapter as if the game used it.
+    """
+    if not info.available:
+        return "Vulkan unavailable"
+    names = [
+        name
+        for name in (info.devices or ((info.device,) if info.device else ()))
+        if name
+    ]
+    names = list(dict.fromkeys(names))
+    if not names:
+        version = f" {info.api_version}" if info.api_version else ""
+        return f"Vulkan available{version}"
+    details = [f"Vulkan {info.api_version}"] if info.api_version else []
+    if len(names) == 1 and info.driver:
+        details.insert(0, info.driver)
+    text = "; ".join(names)
+    if details:
+        text += f" ({', '.join(details)})"
+    if len(names) > 1:
+        env = environ or {}
+        asked = next((key for key in _DEVICE_PICK_VARS if env.get(key)), None)
+        text += f"; {asked} is set" if asked else "; the driver chooses"
+    return text
+
+
 def vulkan_note() -> str:
     """One-line warning for game status when DXVK cannot work, or was only assumed."""
     if dxvk_ok():
@@ -369,6 +499,166 @@ def vulkan_note() -> str:
         f"Your graphics driver reports {found}; Vulkan games need 1.3. "
         "If the game will not start, update your graphics driver."
     )
+
+
+# ---------------------------------------------------------------------------
+# GPU choice -> launch environment (#1947)
+# ---------------------------------------------------------------------------
+#: The DRM cards in sysfs; the PCI address behind a render node lives here.
+DRM_ROOT = Path("/sys/class/drm")
+_CARD_RE = re.compile(r"^card\d+$")
+
+#: Every variable a chosen GPU may set. A value the user already has wins, so
+#: the whole choice is skipped instead of changing a device under their feet.
+GPU_ENV_VARS = (
+    "DRI_PRIME",
+    "MESA_VK_DEVICE_SELECT",
+    "__NV_PRIME_RENDER_OFFLOAD",
+    "__GLX_VENDOR_LIBRARY_NAME",
+    "__VK_LAYER_NV_optimus",
+)
+
+
+def _uevent(path: Path) -> dict[str, str]:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+def _drm_cards(root: Path | None = None) -> list[tuple[str, str, str]]:
+    """``(pci address, vendor:device, driver)`` per card in sysfs, in card order."""
+    root = DRM_ROOT if root is None else Path(root)
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return []
+    cards: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for entry in entries:
+        if not _CARD_RE.match(entry.name):
+            continue
+        data = _uevent(entry / "device" / "uevent")
+        pci = str(data.get("PCI_SLOT_NAME") or "").strip().lower()
+        ids = str(data.get("PCI_ID") or "").strip().lower()
+        if not pci or not ids or pci in seen:
+            continue
+        seen.add(pci)
+        cards.append((pci, ids, str(data.get("DRIVER") or "").strip()))
+    return cards
+
+
+def enumerate_gpus(
+    *, info: VulkanInfo | None = None, root: Path | None = None
+) -> tuple[GpuDevice, ...]:
+    """Every card the picker offers, with the probe's name and kind (#1947).
+
+    The probe runs once, in :func:`vulkan_info`; its names and types are joined
+    to the cards in ``/sys/class/drm`` by PCI ID, so no second probe is needed.
+    A card the probe did not name is still listed by its IDs, so the environment
+    can be set for it.
+    """
+    info = vulkan_info() if info is None else info
+    probes = list(info.gpus)
+    found: list[GpuDevice] = []
+    for pci, ids, driver in _drm_cards(root):
+        match = next(
+            (g for g in probes if g.vendor and g.device and f"{g.vendor}:{g.device}" == ids),
+            None,
+        )
+        if match is None:
+            # An older probe answer carries no device ID: a vendor-only match is
+            # safe only when it can name exactly one card.
+            same = [g for g in probes if g.vendor and ids.startswith(f"{g.vendor}:")]
+            match = same[0] if len(same) == 1 else None
+        found.append(
+            GpuDevice(
+                name=match.name if match and match.name else ids,
+                kind=match.kind if match else "other",
+                pci=pci,
+                ids=ids,
+                driver=driver,
+            )
+        )
+    return tuple(found)
+
+
+def gpu_env(device: GpuDevice) -> dict[str, str]:
+    """The variables that send a game to ``device``.
+
+    Mesa (AMD/Intel) takes the PCI address and the Vulkan device. NVIDIA takes
+    the PRIME render-offload variables instead: its Vulkan driver ignores
+    ``MESA_VK_DEVICE_SELECT``.
+    """
+    vendor = device.ids.split(":", 1)[0]
+    if vendor == "10de":
+        return {
+            "__NV_PRIME_RENDER_OFFLOAD": "1",
+            "__GLX_VENDOR_LIBRARY_NAME": "nvidia",
+            "__VK_LAYER_NV_optimus": "NVIDIA_only",
+        }
+    return {
+        "DRI_PRIME": "pci-" + device.pci.replace(":", "_").replace(".", "_"),
+        "MESA_VK_DEVICE_SELECT": device.ids,
+    }
+
+
+def launch_env(
+    settings: Mapping[str, Any],
+    env: Mapping[str, str] | None = None,
+    *,
+    devices: Iterable[GpuDevice] | None = None,
+) -> dict[str, str]:
+    """Variables for the saved GPU; ``{}`` for Automatic, a missing card or a user choice.
+
+    Automatic adds nothing, so the game runs with exactly the environment it had
+    before this setting existed. A card that is no longer present also adds
+    nothing: the caller reports the fallback in the launch log.
+    """
+    key = str(settings.get("gpu") or "").strip()
+    if not key:
+        return {}
+    current = env or {}
+    if any(current.get(name) for name in GPU_ENV_VARS):
+        return {}
+    chosen = next(
+        (d for d in (devices if devices is not None else enumerate_gpus()) if d.key == key),
+        None,
+    )
+    return gpu_env(chosen) if chosen is not None else {}
+
+
+def apply_env(
+    env: dict[str, str],
+    ctx: Any,
+    *,
+    report: Callable[[str], None] | None = None,
+    root: Path | None = None,
+) -> None:
+    """Add the global GPU choice to a game's ``env`` and say when it is gone.
+
+    ``report`` writes the one fallback line to the launch log. A profile
+    ``Environment`` line is merged after this, and a host variable is already in
+    ``env``, so either always wins.
+    """
+    settings = getattr(getattr(ctx, "config", None), "data", None) or {}
+    key = str(settings.get("gpu") or "").strip()
+    if not key:
+        return
+    if any(env.get(name) for name in GPU_ENV_VARS):
+        return
+    profile_env = profile_value(getattr(ctx, "profile", None) or {}, "extra_env")
+    if isinstance(profile_env, Mapping) and any(
+        str(profile_env.get(name) or "") for name in GPU_ENV_VARS
+    ):
+        return
+    chosen = next((d for d in enumerate_gpus(root=root) if d.key == key), None)
+    if chosen is None:
+        if report is not None:
+            report("gpu: the chosen graphics card is not present, using Automatic")
+        return
+    env.update(gpu_env(chosen))
 
 
 # ---------------------------------------------------------------------------
@@ -469,6 +759,82 @@ def read_maps(pid: int, *, proc_root: str | Path = "/proc") -> str:
         return ""
 
 
+#: A DRM render node in a ``/proc/<pid>/fd`` link (``/dev/dri/renderD128``).
+_RENDER_NODE_RE = re.compile(r"/dri/(renderD\d+)$")
+#: A PCI address in a DRM ``uevent`` file (``PCI_ID=1002:731F``).
+_PCI_ID_RE = re.compile(r"([0-9a-fA-F]{4}:[0-9a-fA-F]{4})")
+
+
+def opened_render_nodes(pid: int, *, proc_root: str | Path = "/proc") -> list[str]:
+    """The DRM render nodes process ``pid`` has open (``renderD128``, ...)."""
+    try:
+        entries = list((Path(proc_root) / str(pid) / "fd").iterdir())
+    except OSError:
+        return []
+    nodes: list[str] = []
+    for entry in entries:
+        try:
+            target = os.readlink(entry)
+        except OSError:
+            continue
+        match = _RENDER_NODE_RE.search(target)
+        if match and match.group(1) not in nodes:
+            nodes.append(match.group(1))
+    return nodes
+
+
+def render_node_pci_id(
+    node: str, *, sys_root: str | Path = "/sys/class/drm"
+) -> str | None:
+    """The PCI address (``vendor:device``) behind a render node, from its ``uevent``."""
+    try:
+        text = (Path(sys_root) / node / "device" / "uevent").read_text(
+            encoding="utf-8", errors="replace"
+        )
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("PCI_ID="):
+            match = _PCI_ID_RE.fullmatch(line.partition("=")[2].strip())
+            return match.group(1).lower() if match else None
+    return None
+
+
+def opened_gpu_id(
+    pids: Iterable[int],
+    *,
+    proc_root: str | Path = "/proc",
+    sys_root: str | Path = "/sys/class/drm",
+) -> str | None:
+    """The adapter a running game actually opened, as ``vendor:device`` (#1984).
+
+    Reads the render node from the game process's open files, so it needs no
+    game-log parsing. A publisher launcher may sit on the integrated card while
+    the game draws on the discrete one, so a process with DXVK/VKD3D mapped is
+    tried first. ``None`` when the nodes or their uevents cannot be read (a
+    restricted ``/proc`` or a PID namespace); callers then keep the old line.
+    """
+    pids = list(pids)
+    drawing = [
+        pid
+        for pid in pids
+        if classify_maps(read_maps(pid, proc_root=proc_root))
+        in ("DXVK on Vulkan", "VKD3D on Vulkan")
+    ]
+    ordered = drawing + [pid for pid in pids if pid not in drawing]
+    for pid in ordered:
+        for node in opened_render_nodes(pid, proc_root=proc_root):
+            pci_id = render_node_pci_id(node, sys_root=sys_root)
+            if pci_id:
+                return pci_id
+    return None
+
+
+def renderer_text(label: str, device: str | None = None) -> str:
+    """The renderer line: what draws, and which adapter it opened when known."""
+    return f"{label}, device {device}" if device else label
+
+
 def detect_renderer(pids: Iterable[int], *, proc_root: str | Path = "/proc") -> str:
     """Scan the maps of ``pids`` and report the renderer actually in use."""
     joined = "\n".join(read_maps(pid, proc_root=proc_root) for pid in pids)
@@ -556,18 +922,30 @@ class RendererProbe:
 
 
 __all__ = [
+    "DRM_ROOT",
+    "GPU_ENV_VARS",
+    "GpuDevice",
     "RENDERER_CHOICES",
     "RENDERER_HELP",
     "STALE_DAYS",
+    "VulkanGpu",
     "VulkanInfo",
+    "apply_env",
     "classify_maps",
     "detect_renderer",
     "dxvk_ok",
     "effective_renderer",
+    "enumerate_gpus",
+    "gpu_available_text",
+    "gpu_env",
+    "opened_gpu_id",
+    "opened_render_nodes",
     "parse_vulkan_summary",
     "read_maps",
+    "render_node_pci_id",
     "renderer_choice",
     "renderer_env",
+    "renderer_text",
     "reset_cache",
     "vulkan_info",
     "vulkan_note",

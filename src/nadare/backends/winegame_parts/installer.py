@@ -175,16 +175,19 @@ class InstallerMixin:
         argv, env = self._secure_wrap(
             argv, env, subject="installer", read_only=(installer,), links=False
         )
-        self._installer_sandboxed = argv is not plain
-        self.ctx.emit(
-            Event("step", f"Running the {self.display_name} installer in {self.prefix()}")
-        )
-        self.ctx.emit(
-            Event(
-                "step",
-                f"Finish the installer window; the {self.display_name} launcher "
-                "will then download the game",
+        try:
+            self._installer_sandboxed = argv is not plain
+            self.ctx.emit(
+                Event("step", f"Running the {self.display_name} installer in {self.prefix()}")
             )
-        )
-        self.info("exec: " + " ".join(shlex.quote(part) for part in argv))
-        return stream(argv, env, on_line=self._on_line, cancel=self.ctx.cancel)
+            self.ctx.emit(
+                Event(
+                    "step",
+                    f"Finish the installer window; the {self.display_name} launcher "
+                    "will then download the game",
+                )
+            )
+            self.info("exec: " + " ".join(shlex.quote(part) for part in argv))
+            return stream(argv, env, on_line=self._on_line, cancel=self.ctx.cancel)
+        finally:
+            self._cleanup_sandbox()

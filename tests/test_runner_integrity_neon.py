@@ -118,7 +118,8 @@ def test_prerelease_cannot_undercut_builtin_final(signed_feed):
     signed_feed["doc"] = {"epoch": 1, "runners": {"dwproton": _row(floor + "-rc1")}}
     assert runnerindex.refresh() == []
     assert runners.pinned_tag("dwproton") == floor
-    assert runnerindex._read()["error"] == "runner is older than the built-in pin"
+    assert runnerindex._read()["below_floor"] == ["dwproton"]
+    assert runnerindex._read()["error"] is None
 
 
 # Each length header is incomplete, including slices that used to silently read as zero.

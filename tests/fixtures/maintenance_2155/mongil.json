@@ -1,0 +1,97 @@
+{
+ "code": 0,
+ "articleList": [
+  {
+   "id": 825,
+   "menuSeq": 2,
+   "title": "ประกาศปิดปรับปรุง วันที่ 2 ธันวาคม (พ.) [ปิดปรับปรุงเสร็จสิ้น] ",
+   "regDate": 1796081417781,
+   "managerLanguageCds": [
+    "th_TH"
+   ]
+  },
+  {
+   "id": 821,
+   "menuSeq": 2,
+   "title": "12/2（三）維護公告 [維護結束]",
+   "regDate": 1796081417732,
+   "managerLanguageCds": [
+    "zh_TW"
+   ]
+  },
+  {
+   "id": 817,
+   "menuSeq": 2,
+   "title": "12/1 (Tue) Maintenance Notice [Completed]",
+   "regDate": 1796081417698,
+   "managerLanguageCds": [
+    "en_US",
+    "zh_CN",
+    "fr_FR",
+    "it_IT",
+    "de_DE",
+    "es_ES",
+    "pt_PT",
+    "id_ID",
+    "ru_RU",
+    "tr_TR",
+    "vi_VN"
+   ]
+  },
+  {
+   "id": 831,
+   "menuSeq": 2,
+   "title": "ประกาศเกี่ยวกับการรีเซตจำนวนกุญแจที่ใช้ในการเปลี่ยนสินค้า [บิงโกเหมียวเหมียว] [มอบ 27/11 13:35]",
+   "regDate": 1795687817064,
+   "managerLanguageCds": [
+    "th_TH"
+   ]
+  },
+  {
+   "id": 830,
+   "menuSeq": 2,
+   "title": "[喵喵賓果] 每日鑰匙消耗量重置相關說明 [11/27 14:35 補償發放完畢]",
+   "regDate": 1795687817012,
+   "managerLanguageCds": [
+    "zh_TW"
+   ]
+  },
+  {
+   "id": 829,
+   "menuSeq": 2,
+   "title": "[Mew-Mew Bingo] Notice Regarding Daily Reset of Key Consumption [Compensation distributed on 11/27]",
+   "regDate": 1795687816956,
+   "managerLanguageCds": [
+    "en_US",
+    "zh_CN",
+    "fr_FR",
+    "it_IT",
+    "de_DE",
+    "es_ES",
+    "pt_PT",
+    "id_ID",
+    "ru_RU",
+    "tr_TR",
+    "vi_VN"
+   ]
+  },
+  {
+   "id": 812,
+   "menuSeq": 2,
+   "title": "ประกาศล่วงหน้าเกี่ยวกับแบล็กฟรายเดย์ วันที่ 25 พฤศจิกายน (พ.) [เพิ่ม 26/11 17:30&nbsp;น.]",
+   "regDate": 1795478416307,
+   "managerLanguageCds": [
+    "th_TH"
+   ]
+  },
+  {
+   "id": 810,
+   "menuSeq": 2,
+   "title": "11/25（三）黑色星期五相關事前說明 [11/26 18:30&nbsp;新增]",
+   "regDate": 1795478416258,
+   "managerLanguageCds": [
+    "zh_TW"
+   ]
+  }
+ ]
+}

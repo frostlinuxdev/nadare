@@ -87,10 +87,28 @@ class RunnerMixin:
         """The tested release of ``rid``: reuse it when installed, else download it once.
 
         A newer or older untested build that happens to be installed is not used
-        in its place. Only when the pinned release cannot be downloaded (offline)
-        does an installed build of the same family stand in, with a notice.
+        in its place, nor a Steam copy of the same tag (#2165). Only when the pinned release
+        cannot be downloaded (offline) does an installed build of the same family stand in,
+        Nadare's own first, then Steam's, with a notice naming its folder.
         """
         pinned = self._installed_pinned(rid)
+        if pinned is not None and core_runners.needs_reinstall(pinned):
+            # The player asked for it from the crash box (#2161).
+            self.ctx.emit(
+                Event("log", f"runner {pinned.name}: downloading it again, as asked after a crash")
+            )
+            return self._download_runner(rid, latest=False, force=True)
+        if pinned is not None and core_runners.needs_full_check(pinned):
+            # A startup crash asked for one full file check (#2162); CZN skipped it (#2260).
+            self.ctx.emit(Event("step", "Checking runner files…"))
+            bad = core_runners.verify_runner(pinned, full=True, cancel=self.ctx.cancel)
+            if not bad:
+                core_runners.mark_full_check_done(pinned)
+                return pinned
+            self.ctx.emit(
+                Event("log", f"runner {pinned.name} failed file check; downloading it again")
+            )
+            return self._download_runner(rid, latest=False, force=True)
         if pinned is not None:
             return pinned
         try:
@@ -98,23 +116,25 @@ class RunnerMixin:
         except BackendError as exc:
             if exc.code == _RUNNER_INTEGRITY_EXIT:
                 raise  # a tampered or corrupt download must not fall back quietly
-            fallback = self._installed_runner(rid)
+            fallback = self._installed_runner(rid) or core_runners.fallback_build(rid)
             if fallback is None:
                 raise
             self.ctx.emit(
                 Event(
                     "status",
                     f"could not download the tested {rid} runner; using the installed "
-                    f"{fallback.name} (untested)",
+                    f"{fallback.name} (untested) from "
+                    f"{core_runners.describe_runner(fallback)}",
                 )
             )
             return fallback
 
-    def _download_runner(self, rid: str, latest: bool) -> Path:
+    def _download_runner(self, rid: str, latest: bool, *, force: bool = False) -> Path:
         self.ctx.emit(Event("step", f"Downloading runner {rid}…"))
         try:
             return core_runners.install(
-                rid, latest=latest, emit=self.ctx.emit, cancel=self.ctx.cancel
+                rid, latest=latest, emit=self.ctx.emit, cancel=self.ctx.cancel,
+                **({"force": True} if force else {}),
             )
         except Cancelled:
             raise

@@ -1,0 +1,38 @@
+{
+ "note": "Public STOVE CWMS announcements (board 139238), trimmed to the fields the parser reads (#2155).",
+ "articles": [
+  {
+   "article_id": "14657246",
+   "channel_seq": 11034,
+   "board_seq": 139238,
+   "user_info": {
+    "channel_grade_code": "official"
+   },
+   "title": "[Maintenance] 12/02 (Wed) Update Maintenance (Completed)",
+   "summary": "Zero Out All Despair! Hello. This is the Chaos Zero Nightmare Team. We would like to inform you that the update maintenance was completed on 12/02(Wed) at 05:00 UTC. We would like to thank all Protos for their patience and understanding during the maintenance. ◈ Simulation - Challenge Apology Compen",
+   "create_datetime": 1796101201070
+  },
+  {
+   "article_id": "14642031",
+   "channel_seq": 11034,
+   "board_seq": 139238,
+   "user_info": {
+    "channel_grade_code": "official"
+   },
+   "title": "[Notice] 11/23 (Mon) Patch Notice (Completed)",
+   "summary": "Zero Out All Despair! Hello, this is the Chaos Zero Nightmare Team We will be carrying out a patch to fix issues identified in the game. Please note that some temporary server instability may occur during this time, and we appreciate your understanding. Please find more details below. ■ Patch Schedu",
+   "create_datetime": 1795397400607
+  },
+  {
+   "article_id": "14624031",
+   "channel_seq": 11034,
+   "board_seq": 139238,
+   "user_info": {
+    "channel_grade_code": "official"
+   },
+   "title": "[Maintenance] 11/11 (Wed) Update Maintenance (Completed)",
+   "summary": "Zero Out All Despair! Hello. This is the Chaos Zero Nightmare Team. We would like to inform you that the update maintenance was completed on 11/11(Wed) at 05:00 UTC. We would like to thank all Protos for their patience and understanding during the maintenance. ◈ Maintenance Compensation - Compensati",
+   "create_datetime": 1794286800965
+  }
+ ]
+}

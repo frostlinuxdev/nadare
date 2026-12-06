@@ -32,6 +32,8 @@ REFRESH_SECONDS = 6 * 3600
 # duplicated skipped family names and failure details, including older ASCII saves.
 _MAX_STATE_BYTES = 1024 * 1024
 _LOCK = threading.Lock()
+_CACHE_LOCK = threading.Lock()
+_VERIFIED_CACHE: tuple[bytes, tuple[dict | None, dict[str, dict]]] | None = None
 
 
 @dataclass(frozen=True)
@@ -121,7 +123,7 @@ def _version_key(tag: str) -> tuple[tuple[int, ...], int, int]:
     return _numbers(tag), 4, 0
 
 
-def _verified(envelope: Any) -> tuple[dict, list[str]]:
+def _verified(envelope: Any) -> tuple[dict, list[str], list[str]]:
     from .runners import RUNNERS
 
     if not isinstance(envelope, dict):
@@ -143,11 +145,15 @@ def _verified(envelope: Any) -> tuple[dict, list[str]]:
     rows = doc.get("runners")
     if not isinstance(rows, dict) or not rows:
         raise ValueError("invalid runner families")
-    # A newer manifest may name a family this app does not have: skip that entry and
-    # still apply the rest. Any problem with a known family rejects the whole file.
+    # A newer manifest may name a family this app does not have, or carry a tag older
+    # than a newer app's built-in pin (#1903): skip those entries and still apply the
+    # rest. Any schema problem with a known family rejects the whole file.
     skipped = sorted(set(rows) - set(RUNNERS))
-    known = {family: row for family, row in rows.items() if family in RUNNERS}
-    for family, row in known.items():
+    below_floor: list[str] = []
+    known: dict[str, dict] = {}
+    for family, row in rows.items():
+        if family not in RUNNERS:
+            continue
         if not isinstance(row, dict):
             raise ValueError("invalid runner entry")
         spec = RUNNERS[family]
@@ -181,7 +187,8 @@ def _verified(envelope: Any) -> tuple[dict, list[str]]:
             raise ValueError("invalid previous tag")
         floor, floor_hash = spec.tested
         if _version_key(tag) < _version_key(floor):
-            raise ValueError("runner is older than the built-in pin")
+            below_floor.append(family)
+            continue
         if _version_key(tag) == _version_key(floor) and (
             tag != floor
             or digest != floor_hash
@@ -189,7 +196,9 @@ def _verified(envelope: Any) -> tuple[dict, list[str]]:
             or (row.get("file") is not None and row["file"] != spec.pinned_asset[0])
         ):
             raise ValueError("manifest changes the built-in pin")
-    return {**doc, "runners": known}, skipped
+        known[family] = row
+    below_floor.sort()
+    return {**doc, "runners": known}, skipped, below_floor
 
 
 def _eligible(row: dict) -> bool:
@@ -199,23 +208,72 @@ def _eligible(row: dict) -> bool:
     )
 
 
-def _accepted(state: dict) -> dict | None:
+def _accepted_pins(state: dict) -> tuple[dict | None, dict[str, tuple[dict, dict]]]:
+    """Verify the saved manifest and any retained per-family envelopes (#1903)."""
+    from .runners import RUNNERS
+
     try:
-        doc, _skipped = _verified(state.get("accepted"))
-        return doc
+        accepted_env = state.get("accepted")
+        doc, _skipped, _below_floor = _verified(accepted_env)
     except Exception:  # noqa: BLE001 - any bad saved input means the built-in pin
-        return None
+        return None, {}
+    pins: dict[str, tuple[dict, dict]] = {}
+    retained = state.get("retained")
+    if isinstance(retained, dict):
+        for family, env in retained.items():
+            if family not in RUNNERS:
+                continue
+            try:
+                rdoc, _rskipped, _rbelow = _verified(env)
+            except Exception:  # noqa: BLE001 - bad retained envelope falls back to built-in pin
+                continue
+            if rdoc["epoch"] > doc["epoch"]:
+                continue
+            rrow = rdoc["runners"].get(family)
+            if rrow and _eligible(rrow):
+                pins[family] = (rrow, env)
+    for family, row in doc["runners"].items():
+        if _eligible(row):
+            pins[family] = (row, accepted_env)
+    return doc, pins
+
+
+def _cached_verified_state() -> tuple[dict | None, dict[str, dict]]:
+    """Verify the saved state file once per content hash (#1903)."""
+    global _VERIFIED_CACHE
+
+    try:
+        raw = cache_path().read_bytes()
+    except OSError:
+        return None, {}
+    if len(raw) > _MAX_STATE_BYTES:
+        return None, {}
+    digest = hashlib.sha256(raw).digest()
+    with _CACHE_LOCK:
+        if _VERIFIED_CACHE is not None and _VERIFIED_CACHE[0] == digest:
+            return _VERIFIED_CACHE[1]
+    try:
+        state = json.loads(raw)
+    except ValueError:
+        state = {}
+    if not isinstance(state, dict) or not state.get("usable"):
+        result: tuple[dict | None, dict[str, dict]] = (None, {})
+    else:
+        doc, pins = _accepted_pins(state)
+        result = (doc, {family: row for family, (row, _env) in pins.items()})
+    with _CACHE_LOCK:
+        _VERIFIED_CACHE = (digest, result)
+    return result
 
 
 def effective(spec):
     """The effective RunnerSpec, without a network request or a profile write."""
     if not hosting.index_bases():
         return spec
-    state = _read()
-    if not state.get("usable"):
+    doc, pins = _cached_verified_state()
+    if not doc:
         return spec
-    doc = _accepted(state)
-    row = doc["runners"].get(spec.id) if doc else None
+    row = pins.get(spec.id)
     if not row or not _eligible(row):
         return spec
     return replace(spec, tested=(row["tag"], row["sha256"]),
@@ -225,8 +283,9 @@ def effective(spec):
 def refresh() -> list[Change]:
     """Refresh at most once per six hours, including failures; return new announcements.
 
-    Mirrors must supply a matching body/signature pair. A bad pair rejects the
-    whole refresh; it cannot be combined with a signature from another mirror.
+    Mirrors must supply a matching body/signature pair. A decode or verification
+    failure on one mirror falls through to the next; it is never combined with
+    a signature from another mirror.
     """
     bases = hosting.index_bases()
     if not bases:
@@ -250,59 +309,80 @@ def _refresh_locked(bases: list[str], path: Path) -> list[Change]:
     last = state.get("attempt")
     if isinstance(last, (int, float)) and 0 <= now - last < REFRESH_SECONDS:
         return []
-    prior = _accepted(state)
+    prior, prior_pins = _accepted_pins(state)
     state.update(attempt=now)
     # Keep the last accepted body usable through a failed check: a replayed old
     # file or an outage must not downgrade the user to the built-in floor.
     state["usable"] = prior is not None
     changes = []
     try:
-        envelope = doc = skipped = None
+        envelope = doc = skipped = below_floor = None
+        last_error: Exception | None = None
         for base in bases:
             if not base.startswith("https://"):
                 continue
             try:
                 body = indexfetch.open_bytes(base + "runners.json")
                 signature = indexfetch.open_bytes(base + "runners.json.asc", max_bytes=16384)
-            except Exception:  # noqa: BLE001 - transport outages may try the next mirror
+                candidate = {
+                    "body": body.decode("utf-8"),
+                    "signature": signature.decode("ascii"),
+                }
+                doc, skipped, below_floor = _verified(candidate)
+                envelope = candidate
+            except Exception as exc:  # noqa: BLE001 - fall through to the next mirror (#1903)
+                last_error = exc
                 continue
-            envelope = {"body": body.decode("utf-8"), "signature": signature.decode("ascii")}
-            doc, skipped = _verified(envelope)
             break
         if doc is None:
-            raise ValueError("index unavailable")
+            raise last_error or ValueError("index unavailable")
         if prior:
             if doc["epoch"] < prior["epoch"]:
                 raise ValueError("replayed epoch")
             if doc["epoch"] == prior["epoch"] and envelope != state["accepted"]:
                 raise ValueError("changed body at the same epoch")
-            for family, previous in prior["runners"].items():
-                row = doc["runners"].get(family)
-                if _eligible(previous) and (row is None or not _eligible(row)):
-                    raise ValueError("removing an accepted pin needs an explicit rollback")
-                if row and row["tag"] == previous["tag"] and (
-                    any(row[field] != previous[field] for field in ("sha256", "size"))
-                    or _asset(RUNNERS[family], row["tag"], row.get("file"))
-                    != _asset(RUNNERS[family], previous["tag"], previous.get("file"))
-                ):
-                    raise ValueError("manifest changes an accepted build")
         for family, row in doc["runners"].items():
+            if not _eligible(row):
+                continue
             spec = RUNNERS[family]
-            previous = prior["runners"].get(family) if prior else None
-            previous_tag = previous["tag"] if previous and _eligible(previous) else spec.tested[0]
+            previous = prior_pins[family][0] if family in prior_pins else None
+            if previous and row["tag"] == previous["tag"] and (
+                any(row[field] != previous[field] for field in ("sha256", "size"))
+                or _asset(spec, row["tag"], row.get("file"))
+                != _asset(spec, previous["tag"], previous.get("file"))
+            ):
+                raise ValueError("manifest changes an accepted build")
+            previous_tag = previous["tag"] if previous else spec.tested[0]
             if _version_key(row["tag"]) < _version_key(previous_tag) and (
                 not prior or doc["epoch"] <= prior["epoch"]
                 or row.get("previous_tag") != previous_tag
             ):
                 raise ValueError("rollback needs a higher epoch and the previous tag")
-            if _eligible(row) and row["tag"] != previous_tag:
+            if row["tag"] != previous_tag:
                 changes.append(Change(family, previous_tag, row["tag"], row.get("critical", False)))
+        retained = {
+            family: env
+            for family, (_prev_row, env) in prior_pins.items()
+            if (row := doc["runners"].get(family)) is None or not _eligible(row)
+        }
         if skipped and skipped != state.get("skipped"):
             log.info(
                 "Ignoring runners.json entries for unknown runner families: %s",
                 ", ".join(skipped),
             )
-        state.update(accepted=envelope, usable=True, error=None, skipped=skipped)
+        if below_floor and below_floor != state.get("below_floor"):
+            log.info(
+                "Skipping runners.json entries older than the built-in pin: %s",
+                ", ".join(below_floor),
+            )
+        state.update(
+            accepted=envelope,
+            retained=retained,
+            usable=True,
+            error=None,
+            skipped=skipped,
+            below_floor=below_floor,
+        )
         atomicfile.write(path, json.dumps(state, ensure_ascii=False), sync_dir=True)
     except Exception as exc:  # noqa: BLE001 - keep the floor on every validation/transport failure
         reason = str(exc)

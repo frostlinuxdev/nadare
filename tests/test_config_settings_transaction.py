@@ -190,6 +190,8 @@ def test_draft_save_preserves_symlink_and_publishes_only_after_replace(config, m
     observed = []
 
     def check_then_replace(source, target):
+        if os.fspath(target).endswith(".bak"):  # the kept previous copy (#2015)
+            return replace(source, target)
         observed.append(holder.profile["title"])
         assert target == config.path
         replace(source, target)

@@ -5,7 +5,8 @@ A b24 player's every game crash-looped inside Wine's kernelbase until they picke
 hand; the crash address fits none of the pinned builds. ``installed_pinned`` took any folder whose
 name merely contained the pinned tag (``…-11.0-17-x86_64_v3``, ``…-11.0-17-custom``), and any
 copy of that name under Steam's tool folders, without looking inside. Nadare's own downloads are
-sha256-checked at install; a copy from elsewhere has to show it is the release.
+sha256-checked at install. Since #2165 a copy from elsewhere is never the pin, even one that
+is the release: the pin is Nadare's own copy only.
 """
 
 from __future__ import annotations
@@ -99,14 +100,15 @@ def test_a_bad_name_does_not_hide_a_good_one(own, steam):
 
 
 # --- a copy Nadare did not download ---------------------------------------------------------------
-def test_a_steam_copy_that_is_the_release_is_reused(own, steam):
-    copy = _make(steam, "dwproton-11.0-17-x86_64", version="1794581887 dwproton-11.0-17")
-    assert runners.installed_pinned("dwproton") == copy
+def test_a_steam_copy_that_is_the_release_is_not_the_pin(own, steam):
+    # #2165: Nadare never checked it (no sha256, no manifest), so the pin is downloaded instead.
+    _make(steam, "dwproton-11.0-17-x86_64", version="1794581887 dwproton-11.0-17")
+    assert runners.installed_pinned("dwproton") is None
 
 
-def test_a_steam_copy_with_lib64_is_reused(own, steam):
-    copy = _make(steam, "GE-Proton11-14", version="1789520217 GE-Proton11-14", lib="lib64")
-    assert runners.installed_pinned("ge") == copy
+def test_a_steam_copy_with_lib64_is_not_the_pin(own, steam):
+    _make(steam, "GE-Proton11-14", version="1789520217 GE-Proton11-14", lib="lib64")
+    assert runners.installed_pinned("ge") is None
 
 
 def test_a_steam_copy_without_a_version_file_is_not_the_pin(own, steam):

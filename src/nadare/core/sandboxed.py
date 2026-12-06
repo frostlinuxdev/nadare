@@ -8,7 +8,6 @@ Sandbox is wanted, checks that bubblewrap can run here, and builds the wrapped c
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 import os
 import tempfile
@@ -16,7 +15,7 @@ import urllib.parse
 from collections.abc import Iterable
 from pathlib import Path
 
-from . import gamesandbox, hostlibs, linkrelay, paths, sandbox
+from . import gamesandbox, hostlibs, linkrelay, paths, sandbox, sandboxpaths
 from .backends import BackendError, Option
 from .config import as_bool, profile_value
 
@@ -44,28 +43,40 @@ SANDBOX_EXEMPTION_OPTIONS = (
         default=False,
         advanced=True,
     ),
+    # The game's own Sandbox path tables (#1955): lists, checked at launch (sandboxpaths).
+    Option(
+        "sandbox_read_only",
+        "Extra folders the game may read",
+        "text",
+        "A list of absolute paths shown to the game read only. Config file only; see "
+        "docs/SECURE-MODE.md.",
+        advanced=True,
+    ),
+    Option(
+        "sandbox_bind",
+        "Extra folders the game may read and write",
+        "text",
+        "A list of absolute paths the game may read and write. Config file only; see "
+        "docs/SECURE-MODE.md.",
+        advanced=True,
+    ),
+    Option(
+        "sandbox_symlinks",
+        "Links made inside the Sandbox",
+        "text",
+        'A list of {"link": ..., "target": ...} links made inside the game\'s Sandbox. '
+        "Config file only; see docs/SECURE-MODE.md.",
+        advanced=True,
+    ),
+    Option(
+        "sandbox_tmpfs",
+        "Extra private folders",
+        "text",
+        "A list of absolute paths given to the game as empty, private, in-memory folders. "
+        "Config file only; see docs/SECURE-MODE.md.",
+        advanced=True,
+    ),
 )
-
-#: Why a game whose own downloader checks free space starts with the Sandbox off (#2045):
-#: the hidden home folder is an in-memory disk, so the game sees RAM-sized free space.
-FREE_SPACE_SANDBOX_HELP = (
-    "Hides your home folder from the game (needs bubblewrap). The game can still use the "
-    "network. Off by default for this game: in the Sandbox, the game's own downloader sees "
-    "too little free space and stops. See docs/SECURE-MODE.md."
-)
-
-
-def sandbox_off_by_default(options: Iterable[Option], help_text: str) -> tuple[Option, ...]:
-    """``options`` with the Sandbox switch defaulting to off, so Settings shows what runs."""
-    out = tuple(
-        dataclasses.replace(o, help=help_text, default=False)
-        if o.key == "secure_mode"
-        else o
-        for o in options
-    )
-    if not any(o.key == "secure_mode" for o in out):
-        raise ValueError("no Sandbox option to turn off")
-    return out
 
 
 def _broad_message(exc: Exception, *, subject: str = "game", forced: bool = False) -> str:
@@ -107,6 +118,7 @@ class SandboxMixin:
     """The Sandbox methods, for backends that can run a game under bubblewrap."""
 
     _link_relay: linkrelay.LinkRelay | None = None
+    _sandbox_scratch: gamesandbox.SandboxScratch | None = None
 
     #: Whether the last :meth:`_secure_wrap` really put its command in the Sandbox;
     #: ``None`` before the first call. The Sandbox can be on and still be skipped (no
@@ -252,6 +264,8 @@ class SandboxMixin:
                     env_dir=env_dir,
                     link_pipe=pipe,
                     network=network,
+                    user_paths=sandboxpaths.read(self.ctx.profile),
+                    on_refused=self.info,
                 )
             except gamesandbox.BroadBindError as exc:
                 if links:
@@ -295,29 +309,41 @@ class SandboxMixin:
             )
             self._sandbox_wrapped = False
             return argv, env
+        self._cleanup_sandbox()
         pipe = self._start_link_relay() if links else None
+        prefix = self._sandbox_prefix()
+        install_dir = self._sandbox_game_dir()
+        runner_dir = Path(env["PROTONPATH"]) if env.get("PROTONPATH") else None
+        scratch = gamesandbox.SandboxScratch.create(
+            prefix=prefix,
+            install_dir=install_dir,
+            bound_paths=(runner_dir, *read_only),
+        )
+        self._sandbox_scratch = scratch
         try:
             wrapped = gamesandbox.wrap(
                 argv,
                 env,
-                prefix=self._sandbox_prefix(),
-                install_dir=self._sandbox_game_dir(),
-                runner_dir=Path(env["PROTONPATH"]) if env.get("PROTONPATH") else None,
+                prefix=prefix,
+                install_dir=install_dir,
+                runner_dir=runner_dir,
                 link_pipe=pipe,
                 read_only=read_only,
                 bwrap=located.binary,
                 network=network,
+                scratch_home=scratch.home_dir,
+                scratch_mounts=scratch.mount_dirs,
+                user_paths=sandboxpaths.read(self.ctx.profile),
+                on_refused=self.info,
                 **self._sandbox_exemptions(),
             )
         except gamesandbox.BroadBindError as exc:
-            if links:
-                self._stop_link_relay()
+            self._cleanup_sandbox()
             raise BackendError(_broad_message(exc, subject=subject, forced=force)) from exc
         except BaseException:
             # Any other failure (a path loop, an OSError from a Path, ...) must not leave
-            # the relay's thread, FIFO and temp dir behind for the life of the process.
-            if links:
-                self._stop_link_relay()
+            # the relay's thread, FIFO, temp dir or scratch dirs behind for the life of the process.
+            self._cleanup_sandbox()
             raise
         self.info(f"Sandbox: your home folder is hidden from {thing}.", sandbox=True)
         self._sandbox_wrapped = True
@@ -397,10 +423,22 @@ class SandboxMixin:
         host = urllib.parse.urlsplit(url).hostname or "a site"
         self.info(f"Sandbox: the game opened a link to {host} in your browser.")
 
+    def _cleanup_sandbox_scratch(self) -> None:
+        """Delete this run's disk-backed Sandbox scratch directories (#2045)."""
+        scratch, self._sandbox_scratch = self._sandbox_scratch, None
+        if scratch is not None:
+            scratch.cleanup()
+
+    def _cleanup_sandbox(self) -> None:
+        """Tear down per-run Sandbox resources (link relay and disk-backed scratch, #2045)."""
+        self._stop_link_relay()
+        self._cleanup_sandbox_scratch()
+
     def _stop_link_relay(self) -> None:
         relay, self._link_relay = self._link_relay, None
         if relay is not None:
             relay.stop()
+        self._cleanup_sandbox_scratch()
 
 
 def _inside_command(

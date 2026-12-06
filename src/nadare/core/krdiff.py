@@ -360,14 +360,68 @@ def read_header(f: BinaryIO) -> Header:
     )
 
 
+#: How much of the cover list is held at a time (#2015, audit 11-30 P03 F6).
+_COVER_BLOCK = 64 * 1024
+
+
+class _SectionStream:
+    """A section read in blocks: never past its declared size, checked against it at the end.
+
+    The cover list used to be read whole, compressed and decompressed at once, which a
+    large or hostile patch made a gigabyte (#2015, audit 11-30 P03 F6).
+    """
+
+    def __init__(self, f: BinaryIO, raw: int, comp: int, limit: int) -> None:
+        if raw > limit or comp > limit:
+            raise KrDiffError("a patch section is larger than allowed")
+        self._raw, self._seen, self._comp = raw, 0, comp
+        source: io.RawIOBase = _Limited(f, comp if comp else raw)
+        self._source = _zstd().ZstdDecompressor().stream_reader(source) if comp else source
+        self._block, self._at = b"", 0
+
+    def _pull(self, n: int) -> bytes:
+        try:
+            return self._source.read(n)
+        except _zstd().ZstdError as exc:  # a damaged patch, not a crash (#812 fuzz)
+            raise KrDiffError(f"a patch section is damaged: {exc}") from exc
+
+    def _fill(self) -> None:
+        want = min(_COVER_BLOCK, self._raw - self._seen)
+        self._block, self._at = (self._pull(want) if want > 0 else b""), 0
+        if want > 0 and not self._block:
+            raise KrDiffError(self._short())
+        self._seen += len(self._block)
+
+    def _short(self) -> str:
+        if self._comp:
+            return "a patch section does not decompress to its declared size"
+        return "the patch ends early"
+
+    def read(self, n: int = 1) -> bytes:
+        """Up to ``n`` bytes (fewer at a block's end); ``b""`` past the declared size."""
+        if self._at >= len(self._block):
+            self._fill()
+        out = self._block[self._at : self._at + n]
+        self._at += len(out)
+        return out
+
+    def finish(self) -> None:
+        """The rest of the section must be there, and nothing beyond its declared size."""
+        while self._seen < self._raw:
+            self._fill()
+        if self._comp and self._pull(1):
+            raise KrDiffError("a patch section does not decompress to its declared size")
+
+
 def _covers(f: BinaryIO, header: Header) -> Iterator[tuple[int, int, int]]:
     f.seek(header.cover_offset)
-    body = _section(f, header.cover_size, header.cover_comp_size, MAX_COVER_BYTES)
+    body = _SectionStream(f, header.cover_size, header.cover_comp_size, MAX_COVER_BYTES)
     for _ in range(header.cover_count):
         first = _byte(body)
         magnitude = _varint(body, 1, first)
         delta = -magnitude if first & 0x80 else magnitude
         yield delta, _varint(body), _varint(body)
+    body.finish()
 
 
 class _Exact:

@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 
 from ....core import (
+    atomicfile,
     paths,
     vcredist,
     webview2,
@@ -120,8 +121,9 @@ class PrereqsMixin:
             return
         self.info(f"PCSDK stub: {where} is ignored; the C stub was retired, the Go stub runs")
         try:
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.write_text("reported: the retired C stub choice is ignored\n", encoding="utf-8")
+            # Beside the stub, where the game can write: a link planted there is replaced (#964).
+            text = "reported: the retired C stub choice is ignored\n"
+            atomicfile.write(marker, text, mode=0o600, make_parent=True)
         except OSError:
             pass  # repeat the line on the next operation rather than fail the run
 

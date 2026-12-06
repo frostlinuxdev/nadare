@@ -18,6 +18,7 @@ from pathlib import Path
 
 from ....core import (
     graphics,
+    launchwait,
     monitors,
     process,
     protoncmd,
@@ -208,11 +209,13 @@ class LaunchingMixin:
         """
         prefix = self.prefix()
         proton, _kind = self.resolve_runner()
+        self._launch_proton = proton
         env = process.build_env(
             {"pass_env": _profile_setting(self.ctx.profile, "pass_env")}
         )
         env["WINEPREFIX"] = str(prefix)
         env.update(graphics.renderer_env(self.ctx.profile, kind="proton", environ=env))
+        graphics.apply_env(env, self.ctx, report=self.info)
         # CZN is an OpenGL game whose render thread is CPU-bound under Wine. Driver-side
         # GL threading looked helpful on one AMD box (p99 ~140 -> ~50 ms) but the A/B was
         # not controlled, so it is opt-in: ``gl_threading: true`` in the profile.
@@ -272,6 +275,10 @@ class LaunchingMixin:
         return argv, process.sanitize_game_env(
             env, preserve=process.launchenv.explicit_names(self.ctx.profile, extra_env)
         )
+
+    def _runner_note(self, proton: str | os.PathLike[str]) -> str:
+        """The launch log line for the runner: its build, folder and source (#2165)."""
+        return core_runners.runner_log_line(proton)
 
     def _wayland_default(self) -> str:
         """``1`` (native Wayland) unless the profile asks for X11/XWayland."""
@@ -419,7 +426,18 @@ class LaunchingMixin:
                 self._win(self.shield()),
                 self._win_cwd(self.game_dir()),
             ]
-            full, env = self._prefix_command(cmd, sandboxed=sandboxed)
+            # The wait line names umu's runtime download only when the runtime is not on disk
+            # (the step umu's setup emits here) or umu says it is downloading it (#2163).
+            wait = launchwait.LaunchWait()
+            emit = self.ctx.emit
+            self.ctx.emit = wait.tap(emit)
+            try:
+                full, env = self._prefix_command(cmd, sandboxed=sandboxed)
+            finally:
+                self.ctx.emit = emit
+            proton = env.get("PROTONPATH")
+            if proton:
+                self.info(self._runner_note(proton), **core_runners.launch_facts(proton))
             process.apply_first_frame_env(env)  # the game command, not vcredist/WebView2
             # Set after _prefix_command: its env cleanup drops every CZN_* name, and
             # without this path the stub never logs, so the game never looks started.
@@ -450,6 +468,7 @@ class LaunchingMixin:
                     kill_game=True,
                     beat_as_log=True,
                     beat_until=lambda: self._stub_connected(log),
+                    wait=wait,
                 )
         finally:
             # session.json holds a live game token; it must not outlive the run. The stub

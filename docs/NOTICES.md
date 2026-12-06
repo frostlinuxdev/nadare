@@ -29,9 +29,46 @@ needed update can be announced without a release, including to builds that canno
 | `below` | Optional version. The notice applies only to Nadare builds older than this. |
 | `kinds` | Optional list of game kinds (for example `direct-endfield`). Applies only to users who have a profile of one of them. |
 | `link` | Optional. Shown as a *Learn more* button the user must click. Only `https://github.com/...`, `https://frostlinuxdev.github.io/...` or the host the feed came from are accepted. |
+| `added` | Optional date (`YYYY-MM-DD`) the entry was added to the index; `added_at` is accepted as another spelling. Shown by `nadare notices --all`. |
 
 Limits: at most 10 notices and 64 KB; anything malformed is skipped. The feed carries text only:
 no code, nothing is opened or downloaded automatically.
+
+## Listing the notices
+
+`nadare notices` prints the notices this install would show, using the same filter as the
+banner (running version and installed game kinds). `nadare notices --all` prints every notice
+the served index carries, one line each: id, severity, who it reaches (game kinds and the
+version range), the date the index recorded when there is one, and the text. A notice whose
+`below` version is at or under the running version is marked `[stale]`, because no user of
+that version would be shown it. A failed fetch prints one line and exits non-zero.
+
+## Turning an external tool off
+
+The same document can turn off one of the third-party translation tools offered on the
+Language row (the Azur Promilia page) without a release:
+
+```json
+{
+  "notices": [],
+  "external_tools": {
+    "cpdd-en": {"enabled": false, "reason": "Reports of a publisher ban wave; wait for news."}
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| key | The tool id: `cpdd-en` (CPDD) or `torikushiii-en` (torikushiii). Unknown ids are ignored. |
+| `enabled` | Only a JSON `false` turns the tool off. Anything else, or a missing or malformed entry, leaves it on. |
+| `reason` | Optional plain text, up to 200 characters (control characters are stripped; markup is shown as text). Without it Nadare says the tool is turned off for now. |
+
+A tool that is turned off is greyed out in the Language list, the reason is shown under the row,
+and Nadare refuses to fetch or run it. **Restore Japanese is never blocked**, so nobody is stuck
+on a patched game. Nadare uses the last copy of the feed it fetched (including the copy it
+keeps when the index cannot be reached); with no copy at all, every tool is on. Builds older
+than this field read only `notices` and ignore it. To turn a tool back on, remove its entry or
+set `"enabled": true`.
 
 ## Holds
 

@@ -161,9 +161,12 @@ def test_secure_play_binds_the_prefix_and_the_two_files_the_launch_needs(
     assert backend._win(session) in rest
     # Never the folder holding the session (and whatever else it may hold).
     assert session.parent.resolve() not in writable + read_only
-    # Nothing else of Nadare's home folders, and the home itself is replaced, not bound.
+    # Nothing else of Nadare's home folders, and the home itself is replaced by scratch, not bound.
     home = Path(os.environ["HOME"]).resolve()
-    assert any(argv[i] == "--tmpfs" and argv[i + 1] == str(home) for i in range(len(argv) - 1))
+    assert any(
+        argv[i] == "--bind" and argv[i + 2] == str(home) and Path(argv[i + 1]).resolve() != home
+        for i in range(len(argv) - 2)
+    )
     assert home not in writable + read_only
     assert paths.logs_dir().resolve() not in writable + read_only
     assert paths.config_dir().resolve() not in writable + read_only

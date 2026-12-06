@@ -13,9 +13,10 @@ from PyQt6.QtWidgets import (
     QMessageBox,
 )
 
-from ...core import gamefacts, playtime, steamsetup
+from ...core import gamefacts, operation_policy, playtime, steamsetup
 from ...core.backends import (
     Status,
+    self_updates,
     supports_update,
 )
 from ...core.gamefacts import InstallFacts, display_state, primary_operation
@@ -60,6 +61,29 @@ def _version_text(version: object, *, download: bool = False) -> str:
 #: The disabled primary button's tooltip while an operation that cannot be stopped runs.
 CHECK_UNCANCELLABLE = "This check cannot be cancelled. Wait for it to finish."
 UNCANCELLABLE = "This cannot be cancelled. Wait for it to finish."
+#: Busy operations that cannot stop mid-flight, so their button must not offer CANCEL.
+UNCANCELLABLE_OPERATIONS = frozenset(operation_policy.POLICIES) - operation_policy.operations_with(
+    "cancellable"
+)
+_OPERATION_LABELS = {
+    "set_remember": "Saving",
+    "remove_qualities": "Removing old quality files",
+    "run_external_tool": "Running the third-party tool",
+    "restore_external_tool": "Restoring the Japanese text",
+}
+
+
+def uncancellable_tip(operation: str) -> str:
+    """The disabled button's tooltip while an operation that cannot be stopped runs.
+
+    Only a verify is a check; a patcher or a removal is not (b29 final review).
+    """
+    return CHECK_UNCANCELLABLE if operation.startswith("verify") else UNCANCELLABLE
+
+
+def operation_label(operation: str) -> str:
+    """Human-readable label for a running operation."""
+    return _OPERATION_LABELS.get(operation, operation.replace("_", " ").capitalize())
 #: Shown while another process holds this game's operation lock (r3b05/r3b07 F2).
 BUSY_ELSEWHERE = (
     "Another Nadare window or command is installing, updating or removing this game. "
@@ -267,6 +291,7 @@ class StatusMixin:
     def _refresh_actions(self) -> None:
         self._refresh_steam_setup()
         self._apply_sandbox_lock()
+        self._refresh_predownload_button()
         self.queue_row.setVisible(self._busy_op is not None and self._queue_waiting)
         if self._busy_op is not None:
             if self.primary.toolTip() == BUSY_ELSEWHERE:
@@ -285,10 +310,20 @@ class StatusMixin:
                 self.primary.setText("PLAYING")
                 self.primary.setObjectName("Playing")
                 self.primary.setEnabled(False)
-            else:
-                self.primary.setText("REMOVING…" if removing else "CANCEL")
+            elif removing:
+                self.primary.setText(tr("REMOVING…"))
                 self.primary.setObjectName("Danger")
-                self.primary.setEnabled(not removing)
+                self.primary.setEnabled(False)
+            elif self._busy_op in UNCANCELLABLE_OPERATIONS:
+                # Uncancellable operations cannot stop safely, so never offer CANCEL (#2268).
+                self.primary.setText(f"{operation_label(self._busy_op).upper()}…")
+                self.primary.setToolTip(uncancellable_tip(self._busy_op))
+                self.primary.setObjectName("Danger")
+                self.primary.setEnabled(False)
+            else:
+                self.primary.setText(tr("CANCEL"))
+                self.primary.setObjectName("Danger")
+                self.primary.setEnabled(True)
             self._polish(self.primary)
             for button in (
                 self.login,
@@ -351,7 +386,8 @@ class StatusMixin:
         signed_out = facts.logged_in is False and not facts.login_expired
         self.logout.setEnabled(bool(status) and not running and not signed_out and not paused)
         self.logout.setToolTip("Resume or cancel the paused download first." if paused else "")
-        can_update = supports_update(str(self._profile_data.get("backend") or ""))
+        kind = str(self._profile_data.get("backend") or "")
+        can_update = supports_update(kind)
         if not facts.can_update:
             can_update = False
         # Update starts its own download, which would drop the paused one's RESUME entry.
@@ -372,6 +408,8 @@ class StatusMixin:
                 if can_update and self._paused_op
                 else ""
                 if can_update
+                else _self_update_tip()
+                if self_updates(kind)
                 else "Nadare cannot update this game; update it in Steam or its own launcher."
             )
         self.verify.setEnabled(
@@ -386,7 +424,13 @@ class StatusMixin:
         self.verify.setToolTip(paused_tip if self._paused_op else self._verify_tip)
         can_repair = facts.can_repair
         self.repair_btn.setEnabled(self.verify.isEnabled() and can_repair)
-        self.repair_btn.setToolTip(paused_tip if self._paused_op else self._repair_tip)
+        self.repair_btn.setToolTip(
+            paused_tip
+            if self._paused_op
+            else _self_update_tip()
+            if self_updates(kind) and not can_repair
+            else self._repair_tip
+        )
         self.quick_check_btn.setVisible(facts.can_quick_check)
         self.quick_check_btn.setEnabled(self.verify.isEnabled() and facts.can_quick_check)
         self.quick_check_btn.setToolTip(paused_tip if self._paused_op else self._quick_check_tip)
@@ -475,3 +519,10 @@ class StatusMixin:
         if answer == QMessageBox.StandardButton.Yes:
             # The backend's stop operation, not the generic cancel path.
             self.action_requested.emit("stop")
+
+
+def _self_update_tip() -> str:
+    """Update and Repair, greyed out for a game that does both itself (osu!, #2127)."""
+    return tr(
+        "This game updates and repairs itself when it closes; Nadare leaves that to it."
+    )

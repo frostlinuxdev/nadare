@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import urlparse
 
+from ...core import maintenance
 from ...core.news import NewsError, NewsResult, http_get_json
 
 #: Public STOVE CWMS article list (no auth, no browser impersonation).
@@ -127,7 +128,7 @@ def _article(raw: Any) -> dict[str, Any] | None:
         published = int(raw.get("create_datetime") or 0)
     except (TypeError, ValueError):
         published = 0
-    return {
+    item = {
         "id": article_id,
         "title": title,
         "summary": str(raw.get("summary") or ""),
@@ -136,6 +137,10 @@ def _article(raw: Any) -> dict[str, Any] | None:
         "image": image_url(raw),
         "url": ARTICLE_URL.format(article_id=article_id),
     }
+    window = maintenance.parse_czn(title, item["summary"], published)
+    if window is not None:  # a "[Maintenance]" notice (#2155)
+        item["maintenance"] = window.to_dict()
+    return item
 
 
 def _fetch_board(board: int, get_json: Callable[..., Any]) -> list[dict[str, Any]]:

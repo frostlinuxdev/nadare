@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
-from .. import directdl
+from .. import directdl, endfieldpatch
 from ..directdl import require_https
 from . import Fetch, default_fetch, ungzip
 
@@ -23,8 +23,6 @@ def _mapping(value: Any, what: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise directdl.DirectError(f"{what} is not an object")
     return value
-
-
 
 
 def _size(value: Any, what: str) -> int:
@@ -52,14 +50,47 @@ def _archive_name(first_url: str) -> str:
     return directdl.safe_relative_path(name)
 
 
-def resolve(fetch: Fetch | None = None) -> directdl.Plan:
-    data = ungzip((fetch or default_fetch)(API, None))
+def _load(fetch: Fetch, url: str) -> Mapping[str, Any]:
+    data = ungzip(fetch(url, None))
     try:
         payload = json.loads(data)
     except (UnicodeDecodeError, ValueError):
         raise directdl.DirectError("endfield API returned invalid JSON") from None
+    return _mapping(payload, "endfield API response")
 
-    root = _mapping(payload, "endfield API response")
+
+def _patch_extra(root: Mapping[str, Any], installed: str, version: str) -> dict[str, Any]:
+    """The plan's patch entry for ``installed``, or why there is none (#1936)."""
+    if root.get("request_version") != installed:
+        return {endfieldpatch.NO_PATCH_KEY: "the version check answered for another version"}
+    if root.get("patch") is None:
+        return {endfieldpatch.NO_PATCH_KEY: f"no patch from {installed}"}
+    try:
+        info = endfieldpatch.from_reply(root.get("patch"), installed, version)
+    except directdl.DirectError as exc:
+        return {endfieldpatch.NO_PATCH_KEY: f"the patch offered is incomplete ({exc})"}
+    return {endfieldpatch.EXTRA_KEY: info}
+
+
+def resolve(
+    fetch: Fetch | None = None, *, installed_version: str | None = None
+) -> directdl.Plan:
+    fetch = fetch or default_fetch
+    # An installed version safe to put in the query: anything else asks without it (#1936).
+    asked = directdl.plain_version_name(installed_version)
+    failed = False
+    root: Mapping[str, Any] | None = None
+    if asked:
+        # The installed version gets the publisher's patch from it, when there is one.
+        try:
+            root = _load(fetch, API + "&version=" + quote(str(installed_version), safe=""))
+            if root.get("action") != 1:
+                root = None
+        except directdl.DirectError:
+            root = None
+        failed = root is None
+    if root is None:
+        root = _load(fetch, API)
     if root.get("action") != 1:
         raise directdl.DirectError(f"endfield API error: {root.get('action')!r}")
     version = root.get("version")
@@ -90,6 +121,18 @@ def resolve(fetch: Fetch | None = None) -> directdl.Plan:
         )
         total += size
 
+    # Without a usable patch an update streams every part again, and that is the size to
+    # show (#1966); with one, the patch's own figures are (#1936).
+    extra: dict[str, Any] = {directdl.FULL_UPDATE_KEY: True}
+    if failed:
+        extra[endfieldpatch.NO_PATCH_KEY] = "the version check for the installed version failed"
+    elif asked:
+        found = _patch_extra(root, str(installed_version), version)
+        if endfieldpatch.EXTRA_KEY in found:
+            extra = found
+        else:
+            extra.update(found)
+
     name = _archive_name(parts[0].url)
     source = directdl.RemoteFile(
         path=name,
@@ -107,7 +150,5 @@ def resolve(fetch: Fetch | None = None) -> directdl.Plan:
             ),
         ),
         exe="Endfield.exe",
-        # patch.total_size sizes the publisher's delta, which needs #1936; until then an
-        # update streams every part again, and that is the size to show (#1966).
-        extra={directdl.FULL_UPDATE_KEY: True},
+        extra=extra,
     )

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import cast
 
-from PyQt6.QtCore import QObject, QRunnable, QThread, pyqtSignal
+from PyQt6.QtCore import QObject, QRunnable, QThread, QThreadPool, QTimer, pyqtSignal
 
 from .. import __version__
 from ..core import (
@@ -44,8 +44,10 @@ from ..core.backends import (
     PredownloadBackend,
     create,
     supports_media,
+    supports_resume,
 )
 from ..core.config import Config, bounded_int
+from ..core.connection_monitor import ConnectionMonitor
 from ..core.events import Cancel, Cancelled, Event, mask
 
 log = logging.getLogger(__name__)
@@ -712,6 +714,7 @@ class _WorkerBridge(QObject):
         try:
             if not self._current():
                 return
+            self._controller._observe_event(self._profile, self._operation, event)
             self._controller.backend_event.emit(self._profile, event)
         except Exception:  # noqa: BLE001 - a slot must never raise
             log.exception("worker-event forward failed for %r", self._profile)
@@ -798,7 +801,13 @@ class BackendController(QObject):
     queued = pyqtSignal(str, str)  # profile, operation: waiting for a free install slot
     queue_changed = pyqtSignal()  # the waiting line gained, lost or reordered a game
 
-    def __init__(self, config: Config, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        config: Config,
+        parent: QObject | None = None,
+        *,
+        connection_monitor: ConnectionMonitor | None = None,
+    ) -> None:
         super().__init__(parent)
         self._config = config
         self._workers: dict[str, BackendWorker] = {}
@@ -818,6 +827,20 @@ class BackendController(QObject):
         self._requeue: set[str] = set()
         #: Paused operations, with the payload needed to run them again.
         self._paused: dict[str, tuple[str, object]] = {}
+        #: Connection monitor for pausing/resuming downloads on network loss (#1949).
+        self._connection_monitor = (
+            connection_monitor if connection_monitor is not None else ConnectionMonitor()
+        )
+        self._download_endpoints: dict[str, tuple[str, int]] = {}
+        self._offline_pausing: set[str] = set()
+        self._offline_paused: set[str] = set()
+        self._monitor_epoch = 0
+        self._probe_in_flight = False
+        self._monitor_timer = QTimer(self)
+        self._monitor_timer.setInterval(
+            max(100, int(round(self._connection_monitor.interval_s * 1000)))
+        )
+        self._monitor_timer.timeout.connect(self._on_monitor_tick)
         #: Once shutdown starts, no new worker may be spawned (a queued success
         #: callback used to start a status probe after the window was gone).
         self._closed = False
@@ -867,6 +890,133 @@ class BackendController(QObject):
 
     def is_paused(self, profile: str) -> bool:
         return profile in self._paused
+
+    def is_offline_paused(self, profile: str) -> bool:
+        """Whether ``profile`` was paused automatically by the connection monitor (#1949)."""
+        return profile in self._offline_paused
+
+    def set_connection_monitor(self, monitor: ConnectionMonitor) -> None:
+        """Replace the connection monitor (used by tests with fake clock/probe, #1949)."""
+        self._stop_connection_monitor()
+        self._connection_monitor = monitor
+        self._monitor_timer.setInterval(max(100, int(round(monitor.interval_s * 1000))))
+        self._sync_connection_monitor()
+
+    def set_download_host(self, profile: str, host: str, port: int = 443) -> None:
+        """Record the active download host for ``profile`` so the monitor can probe it (#1949)."""
+        cleaned = (host or "").strip()
+        if not cleaned:
+            return
+        self._download_endpoints[profile] = (cleaned, int(port) if port else 443)
+        self._sync_connection_monitor()
+
+    def _observe_event(self, profile: str, operation: str, event: Event) -> None:
+        if operation not in CAPPED or not isinstance(event.data, dict):
+            return
+        host = event.data.get("host")
+        if isinstance(host, str) and host.strip():
+            raw_port = event.data.get("port")
+            port = int(raw_port) if isinstance(raw_port, int) and raw_port > 0 else 443
+            self.set_download_host(profile, host, port)
+
+    def _can_auto_pause(self, profile: str) -> bool:
+        prof = self._config.profiles.get(profile)
+        if not isinstance(prof, dict):
+            return False
+        return supports_resume(str(prof.get("backend") or ""))
+
+    def _active_monitor_endpoint(self) -> tuple[str, int] | None:
+        for name, worker in self._workers.items():
+            if (
+                worker.operation in CAPPED
+                and worker.operation in PAUSABLE
+                and worker.isRunning()
+                and self._can_auto_pause(name)
+                and name in self._download_endpoints
+            ):
+                return self._download_endpoints[name]
+        for name in (*self._offline_pausing, *self._offline_paused):
+            if name in self._download_endpoints:
+                return self._download_endpoints[name]
+        return None
+
+    def _sync_connection_monitor(self) -> None:
+        if self._closed or self._active_monitor_endpoint() is None:
+            self._stop_connection_monitor()
+            return
+        if not self._connection_monitor.is_active:
+            self._connection_monitor.start()
+        if not self._monitor_timer.isActive():
+            self._monitor_timer.start()
+
+    def _stop_connection_monitor(self) -> None:
+        self._monitor_timer.stop()
+        self._monitor_epoch += 1
+        self._probe_in_flight = False
+        self._connection_monitor.stop()
+
+    def _on_monitor_tick(self) -> None:
+        if self._closed or self._probe_in_flight:
+            return
+        endpoint = self._active_monitor_endpoint()
+        if endpoint is None:
+            self._stop_connection_monitor()
+            return
+        if not self._connection_monitor.due():
+            return
+        host, port = endpoint
+        self._connection_monitor.mark_checked()
+        self._probe_in_flight = True
+        epoch = self._monitor_epoch
+        task = CallTask(lambda h=host, p=port: self._connection_monitor.run_probe(h, p))
+        task.signals.done.connect(
+            lambda reachable, e=epoch: self._on_probe_done(e, bool(reachable))
+        )
+        task.signals.failed.connect(lambda _msg, e=epoch: self._on_probe_done(e, False))
+        QThreadPool.globalInstance().start(task)
+
+    def _on_probe_done(self, epoch: int, reachable: bool) -> None:
+        if epoch != self._monitor_epoch or self._closed:
+            return
+        self._probe_in_flight = False
+        action = self._connection_monitor.record_result(reachable)
+        if action in ("pause", "resume"):
+            self._apply_monitor_action(action)
+
+    def poll_connection(self) -> str | None:
+        """Run one synchronous connection check if due (tests and deterministic ticks, #1949)."""
+        if self._closed:
+            return None
+        endpoint = self._active_monitor_endpoint()
+        if endpoint is None:
+            self._stop_connection_monitor()
+            return None
+        if not self._connection_monitor.is_active:
+            self._connection_monitor.start()
+        action = self._connection_monitor.step(endpoint[0], endpoint[1])
+        if action in ("pause", "resume"):
+            self._apply_monitor_action(action)
+        return action
+
+    def _apply_monitor_action(self, action: str) -> None:
+        if action == "pause":
+            for name, worker in list(self._workers.items()):
+                if (
+                    worker.operation in CAPPED
+                    and worker.operation in PAUSABLE
+                    and worker.isRunning()
+                    and name not in self._pausing
+                    and self._can_auto_pause(name)
+                ):
+                    self._offline_pausing.add(name)
+                    self._pausing.add(name)
+                    worker.cancel()
+        elif action == "resume":
+            to_resume = [name for name in list(self._paused) if name in self._offline_paused]
+            for name in to_resume:
+                self.resume(name)
+            self._release_waiting()
+            self._sync_connection_monitor()
 
     def paused_operation(self, profile: str) -> str:
         """The paused operation for ``profile`` ("" when none)."""
@@ -954,6 +1104,8 @@ class BackendController(QObject):
 
     def _release_waiting(self) -> None:
         """Start waiting operations, oldest first, while slots are free."""
+        if self._connection_monitor.is_offline or self._offline_pausing or self._offline_paused:
+            return
         while (
             self._waiting
             and not self._closed
@@ -1065,6 +1217,9 @@ class BackendController(QObject):
         self._profile_epochs[profile] = self._profile_epochs.get(profile, 0) + 1
         self._pausing.discard(profile)
         self._requeue.discard(profile)
+        self._offline_pausing.discard(profile)
+        self._offline_paused.discard(profile)
+        self._download_endpoints.pop(profile, None)
         self._paused.pop(profile, None)
         self._pending.pop(profile, None)
         if self._waiting.pop(profile, None) is not None:
@@ -1076,15 +1231,21 @@ class BackendController(QObject):
             self._workers.pop(profile, None)
             if worker.isRunning():
                 worker.cancel()
+        self._sync_connection_monitor()
+        self._release_waiting()
 
     def resume(self, profile: str) -> bool:
         """Run the operation paused for ``profile`` again with its payload."""
         entry = self._paused.pop(profile, None)
         if entry is None:
             return False
+        was_offline = profile in self._offline_paused
+        self._offline_paused.discard(profile)
         if self.start(profile, entry[0], entry[1]):
             return True
         self._paused[profile] = entry
+        if was_offline:
+            self._offline_paused.add(profile)
         return False
 
     def _spawn(self, profile: str, operation: str, payload: object = None) -> bool:
@@ -1111,6 +1272,7 @@ class BackendController(QObject):
         self._workers[profile] = worker
         self.busy.emit(profile, operation, True)
         worker.start()
+        self._sync_connection_monitor()
         return True
 
     def _detach(self, profile: str, worker: BackendWorker) -> None:
@@ -1131,11 +1293,15 @@ class BackendController(QObject):
         # exited and only its queued "cancelled" slot is left to run.
         self._pausing.discard(profile)
         self._requeue.discard(profile)
+        self._offline_pausing.discard(profile)
+        self._offline_paused.discard(profile)
+        self._download_endpoints.pop(profile, None)
         waiting = self._waiting.pop(profile, None)
         if waiting is not None:
             self.queue_changed.emit()
             self.busy.emit(profile, waiting[0], False)
             self.cancelled.emit(profile, waiting[0])
+            self._sync_connection_monitor()
             return
         pending = self._pending.pop(profile, None)
         if pending is not None:
@@ -1148,6 +1314,7 @@ class BackendController(QObject):
                 self._detach(profile, worker)
             self.busy.emit(profile, pending[0], False)
             self.cancelled.emit(profile, pending[0])
+            self._sync_connection_monitor()
             return
         worker = self._workers.get(profile)
         running = worker is not None and worker.isRunning()
@@ -1158,9 +1325,13 @@ class BackendController(QObject):
             # on its row would only stop the background status/news probe next to it.
             if entry is not None:
                 self.cancelled.emit(profile, entry[0])
+            self._sync_connection_monitor()
+            self._release_waiting()
             return
         if entry is not None:
             self.cancelled.emit(profile, entry[0])
+        self._sync_connection_monitor()
+        self._release_waiting()
 
     def launching_profiles(self) -> list[str]:
         """Profiles whose game is currently running under a ``launch`` worker."""
@@ -1202,6 +1373,10 @@ class BackendController(QObject):
         not kill a game.
         """
         self._closed = True
+        self._stop_connection_monitor()
+        self._offline_pausing.clear()
+        self._offline_paused.clear()
+        self._download_endpoints.clear()
         for profile, (operation, _payload) in list(self._pending.items()):
             # A queued user operation that will now never start: let the page
             # drop its busy state (the app may stay alive behind a running game).
@@ -1250,6 +1425,7 @@ class BackendController(QObject):
             self.launch_ended(profile)
         if notify:
             self.busy.emit(profile, operation, False)
+        self._sync_connection_monitor()
         self._release_waiting()
 
     def _on_worker_finished(self, profile: str, worker: BackendWorker) -> None:
@@ -1276,7 +1452,11 @@ class BackendController(QObject):
             return
         self._pausing.discard(profile)
         self._requeue.discard(profile)
+        self._offline_pausing.discard(profile)
+        self._offline_paused.discard(profile)
+        self._download_endpoints.pop(profile, None)
         self._finish(profile, operation, worker)
+        self._sync_connection_monitor()
         self.succeeded.emit(profile, operation, code)
 
     def _on_failed(self, profile: str, operation: str, message: str, worker) -> None:
@@ -1284,7 +1464,11 @@ class BackendController(QObject):
             return
         self._pausing.discard(profile)
         self._requeue.discard(profile)
+        self._offline_pausing.discard(profile)
+        self._offline_paused.discard(profile)
+        self._download_endpoints.pop(profile, None)
         self._finish(profile, operation, worker)
+        self._sync_connection_monitor()
         self.failed.emit(profile, operation, message)
 
     def _on_cancelled(self, profile: str, operation: str, worker) -> None:
@@ -1295,18 +1479,32 @@ class BackendController(QObject):
             if profile in self._requeue:
                 # Paused to let another install go first: back to the front of the line.
                 self._requeue.discard(profile)
+                self._offline_pausing.discard(profile)
                 current = self._workers.get(profile) is worker
                 self._finish(profile, operation, worker)
                 if current and not self._closed:
                     self._start_or_wait(profile, operation, getattr(worker, "payload", None))
                     if profile in self._waiting:
                         self._front(profile)
+                self._sync_connection_monitor()
                 return
+            offline = profile in self._offline_pausing
+            self._offline_pausing.discard(profile)
+            if offline:
+                self._offline_paused.add(profile)
+            else:
+                self._offline_paused.discard(profile)
+                self._download_endpoints.pop(profile, None)
             self._paused[profile] = (operation, getattr(worker, "payload", None))
             self._finish(profile, operation, worker)
+            self._sync_connection_monitor()
             self.paused.emit(profile, operation)
             return
+        self._offline_pausing.discard(profile)
+        self._offline_paused.discard(profile)
+        self._download_endpoints.pop(profile, None)
         self._finish(profile, operation, worker)
+        self._sync_connection_monitor()
         self.cancelled.emit(profile, operation)
 
 

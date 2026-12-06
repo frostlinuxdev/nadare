@@ -192,7 +192,7 @@ def _legacy(backend, version: str = "2.0", checked_at: int | None = None) -> Non
 def _zzz(tmp_path, monkeypatch, pkg: sophon.SophonPackage):
     plan = dd.Plan("zzz", "3.4.0", exe="ZenlessZoneZero.exe", sophon=(pkg,))
     monkeypatch.setattr(
-        direct.ZenlessBackend, "predownload_factory", staticmethod(lambda f=None: plan)
+        direct.ZenlessBackend, "predownload_factory", staticmethod(lambda f=None, **_: plan)
     )
     backend = direct.ZenlessBackend(
         make_context(tmp_path, "direct-zzz", {"prefix": str(tmp_path / "p")})

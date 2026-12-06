@@ -859,20 +859,6 @@ def _write_atomic(path: Path, text: str) -> None:
     atomicfile.write(path, text, follow_symlink=True, sync_dir=True)
 
 
-def _sync_folder(folder: Path) -> None:
-    """Flush a folder's entries (best effort: some filesystems cannot open a folder)."""
-    try:
-        fd = os.open(folder, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
 def _dated_backup(path: Path, today: str | None) -> Path:
     """Copy ``path`` to a dated name nobody else has: the name is claimed atomically."""
     stamp = today or date.today().isoformat()

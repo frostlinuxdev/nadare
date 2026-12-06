@@ -15,6 +15,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from ..core import maintenance
 from ..core.news import NewsError, NewsResult, http_get_json
 
 API = "https://webapi.browndust2.com/api/notices?locale=en-us&page=0&limit=12"
@@ -72,17 +73,21 @@ def fetch_bd2_news(get_json: Callable[..., Any] | None = None) -> NewsResult:
         title = str(raw.get("subject") or "").strip()
         if not news_id or not title:
             continue
-        items.append(
-            {
-                "id": news_id,
-                "title": title,
-                "summary": str(raw.get("contentPreview") or "").strip(),
-                "category": _category(raw.get("category")),
-                "published_at": _published_at(raw.get("publishedAt")),
-                "image": None,
-                "url": ARTICLE.format(id=news_id),
-            }
+        item = {
+            "id": news_id,
+            "title": title,
+            "summary": str(raw.get("contentPreview") or "").strip(),
+            "category": _category(raw.get("category")),
+            "published_at": _published_at(raw.get("publishedAt")),
+            "image": None,
+            "url": ARTICLE.format(id=news_id),
+        }
+        window = maintenance.parse_bd2(
+            title, str(raw.get("category") or ""), item["summary"], item["published_at"]
         )
+        if window is not None:  # a maintenance notice (#2155)
+            item["maintenance"] = window.to_dict()
+        items.append(item)
     items.sort(key=lambda item: item["published_at"], reverse=True)
 
     seen: set[str] = set()
