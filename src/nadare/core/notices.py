@@ -18,12 +18,34 @@ The same document can turn an external translation tool off (#2060)::
     {"external_tools": {"cpdd-en": {"enabled": false, "reason": "..."}}}
 
 Builds that predate it read only ``notices`` and ignore the field. See :func:`tool_switches`.
+
+Filters (every one a notice carries must hold; a notice without filters is for everyone):
+
+- ``below``: running versions older than this; ``above``: this version and newer (#2379).
+  Both use :func:`nadare.core.updatecheck.version_key`, so together they make a range.
+- ``kinds``: users who have one of these game kinds.
+- ``packaging``: ``"flatpak"`` and/or ``"appimage"``; how this Nadare was installed (#2379).
+  A run from source or pip is neither, so it never matches.
+
+IMPORTANT for whoever writes the feed: builds ignore fields they do not know, so an old build
+shows a notice to EVERYONE when it does not know the filter that was meant to narrow it.
+Every notice that uses ``above``, ``packaging`` or any filter added later must list them in
+``requires``::
+
+    {"id": "fp-32bit", "text": "...", "above": "0.1.0b34", "packaging": ["flatpak"],
+     "requires": ["above", "packaging"]}
+
+A build drops a notice whose ``requires`` names a filter it does not support
+(:data:`SUPPORTED_FILTERS`). Builds before #2379 do not know ``requires`` either, so a narrowed
+notice can still reach those; pair it with ``above`` to say so plainly in the text, or accept it.
+Add a new filter's name to :data:`SUPPORTED_FILTERS` in the same change that applies it.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import Callable, Iterable
@@ -32,7 +54,7 @@ from datetime import date
 from typing import Any
 from urllib.parse import urlparse
 
-from . import atomicfile, download, hosting, paths, updatecheck
+from . import atomicfile, download, hosting, paths, sandbox, updatecheck
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +73,9 @@ SEVERITIES = ("info", "warn", "block")  # least to most severe
 _ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _KIND_RE = re.compile(r"[a-z0-9-]{1,48}")
 _LINK_HOSTS = ("github.com", "frostlinuxdev.github.io")
+PACKAGINGS = ("flatpak", "appimage")
+#: The filters :func:`applies` knows; a notice whose ``requires`` names another is dropped.
+SUPPORTED_FILTERS = ("below", "kinds", "above", "packaging")
 
 
 @dataclass(frozen=True)
@@ -62,6 +87,37 @@ class Notice:
     below: str | None = None  # applies to running versions older than this
     kinds: tuple[str, ...] = ()  # applies to users who have one of these game kinds
     added: str | None = None  # the date the index recorded, when it records one
+    above: str | None = None  # applies to running versions at or past this (#2379)
+    packaging: tuple[str, ...] = ()  # applies to these installs only, see :func:`running_packaging`
+
+
+def running_packaging() -> str:
+    """How this Nadare runs: ``"flatpak"``, ``"appimage"``, or ``""`` (source, pip, other)."""
+    if sandbox.in_flatpak():
+        return "flatpak"
+    if os.environ.get("APPIMAGE"):
+        return "appimage"
+    return ""
+
+
+def _names(value: Any, allowed: Iterable[str] | None = None) -> tuple[str, ...] | None:
+    """A short list of names (only ``allowed`` ones when given), or None when malformed."""
+    if not isinstance(value, list) or len(value) > 20:
+        return None
+    if not all(isinstance(x, str) and _KIND_RE.fullmatch(x) for x in value):
+        return None
+    if allowed is not None and not set(value) <= set(allowed):
+        return None
+    return tuple(value)
+
+
+def _version(raw: dict, key: str) -> tuple[bool, str | None]:
+    value = raw.get(key)
+    if value is None:
+        return True, None
+    if not isinstance(value, str) or updatecheck.version_key(value) is None:
+        return False, None
+    return True, value
 
 
 def feed_url() -> str:
@@ -117,17 +173,29 @@ def _one(raw: Any, feed: str) -> Notice | None:
     severity = raw.get("severity", "info")
     if not text or severity not in SEVERITIES:
         return None
-    below = raw.get("below")
-    if below is not None and (not isinstance(below, str) or updatecheck.version_key(below) is None):
+    # A filter this build does not support: skip, never show to everyone (#2379).
+    requires = _names(raw.get("requires", []))
+    if requires is None or not set(requires) <= set(SUPPORTED_FILTERS):
         return None
-    kinds = raw.get("kinds", [])
-    if not isinstance(kinds, list) or len(kinds) > 20:
+    good_below, below = _version(raw, "below")
+    good_above, above = _version(raw, "above")
+    if not (good_below and good_above):
         return None
-    if not all(isinstance(k, str) and _KIND_RE.fullmatch(k) for k in kinds):
+    kinds = _names(raw.get("kinds", []))
+    packagings = _names(raw.get("packaging", []), PACKAGINGS)
+    if kinds is None or packagings is None:
         return None
     added = _added(raw.get("added", raw.get("added_at")))
     return Notice(
-        nid, text, severity, _link(raw.get("link"), feed), below, tuple(kinds), added
+        nid,
+        text,
+        severity,
+        _link(raw.get("link"), feed),
+        below,
+        kinds,
+        added,
+        above,
+        packagings,
     )
 
 
@@ -183,11 +251,28 @@ def cached_document(url: str | None = None) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
-def applies(item: Notice, running: str, installed_kinds: Iterable[str]) -> bool:
-    """Whether ``item`` targets this install (every rule it carries must hold)."""
+def applies(
+    item: Notice,
+    running: str,
+    installed_kinds: Iterable[str],
+    *,
+    packaging: str | None = None,
+) -> bool:
+    """Whether ``item`` targets this install (every rule it carries must hold).
+
+    ``packaging`` defaults to the running Nadare's own (:func:`running_packaging`).
+    """
     if item.below is not None:
         have, limit = updatecheck.version_key(running), updatecheck.version_key(item.below)
         if have is None or limit is None or not have < limit:
+            return False
+    if item.above is not None:
+        have, start = updatecheck.version_key(running), updatecheck.version_key(item.above)
+        if have is None or start is None or have < start:
+            return False
+    if item.packaging:
+        package = running_packaging() if packaging is None else packaging
+        if package not in item.packaging:
             return False
     if item.kinds and not set(item.kinds) & set(installed_kinds):
         return False
@@ -313,5 +398,6 @@ __all__ = [
     "load",
     "parse",
     "pick",
+    "running_packaging",
     "tool_switches",
 ]

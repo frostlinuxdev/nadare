@@ -39,6 +39,7 @@ def test_failed_launch_history_write_error_does_not_escape_gui_handler(
         library=SimpleNamespace(refresh=lambda profiles: refreshed.append(dict(profiles["wuwa"]))),
         _finish_launch_sheet=lambda name: finished.append(name),
         _mark_status_error=lambda name, message: errors.append(message),
+        _reshow_graphics_banner=lambda message: None,  # #2379: the window has it
         _current_profile="",
     )
 

@@ -15,13 +15,17 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import process, sandbox
+from . import atomicfile, paths, process, sandbox
 
 ROOT = Path("/")
 
 #: The Freedesktop runtime branch the Flatpak manifest uses; the 32-bit extensions must match it
 #: (#2309: a test keeps this equal to the manifest's ``runtime-version``).
 RUNTIME_BRANCH = "26.08"
+
+#: Set in the Nadare that the automatic install restarted (#2379). That start never installs and
+#: restarts by itself again, so packages that still do not show up cannot cause a restart loop.
+AUTO_RESTART_ENV = "NADARE_GRAPHICS_AUTO_RESTARTED"
 
 _VERSION = re.compile(r"Kernel Module.*?(\d+\.\d+(?:\.\d+)?)")
 
@@ -219,6 +223,35 @@ def install_missing(
     return True, "Installed. Restart Nadare to use the new graphics packages."
 
 
+#: The packages the automatic install at start has already handled (#2379). ``flatpak install``
+#: exits 0 for packages that are already there, so a check that keeps reporting them missing
+#: would otherwise install nothing and restart Nadare on every start.
+AUTO_STAMP_NAME = "flatpak-graphics-auto-installed"
+
+
+def auto_stamp_path() -> Path:
+    return paths.state_dir() / AUTO_STAMP_NAME
+
+
+def auto_install_done(refs: tuple[str, ...]) -> bool:
+    """True when the automatic install already handled exactly these packages."""
+    try:
+        text = auto_stamp_path().read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return set(text.split()) == set(refs)
+
+
+def remember_auto_install(refs: tuple[str, ...]) -> None:
+    """Record that the automatic install handled ``refs``; never raises."""
+    try:
+        atomicfile.write(
+            auto_stamp_path(), "".join(f"{ref}\n" for ref in sorted(refs)), make_parent=True
+        )
+    except OSError:
+        pass
+
+
 def problem() -> GlCheck | None:
     """Return the graphics problem inside the Flatpak, otherwise None."""
     try:
@@ -238,16 +271,19 @@ _RESTART_SCRIPT = (
 )
 
 
-def restart_argv(socket: str) -> list[str]:
+def restart_argv(socket: str, *, auto: bool = False) -> list[str]:
     """The command that starts a fresh Nadare once this one has quit.
 
     Flatpak mounts its graphics packages when an instance starts, so a child inside this
     sandbox would still miss the new ones. The portal (``flatpak-spawn`` without ``--host``)
     starts a new instance of the app instead; ``--latest-version`` picks up an app update too.
+    ``auto`` marks a restart nobody asked for with :data:`AUTO_RESTART_ENV` (#2379).
     """
+    marker = [f"--env={AUTO_RESTART_ENV}=1"] if auto else []
     return [
         "flatpak-spawn",
         "--latest-version",
+        *marker,
         "/bin/sh",
         "-c",
         _RESTART_SCRIPT,
@@ -256,11 +292,11 @@ def restart_argv(socket: str) -> list[str]:
     ]
 
 
-def restart_nadare(socket: str, *, popen=subprocess.Popen) -> bool:
+def restart_nadare(socket: str, *, auto: bool = False, popen=subprocess.Popen) -> bool:
     """Start the fresh Nadare in the background; the caller quits right after. Never raises."""
     try:
         popen(  # noqa: S603 - fixed argv built above
-            restart_argv(socket),
+            restart_argv(socket, auto=auto),
             env=process.child_environ(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -298,6 +334,11 @@ def guard_launch(backend) -> None:
 
 
 __all__ = [
+    "AUTO_STAMP_NAME",
+    "auto_install_done",
+    "auto_stamp_path",
+    "remember_auto_install",
+    "AUTO_RESTART_ENV",
     "ROOT",
     "GlCheck",
     "check",

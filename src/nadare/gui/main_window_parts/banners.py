@@ -8,6 +8,7 @@ Split out of :mod:`nadare.gui.main_window`; the code is unchanged.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from typing import Any
 
@@ -20,7 +21,9 @@ from PyQt6.QtGui import QDesktopServices, QGuiApplication
 from ... import __version__
 from ...core import (
     flatpakgl,
+    sandbox,
 )
+from ..i18n import tr
 
 log = logging.getLogger("nadare.gui.main_window")
 
@@ -45,6 +48,44 @@ class BannersMixin:
         self._graphics_refs = found.refs
         text, action = shown
         self.graphics_banner.show_message(text, action)
+
+    def _auto_install_graphics(self) -> None:
+        """Install the missing packages at start, unasked, then restart (#2379).
+
+        Flatpak looks for an app's extensions only in the app's own remote, so an update never
+        brings the 32-bit parts from Flathub. One attempt per start, never after an automatic
+        restart (no loop); a failure leaves the usual Install / Try again banner.
+        """
+        if not self._graphics_refs or os.environ.get(flatpakgl.AUTO_RESTART_ENV):
+            return
+        if not sandbox.in_flatpak():
+            return
+        if flatpakgl.auto_install_done(self._graphics_refs):
+            return  # already installed once for these packages: the banner's button stays
+        self._graphics_auto = True
+        self._graphics_auto_refs = self._graphics_refs
+        self.graphics_banner.show_message(
+            "Installing the missing graphics packages. Nadare restarts by itself when they "
+            "are ready.",
+            "Installing…",
+        )
+        self._install_graphics()
+        if not self._installing_graphics:
+            self._graphics_auto = False
+
+    def _reshow_graphics_banner(self, message: str) -> None:
+        """Show the graphics banner again after Play was refused for it, even after Later.
+
+        The refusal says the Install button is on the banner (#2379); ``message`` is the failed
+        launch's text, which carries the problem's summary when the graphics check refused.
+        """
+        found = flatpakgl.problem()
+        if found is None or found.ok or found.summary not in message:
+            return
+        if self.graphics_banner.message_label.text():
+            self.graphics_banner.setVisible(True)  # keep Installing… / Try again / Restart
+        else:
+            self._show_graphics_banner()
 
     def _on_graphics_action(self) -> None:
         if self._graphics_restart:
@@ -90,11 +131,31 @@ class BannersMixin:
         else:
             # Keep the refs: a brand-new driver may only be waiting for Flathub.
             button.setText("Try again")
+        auto, self._graphics_auto = self._graphics_auto, False
+        if not (ok and auto):
+            return
+        flatpakgl.remember_auto_install(self._graphics_auto_refs)
+        if self._graphics_restart_blocked():
+            # Never restart under a running game, install or removal: the button waits.
+            self.graphics_banner.message_label.setText(
+                tr(
+                    "The graphics packages are installed. Press Restart Nadare when your game "
+                    "or install has finished."
+                )
+            )
+            self.graphics_banner.setVisible(True)
+            return
+        self._restart_for_graphics(auto=True)
 
-    def _restart_for_graphics(self) -> None:
-        """Quit and start a fresh Flatpak instance, unless a game or an install runs."""
+    def _graphics_restart_blocked(self) -> bool:
         removing = any(operation == "remove" for operation in self._busy.values())
-        if self.controller.mutating_profiles() or self.controller.launching_profiles() or removing:
+        return bool(
+            self.controller.mutating_profiles() or self.controller.launching_profiles() or removing
+        )
+
+    def _restart_for_graphics(self, *, auto: bool = False) -> None:
+        """Quit and start a fresh Flatpak instance, unless a game or an install runs."""
+        if self._graphics_restart_blocked():
             self._inform_busy_restart()
             return
         if not self._close_window_for_update():
@@ -102,7 +163,7 @@ class BannersMixin:
         from .. import single_instance
 
         socket = str(single_instance._socket_path(single_instance.server_name()))
-        if not flatpakgl.restart_nadare(socket):
+        if not flatpakgl.restart_nadare(socket, auto=auto):
             log.warning("graphics restart: the portal could not start a new Nadare")
         self._quit_app()
 

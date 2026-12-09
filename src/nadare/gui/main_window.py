@@ -235,6 +235,8 @@ class MainWindow(
         self._graphics_refs: tuple[str, ...] = ()
         self._installing_graphics = False
         self._graphics_restart = False
+        self._graphics_auto = False
+        self._graphics_auto_refs: tuple[str, ...] = ()
         self._settings_return = ""  # the game page Settings was opened from, if any
         self._runner_update_profile = ""  # the game a critical runner offer opens
         self._operations = OperationPresentation()
@@ -344,6 +346,7 @@ class MainWindow(
         self.spare_copies_ready.connect(self._offer_spare_copies)
         self.spare_copies_done.connect(self._spare_copies_finished)
         self.graphics_installed.connect(self._graphics_install_finished)
+        self._auto_install_graphics()  # once per start, after the signal above (#2379)
         self.sandbox_ready_known.connect(self._sandbox_probe_answered)
         self._sandbox_probe_running = False
         #: The background probe's answer, used when the cache cannot answer (never re-probed in a

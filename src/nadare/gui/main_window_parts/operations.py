@@ -577,6 +577,8 @@ class OperationsMixin:
             self.library.refresh(self.config.profiles)
         self._finish_launch_sheet(profile)
         self._mark_status_error(profile, message)
+        # A refusal for missing graphics packages points at the banner: show it again (#2379).
+        self._reshow_graphics_banner(message)
         if profile == self._current_profile:
             self.game.step_label.setText("")
 

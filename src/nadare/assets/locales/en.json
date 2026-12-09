@@ -256,5 +256,6 @@
   "Check again": "Check again",
   "I removed it: Install again": "I removed it: Install again",
   "Game folder": "Game folder",
-  "Could not save config: {error}": "Could not save config: {error}"
+  "Could not save config: {error}": "Could not save config: {error}",
+  "The graphics packages are installed. Press Restart Nadare when your game or install has finished.": "The graphics packages are installed. Press Restart Nadare when your game or install has finished."
 }
