@@ -1059,12 +1059,54 @@ def _log_mirror_switch(
     emitter(emit)(Event("log", message))
 
 
+def _result_matches_hashes(result: download_module.DownloadResult, rf: RemoteFile) -> bool:
+    """Whether ``result`` already carries matching digests for every hash ``rf`` declares."""
+    if rf.md5 and (not result.md5 or result.md5.lower() != rf.md5.lower()):
+        return False
+    if rf.crc32 and (not result.crc32 or result.crc32.upper() != rf.crc32.upper()):
+        return False
+    if rf.crc64 is not None and result.crc64 != rf.crc64:
+        return False
+    return True
+
+
+def _trusted_matches(rf: RemoteFile, entry: Mapping[str, Any] | None) -> bool:
+    """Whether a previously recorded file entry proves ``rf`` unchanged since the last sync.
+
+    Requires matching size and every hash ``rf`` declares (size alone is never enough, #2281)."""
+    if not isinstance(entry, Mapping) or rf.size is None or not _declares_hash(rf):
+        return False
+    size = entry.get("size")
+    if isinstance(size, bool) or not isinstance(size, int) or size != rf.size:
+        return False
+    if rf.md5:
+        rec_md5 = entry.get("md5")
+        if not isinstance(rec_md5, str) or rec_md5.lower() != rf.md5.lower():
+            return False
+    if rf.crc64 is not None:
+        rec_crc64 = entry.get("crc64")
+        if isinstance(rec_crc64, bool) or not isinstance(rec_crc64, int) or rec_crc64 != rf.crc64:
+            return False
+    if rf.sha256:
+        rec_sha = entry.get("sha256")
+        if not isinstance(rec_sha, str) or rec_sha.lower() != rf.sha256.lower():
+            return False
+    if rf.crc32:
+        rec_crc32 = entry.get("crc32")
+        if not isinstance(rec_crc32, str) or rec_crc32.upper() != rf.crc32.upper():
+            return False
+    return True
+
+
 def _download_with_mirrors(
     rf: RemoteFile,
     destination: Path,
     *,
     expected_size: int | None,
     expected_sha256: str | None,
+    expected_md5: str | None = None,
+    expected_crc32: str | None = None,
+    expected_crc64: int | None = None,
     emit: Emitter | None,
     cancel: Cancel | None,
     pool: download_module.HttpClientPool | None,
@@ -1073,6 +1115,13 @@ def _download_with_mirrors(
 ) -> Any:
     urls = _candidate_urls(rf)
     headers = dict(rf.headers)
+    extra = dict(dl_extra)
+    if expected_md5:
+        extra["expected_md5"] = expected_md5
+    if expected_crc32:
+        extra["expected_crc32"] = expected_crc32
+    if expected_crc64 is not None:
+        extra["expected_crc64"] = expected_crc64
     for index, url in enumerate(urls):
         if cancel is not None:
             cancel.raise_if_cancelled()
@@ -1088,7 +1137,7 @@ def _download_with_mirrors(
                 resume=True,
                 pool=pool,
                 redirect_allowed=redirect_allowed,
-                **dl_extra,
+                **extra,
             )
         except DownloadError as exc:
             if index + 1 >= len(urls) or not _should_try_mirror(exc):
@@ -1531,6 +1580,9 @@ def _download_remote(
             destination,
             expected_size=size,
             expected_sha256=rf.sha256,
+            expected_md5=rf.md5,
+            expected_crc32=rf.crc32,
+            expected_crc64=rf.crc64,
             emit=emit,
             cancel=cancel,
             pool=pool,
@@ -1538,15 +1590,10 @@ def _download_remote(
             dl_extra=dl_extra,
         )
         if rf.md5 or rf.crc32 or rf.crc64 is not None:
-            if (
-                rf.md5
-                and not rf.crc32
-                and rf.crc64 is None
-                and isinstance(result, download_module.DownloadResult)
-                and result.md5
+            if isinstance(result, download_module.DownloadResult) and _result_matches_hashes(
+                result, rf
             ):
-                if result.md5.lower() != rf.md5.lower():
-                    raise DirectError(f"hash mismatch for {rf.path}")
+                pass
             elif not _verify_remote(destination, rf):
                 raise DirectError(f"hash mismatch for {rf.path}")
         if preserve_existing:
@@ -2180,14 +2227,14 @@ def _unwrap(
 
 
 def _write_record(record_path: Path, record: Mapping[str, Any]) -> None:
-    """Atomically replace one ``.done`` record with ``record``."""
-    record_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = record_path.with_name(f"{record_path.name}.tmp")
-    temporary.unlink(missing_ok=True)
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(record))
-    os.replace(temporary, record_path)
+    """Atomically and durably replace one ``.done`` record with ``record``.
+
+    A unique temp file, fsync and a folder sync: a power loss must not leave an empty receipt
+    (#2322). A link at the record's name is replaced, never followed.
+    """
+    atomicfile.write(
+        record_path, json.dumps(record), mode=0o644, make_parent=True, sync_dir=True
+    )
 
 
 def _next_apply_sequence(dest: Path) -> int:
@@ -4530,14 +4577,20 @@ def plan_missing(
     check_workers: int | None = None,
     cancel: Cancel | None = None,
     progress: Callable[[int, int], None] | None = None,
+    byte_progress: Callable[[int, int], None] | None = None,
+    trusted: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[list[RemoteFile], list[Archive]]:
     """What :func:`sync` would still fetch: files that are absent or whose size/hash
     differ, and archives with no ``.done`` record for this plan's version.
 
     ``verify=False`` compares sizes only: right after a sync that already hashed every file.
+    ``trusted`` is an optional ``{safe_path: {size, md5|crc64}}`` record from a complete prior
+    sync: a file whose manifest size and hash(es) equal the record and whose size on disk matches
+    skips hashing (#2281).
     File checks run in bounded batches; the returned missing-file list keeps plan order.
     ``progress(checked, total)`` is called now and then while files are checked, and once
-    at the end.
+    at the end. ``byte_progress(checked_bytes, total_bytes)`` is the same, weighted by the
+    files' manifest sizes, for a bar that does not stall on one large file (#2281).
     """
     root = Path(dest)
     workers = min(
@@ -4547,28 +4600,34 @@ def plan_missing(
     )
 
     def needs_download(rf: RemoteFile) -> bool:
-        return not _verify_remote(
-            root / safe_relative_path(rf.path), rf, hashes=verify, cancel=cancel
-        )
+        safe = safe_relative_path(rf.path)
+        trust = bool(verify and trusted and _trusted_matches(rf, trusted.get(safe)))
+        return not _verify_remote(root / safe, rf, hashes=(verify and not trust), cancel=cancel)
 
     total = len(plan.files)
+    total_bytes = sum(max(0, rf.size or 0) for rf in plan.files)
+    checked_bytes = 0
     last_report = float("-inf")
 
-    def report(checked: int) -> None:
-        nonlocal last_report
-        if progress is None:
+    def report(checked: int, done: Sequence[RemoteFile]) -> None:
+        nonlocal last_report, checked_bytes
+        checked_bytes += sum(max(0, rf.size or 0) for rf in done)
+        if progress is None and byte_progress is None:
             return
         now = time.monotonic()
         if checked >= total or now - last_report >= _CHECK_PROGRESS_INTERVAL:
             last_report = now
-            progress(checked, total)
+            if progress is not None:
+                progress(checked, total)
+            if byte_progress is not None:
+                byte_progress(checked_bytes, total_bytes)
 
     files: list[RemoteFile] = []
     if workers == 1:
         for index, rf in enumerate(plan.files, 1):
             if needs_download(rf):
                 files.append(rf)
-            report(index)
+            report(index, (rf,))
     else:
         # Executor.map preserves input order but eagerly submits its inputs in
         # Python 3.12. Submit only one capped batch at a time to bound queued
@@ -4580,7 +4639,7 @@ def plan_missing(
                 batch = plan.files[offset : offset + workers]
                 results = pool.map(needs_download, batch)
                 files.extend(rf for rf, missing in zip(batch, results, strict=False) if missing)
-                report(offset + len(batch))
+                report(offset + len(batch), batch)
     archives = [
         archive
         for archive in plan.archives
@@ -4683,6 +4742,44 @@ def _cached_regular(cache: Path | str, rf: RemoteFile) -> Path | None:
     except (OSError, DirectError):
         return None
     return path if stat.S_ISREG(info.st_mode) else None
+
+
+def _loose_space_needed(
+    missing: Sequence[RemoteFile], root: Path, chunk_cache: Path | None, *, workers: int
+) -> int:
+    """Bytes the loose-file phase of a sync adds to the disk at its peak (#2281).
+
+    A new file needs what its ``.part`` does not hold yet; a replaced file needs only its
+    growth, but keeps the old copy until the new one is in place, so the largest ``workers``
+    replacements are counted whole as well, and so is the largest ``workers`` ranged joins'
+    extra span (:func:`download.join_room`). A predownloaded file moves out of the cache and
+    needs nothing.
+    """
+    needed = 0
+    replaced: list[int] = []
+    joins: list[int] = []
+    for rf in missing:
+        size = max(0, rf.size or 0)
+        if not size or (chunk_cache is not None and _cached_regular(chunk_cache, rf) is not None):
+            continue
+        joins.append(download_module.join_room(rf.url, size))
+        target = root / safe_relative_path(rf.path)
+        try:
+            old = os.lstat(target)
+        except OSError:
+            old = None
+        if old is not None and stat.S_ISREG(old.st_mode):
+            needed += max(0, size - old.st_size)
+            replaced.append(size)
+            continue
+        try:
+            have = min(size, target.with_name(target.name + ".part").stat().st_size)
+        except OSError:
+            have = 0
+        needed += size - have
+    replaced.sort(reverse=True)
+    joins.sort(reverse=True)
+    return needed + sum(replaced[: max(1, workers)]) + sum(joins[: max(1, workers)])
 
 
 def _take_cached_file(cached: Path, target: Path) -> None:
@@ -5321,6 +5418,7 @@ def sync(
     changed: threading.Event | None = None,
     chunk_cache: Path | None = None,
     lock: bool = True,
+    trusted: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, int]:
     """Install ``plan`` into ``dest``. Returns ``{"downloaded": n, "skipped": m}``
     counting files plus archives. Idempotent: a second run fetches nothing.
@@ -5356,6 +5454,7 @@ def sync(
                 verify=verify,
                 changed=changed,
                 chunk_cache=chunk_cache,
+                trusted=trusted,
             )
 
         # A fresh install's folder may not exist yet: its nearest existing parent is probed.
@@ -5475,6 +5574,7 @@ def _sync(
     verify: bool = True,
     changed: threading.Event | None = None,
     chunk_cache: Path | None = None,
+    trusted: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, int]:
     say = emitter(emit)
     if cancel is not None:
@@ -5497,7 +5597,13 @@ def _sync(
         say(Event("step", f"Checking the files already on disk: {done:,} of {total:,}"))
 
     missing_files, missing_archives = plan_missing(
-        plan, root, verify=verify, check_workers=check_workers, cancel=cancel, progress=checking
+        plan,
+        root,
+        verify=verify,
+        check_workers=check_workers,
+        cancel=cancel,
+        progress=checking,
+        trusted=trusted,
     )
     downloaded = 0
     fetched_bytes = 0
@@ -5505,6 +5611,13 @@ def _sync(
     combined = _CombinedCancel(cancel, stop)
 
     if missing_files:
+        max_workers = max(1, min(workers, MAX_WORKERS))
+        # The whole update, not only each file: a large patch must not stop halfway on a full
+        # disk (#2281). Packs are checked by their own phase (_pack_space_needed).
+        diskspace.check_space(
+            root,
+            _loose_space_needed(missing_files, root, chunk_cache, workers=max_workers),
+        )
         # Only files that do not exist yet need a file entry; a changed one is renamed over.
         diskspace.check_files(
             root,
@@ -5514,7 +5627,6 @@ def _sync(
                 if not os.path.lexists(root / safe_relative_path(rf.path))
             ),
         )
-        max_workers = max(1, min(workers, MAX_WORKERS))
 
         # One keep-alive connection (and one DNS lookup) per worker thread and host, not per
         # file: tens of thousands of lookups a minute trip a resolver's rate limit (#767).

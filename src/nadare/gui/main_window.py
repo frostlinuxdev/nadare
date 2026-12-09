@@ -54,6 +54,7 @@ from ..core import (
     safetycheck,
     selfupdate,
     steamstore,
+    storage,
 )
 from ..core import libraries as core_libraries
 from ..core import runners as core_runners
@@ -129,6 +130,7 @@ from .main_window_parts.shortcuts import ShortcutsMixin, shortcut_state
 from .main_window_parts.store_actions import (
     StoreActionsMixin,
 )
+from .main_window_parts.tray import TrayMixin
 from .main_window_parts.window_state import (
     WindowStateMixin,
     _window_minimum,
@@ -191,6 +193,7 @@ class MainWindow(
     StoreActionsMixin,
     WindowStateMixin,
     PredownloadMixin,
+    TrayMixin,
     QMainWindow,
 ):
     """Nadare's main window."""
@@ -388,6 +391,7 @@ class MainWindow(
         self._status_timer = QTimer(self)
         self._status_timer.setInterval(STATUS_REFRESH_INTERVAL_MS)
         self._status_timer.timeout.connect(self._on_status_timer)
+        self._init_tray()  # #2256
 
     # ---- window activation -------------------------------------------------
     def changeEvent(self, event: QEvent) -> None:
@@ -559,6 +563,7 @@ class MainWindow(
         self.game.language_requested.connect(self._on_language_requested)
         self.game.safety_check_requested.connect(self._run_safety_check)
         self.game.safety_dismissed.connect(self._dismiss_safety)
+        self.game.removed_here_requested.connect(self._mark_removed_here)
         self.game.waiting_crash_reported.connect(self._operations.mark_waiting_crash_shown)
         self.settings.saved.connect(self._on_settings_saved)
         self.settings.notice.connect(lambda _profile, text: self._set_side_status(text))
@@ -1454,6 +1459,21 @@ class MainWindow(
         except OSError:
             log.debug("could not remember the dismissed safety banner", exc_info=True)
 
+    def _mark_removed_here(self, profile: str, path: str) -> None:
+        """The user removed this empty game folder: stop reading it as a lost drive (#2368)."""
+        data = self.config.profiles.get(profile)
+        if isinstance(data, dict) and path:
+            storage.mark_removed_here(data, path)
+            try:
+                self.config.save()
+            except OSError as exc:
+                QMessageBox.critical(
+                    self,
+                    i18n.tr("Game folder"),
+                    i18n.tr("Could not save config: {error}", error=exc),
+                )
+        self._start(profile, "status", silent=True)
+
     def _show_logs(self, profile: str) -> None:
         from .logs_dialog import LogsDialog
 
@@ -1703,6 +1723,7 @@ class MainWindow(
         self._quit_after_games = False
         self._safety_hidden = False
         self._close_requested_by_signal = False
+        self._tray_quitting = False
         if not self._closing:
             self.controller.reopen()
         QApplication.setQuitOnLastWindowClosed(True)
@@ -1710,6 +1731,12 @@ class MainWindow(
         super().showEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        if self._keeps_in_tray():
+            # Only the window goes; downloads, checks and games carry on (#2256).
+            event.ignore()
+            self._save_geometry()
+            self._hide_to_tray()
+            return
         if not self._close_requested_by_signal and not self._confirm_close():
             event.ignore()
             return
@@ -1729,7 +1756,8 @@ class MainWindow(
             QApplication.setQuitOnLastWindowClosed(False)
             event.ignore()
             self.hide()
-            self._notify_still_running()
+            if self._tray is None:  # the tray icon says it otherwise (#2256)
+                self._notify_still_running()
             return
         self._closing = True
         self._cancel_safety_task()
@@ -1737,6 +1765,7 @@ class MainWindow(
             self._runner_prefetch_cancel.cancel()
         self.controller.shutdown()
         self.predownloads.shutdown()
+        self._drop_tray()
         super().closeEvent(event)
 
     def _notify_still_running(self) -> None:

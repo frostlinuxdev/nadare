@@ -19,7 +19,7 @@ GENSHIN_BRANCHES = (
 )
 GENSHIN_BUILD = (
     "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"
-    "?branch=main&package_id=ScSYQBFhu9&password=bDL4JUHL625x"
+    "?branch=main&package_id=ScSYQBFhu9&password=FakePass0002"
 )
 GENSHIN_PRE_BUILD = (
     "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"

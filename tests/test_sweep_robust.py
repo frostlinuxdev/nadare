@@ -160,3 +160,28 @@ def test_malformed_manifest_is_logged_and_replaced(
     )
     assert "manifest has no game_tag" in caplog.text
     assert "game_tag" not in excinfo.value.message
+
+
+def test_a_key_error_inside_a_command_is_not_called_a_missing_profile(
+    tmp_path, monkeypatch, capsys, caplog
+) -> None:
+    """#2322 architecture 4: a KeyError from a backend (a changed API payload) was reported as
+    "no such profile: url" with no traceback."""
+    _, path = _config(tmp_path, "game")
+
+    def broken(*_args, **_kwargs):
+        raise KeyError("url")
+
+    monkeypatch.setattr(app, "_run_backend_command", broken)
+    with caplog.at_level(logging.ERROR):
+        assert app.run_cli(["-c", str(path), "status", "-p", "game"]) == 1
+    err = capsys.readouterr().err
+    assert "no such profile" not in err
+    assert "operation failed" in err
+    assert any(r.exc_info for r in caplog.records)
+
+
+def test_an_unknown_profile_still_says_so(tmp_path, capsys) -> None:
+    _, path = _config(tmp_path, "game")
+    assert app.run_cli(["-c", str(path), "status", "-p", "missing"]) == 1
+    assert "no such profile: missing" in capsys.readouterr().err

@@ -554,6 +554,7 @@ def test_download_omits_before_write_for_download_ranges_when_none(tmp_path, mon
         redirect_allowed,
         pool,
         digests_out=None,
+        hash_algorithms=("sha256", "sha512", "md5"),
     ):
         called.append(True)
         part.write_bytes(body)
@@ -723,8 +724,13 @@ def test_stop_during_stalled_single_pack_multipart_returns_quickly(tmp_path, mon
     assert elapsed < 1.5, f"Stop took {elapsed:.2f}s on stalled single-pack multi-part"
 
 
-def test_stop_during_stalled_ranged_download_returns_quickly(tmp_path, monkeypatch):
-    """Stop on a stalled ranged download closes its pool before waiting for workers."""
+@pytest.mark.parametrize("shared_pool", [False, True], ids=["own-pool", "shared-pool"])
+def test_stop_during_stalled_ranged_download_returns_quickly(tmp_path, monkeypatch, shared_pool):
+    """Stop on a stalled ranged download ends the stalled reads before waiting for workers.
+
+    With a pool the caller owns (a sync's shared pool), the download cannot close the pool,
+    so each worker's own socket has to be shut instead (#1854).
+    """
     total_size = 16384
     stalled = threading.Event()
     release = threading.Event()
@@ -772,6 +778,7 @@ def test_stop_during_stalled_ranged_download_returns_quickly(tmp_path, monkeypat
         time.sleep(0.05)
         cancel.cancel()
 
+    pool = dl.HttpClientPool(4) if shared_pool else None
     threading.Thread(target=stopper, daemon=True).start()
     began = time.monotonic()
     try:
@@ -782,9 +789,12 @@ def test_stop_during_stalled_ranged_download_returns_quickly(tmp_path, monkeypat
                 expected_size=total_size,
                 timeout=4,
                 cancel=cancel,
+                pool=pool,
                 range_workers=2,
             )
     finally:
+        if pool is not None:
+            pool.close()
         release.set()
         httpd.shutdown()
         httpd.server_close()

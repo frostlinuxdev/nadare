@@ -784,3 +784,35 @@ def test_apply_resumes_a_real_work_folder_and_clears_stale_siblings(tmp_path):
     assert first_part.path not in s.downloads
     assert not stale.exists()
     assert not work_dir.exists()
+
+
+def test_every_patched_file_is_on_disk_before_it_replaces_the_live_one(tmp_path, monkeypatch):
+    # #2322: a power cut during an update must not leave live game files empty.
+    import os
+
+    from nadare.core import hpatch
+
+    s = Setup(tmp_path)
+    synced: set[str] = set()
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd):
+        synced.add(os.readlink(f"/proc/self/fd/{fd}"))
+        return real_fsync(fd)
+
+    replaced: list[str] = []
+    unsynced: list[str] = []
+
+    def replace(src, dst, **kw):
+        if s.root in Path(dst).parents and dd.STATE_DIR not in Path(dst).parts:
+            replaced.append(Path(dst).relative_to(s.root).as_posix())
+            if str(src) not in synced:  # collected: the patcher would catch an exception
+                unsynced.append(str(dst))
+        return real_replace(src, dst, **kw)
+
+    for module in (endfieldpatch, hpatch):
+        monkeypatch.setattr(module.os, "fsync", fsync)
+        monkeypatch.setattr(module.os, "replace", replace)
+    s.apply()
+    assert {DIFF, DIFF2, WHOLE} <= set(replaced)
+    assert unsynced == []

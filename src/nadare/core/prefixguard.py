@@ -148,3 +148,47 @@ def explain(path: str | os.PathLike[str], reason: str) -> str:
             "existing Wine prefix."
         )
     return f"{path} is {reason}. Pick a folder inside it instead, for example Nadare/<game>."
+
+
+def _my_uid() -> int:
+    return os.getuid()
+
+
+def _owner_uid(path: Path) -> int | None:
+    try:
+        return path.stat().st_uid
+    except OSError:
+        return None
+
+
+def ownership_hint(path: str | os.PathLike[str]) -> str:
+    """What to do about a prefix that belongs to another user (#2328)."""
+    return (
+        f"The Wine prefix {path} belongs to another user, so Wine refuses to use it. This "
+        "usually happens after a drive is remounted or copied as root. Take it back with:\n"
+        f"  sudo chown -R \"$(id -u):$(id -g)\" '{path}'\n"
+        "or remount the drive so that your user owns it, then try again."
+    )
+
+
+def foreign_owner(prefix: str | os.PathLike[str]) -> Path | None:
+    """The first of ``prefix`` and its Proton ``pfx`` that another user owns, else None.
+
+    A folder that does not exist yet is fine: Wine creates it as the current user.
+    """
+    folder = Path(prefix)
+    mine = _my_uid()
+    for path in (folder, folder / "pfx"):
+        owner = _owner_uid(path)
+        if owner is not None and owner != mine:
+            return path
+    return None
+
+
+def require_owned(prefix: str | os.PathLike[str]) -> None:
+    """Raise a plain BackendError before anything runs in another user's prefix (#2328)."""
+    from .backends import BackendError
+
+    path = foreign_owner(prefix)
+    if path is not None:
+        raise BackendError(ownership_hint(path))

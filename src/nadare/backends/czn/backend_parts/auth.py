@@ -31,8 +31,22 @@ AUTH_MODULE = "nadare.backends.czn.auth"
 #: down). Negative so it never collides with an auth-worker exit code (#2090).
 RESTORE_KEYRING_UNREADABLE = -1
 KEYRING_UNREADABLE_MESSAGE = (
-    "Could not read the saved STOVE login: the system keyring is locked or not running. "
-    "Unlock it (or start your keyring service) and press Launch again."
+    "Could not read the saved STOVE login: the system keyring is locked or not available here. "
+    "Unlock it, or open Nadare once from the desktop so it keeps a copy for shortcuts, then "
+    "press Launch again. Not logged in yet? Log in first."
+)
+#: No Secret Service in this process and no sealed copy: most often nothing was saved yet, else
+#: the login is in a keyring only the desktop session can open (#2283, #2362).
+NO_KEYRING_HERE_MESSAGE = (
+    "No saved STOVE login was found here. Not logged in yet? Log in first. If you logged in "
+    "from the desktop before, the system keyring is not available in this session: open "
+    "Nadare once from the desktop so it keeps a copy for shortcuts, then press Launch again."
+)
+#: No Secret Service here, and the sealed copy did not open: systemd-creds can fail for a moment,
+#: or its key changed (as after a reinstall), when the login has to be made again (#2364, #2366).
+SEALED_UNREADABLE_MESSAGE = (
+    "A saved STOVE login is here, but this system could not open it. Press Launch again; if it "
+    "still does not open (its key changes after a reinstall, for example), log in again."
 )
 NOTHING_SAVED_MESSAGE = (
     "No STOVE login is saved on this device yet. Log in once; Remember me keeps it after that."
@@ -293,6 +307,12 @@ class AuthMixin:
         if self._restore_code == 5:
             raise BackendError(self.TERMS_MESSAGE, 5)
         if self._restore_code == RESTORE_KEYRING_UNREADABLE:
+            store = self._store()
+            if not getattr(store, "keyring_available", True):
+                has_sealed = getattr(store, "has_sealed_copy", None)
+                if has_sealed is not None and has_sealed(self.ctx.name):
+                    raise BackendError(SEALED_UNREADABLE_MESSAGE, 3)
+                raise BackendError(NO_KEYRING_HERE_MESSAGE, 3)
             raise BackendError(KEYRING_UNREADABLE_MESSAGE, 3)
         if self._restore_code > 0:
             # A saved login exists but its refresh failed some other way (maintenance,

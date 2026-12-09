@@ -67,7 +67,7 @@ except Exception:  # pragma: no cover - standalone script use
     diskspace = None  # type: ignore[assignment]
     tls = None  # type: ignore[assignment]
 
-from nadare.core import directdl, hosting
+from nadare.core import atomicfile, directdl, hosting
 from nadare.core.events import Event
 from nadare.core.yostar import ManifestError, safe_relative_path
 
@@ -645,8 +645,7 @@ def _remove_dropped(manifest: dict, version: object) -> None:
 
 def _cache_manifest(manifest: dict) -> None:
     try:
-        MANIFEST_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        MANIFEST_CACHE.write_text(json.dumps(manifest))
+        atomicfile.write(MANIFEST_CACHE, json.dumps(manifest), make_parent=True)  # #2322
     except OSError:
         pass  # verify just reports "not checked"
 

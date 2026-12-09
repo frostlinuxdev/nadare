@@ -17,11 +17,13 @@ from pathlib import Path
 import pytest
 from _backend_helpers import make_context
 from _httpserver import Server
+from _squashfs_helpers import FIRST, NEXT, fake_appimage
 
-from nadare.core import backends, removal, storecatalog
+from nadare.core import backends, download, removal, squashfs, storecatalog
 from nadare.core import directkinds as dk
 from nadare.core.backends import BackendError
 from nadare.core.download import IntegrityError
+from nadare.core.events import Cancelled
 from nadare.core.sources import osu as osu_source
 from nadare.gui import add_game
 
@@ -220,15 +222,59 @@ def test_a_wrong_checksum_fails_and_leaves_no_file(osu, monkeypatch):
     try:
         release = _release(url=server.url + "/osu.AppImage", size=len(body), sha256="0" * 64)
         monkeypatch.setattr(osu_source, "resolve", lambda: release)
-        with pytest.raises(IntegrityError):
+        with pytest.raises(BackendError) as caught:
             osu.install()
     finally:
         server.close()
+    assert isinstance(caught.value.__cause__, IntegrityError)
 
     path = osu.install_dir() / "osu.AppImage"
     assert not path.exists()
     assert not path.with_name(path.name + ".part").exists()
     assert osu.status().state == "not_installed"
+
+
+def test_a_failed_release_lookup_is_a_backend_error(osu, monkeypatch):
+    """Offline or a GitHub error is reported as a clean failure, not a crash (#2322 arch 11)."""
+
+    def offline():
+        raise OSError("no network")
+
+    monkeypatch.setattr(osu_source, "resolve", offline)
+    with pytest.raises(BackendError, match="no network"):
+        osu.install()
+
+    def refused():
+        raise osu_source.DirectError("osu!: release 1 lists no files")
+
+    monkeypatch.setattr(osu_source, "resolve", refused)
+    with pytest.raises(BackendError, match="lists no files"):
+        osu.install()
+
+
+def test_a_failed_download_is_a_backend_error(osu, monkeypatch):
+    release = _release(url="http://127.0.0.1:9/osu.AppImage", size=10, sha256="0" * 64)
+    monkeypatch.setattr(osu_source, "resolve", lambda: release)
+
+    def broken(*a, **k):
+        raise download.HTTPStatusError("HTTP 403", status=403)
+
+    monkeypatch.setattr(download, "download", broken)
+    with pytest.raises(BackendError) as caught:
+        osu.install()
+    assert isinstance(caught.value.__cause__, download.HTTPStatusError)
+
+
+def test_cancelling_the_install_stays_a_cancel(osu, monkeypatch):
+    release = _release(url="http://127.0.0.1:9/osu.AppImage", size=10, sha256="0" * 64)
+    monkeypatch.setattr(osu_source, "resolve", lambda: release)
+
+    def cancelled(*a, **k):
+        raise Cancelled()
+
+    monkeypatch.setattr(download, "download", cancelled)
+    with pytest.raises(Cancelled):
+        osu.install()
 
 
 def test_launch_runs_the_appimage_itself(osu, monkeypatch):
@@ -316,34 +362,23 @@ def test_only_the_osu_nadare_installed_counts_as_running(osu, fake_proc, tmp_pat
     assert sorted(osu.game_pids()()) == [20, 21]
 
 
-def _fake_appimage(path: Path, version: str, counter: Path) -> None:
-    """A stand-in AppImage that answers ``--appimage-extract`` like the real one."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        "#!/bin/sh\n"
-        'if [ "$1" = --appimage-extract ]; then\n'
-        "  mkdir -p squashfs-root/usr/bin\n"
-        f"  printf '<package><metadata><version>{version}</version></metadata></package>'"
-        " > squashfs-root/usr/bin/sq.version\n"
-        f"  echo x >> '{counter}'\n"
-        "fi\n",
-        encoding="utf-8",
-    )
-    path.chmod(0o755)
-
-
-def test_status_names_the_version_inside_the_appimage(osu, tmp_path):
-    counter = tmp_path / "extracts"
-    path = osu.install_dir() / "osu.AppImage"
-    _fake_appimage(path, STABLE, counter)
-    assert osu.status().version == STABLE
+def test_status_names_the_version_inside_the_appimage(osu, monkeypatch):
+    reads = []
+    real = squashfs.read_member
+    monkeypatch.setattr(squashfs, "read_member", lambda *a, **k: reads.append(a) or real(*a, **k))
+    path = fake_appimage(osu.install_dir() / "osu.AppImage")
+    assert osu.status().version == FIRST
     # Read once per file: the page refreshes status often.
-    assert osu.status().version == STABLE
-    assert counter.read_text().count("x") == 1
+    assert osu.status().version == FIRST
+    assert len(reads) == 1
     # osu! replaced its own file when it updated: the new version is read again.
-    _fake_appimage(path, "2026.1201.0-lazer", counter)
-    assert osu.status().version == "2026.1201.0-lazer"
-    assert not list(osu.install_dir().glob("squashfs-root*"))
+    fake_appimage(path, "gzip-next")
+    assert osu.status().version == NEXT
+    assert len(reads) == 2
+    assert sorted(p.name for p in osu.install_dir().iterdir()) == [
+        ".osu-version.json",
+        "osu.AppImage",
+    ]
 
 
 def test_a_version_that_cannot_be_read_is_left_out(osu):

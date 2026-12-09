@@ -156,3 +156,35 @@ def test_a_copy_that_cannot_be_fully_removed_keeps_the_journal(tmp_path, monkeyp
     notes = importmove.finish_interrupted(Config.load(cfg.path))
     assert move.journal.exists() and install.is_dir()
     assert notes and "could not remove" in notes[0]
+
+
+def test_a_rollback_that_leaves_part_of_the_copy_keeps_the_journal(
+    tmp_path, monkeypatch, cross_disk
+):
+    """#2322: a failed run whose rollback could not remove the whole copy must not forget it."""
+    cfg, library, install, _ = _setup(tmp_path)
+    monkeypatch.setattr(relocate, "_same_device", lambda src, dst: False)
+    move = importmove.plan(cfg, "g", library)
+    real = relocate.move_tree
+    calls = []
+
+    def failing(src, dst, **kwargs):
+        calls.append(src)
+        if len(calls) == 2:
+            raise relocate.RelocateError("disk full")
+        return real(src, dst, **kwargs)
+
+    from nadare.core import removal
+
+    real_rm = removal._rmtree_safely
+
+    def partly(path, keep=()):
+        outcome = real_rm(path, keep)
+        outcome.leftovers.append((path / "stuck", OSError("busy")))
+        return outcome
+
+    monkeypatch.setattr(relocate, "move_tree", failing)
+    monkeypatch.setattr(removal, "_rmtree_safely", partly)
+    with pytest.raises(relocate.RelocateError):
+        importmove.run(move)
+    assert move.journal.exists() and install.is_dir()

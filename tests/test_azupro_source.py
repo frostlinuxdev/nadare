@@ -721,10 +721,14 @@ def test_azupro_install_and_update_through_the_real_sync(tmp_path, monkeypatch):
     assert info.read_bytes() == b"azu"
 
     requests.clear()
-    info.write_bytes(b"old")  # same size, wrong CRC-64: only this file is re-fetched
+    info.write_bytes(b"old")  # same size, wrong CRC-64, hash unchanged in the new manifest
     payload["version"] = "1.0.2"
     path.write_text(json.dumps(payload))
     game.update()
+    # An update trusts a recorded file whose manifest hash and size did not change (#2281):
+    # it is not read or fetched again. Repair still hashes every file and fixes it.
+    assert requests == []
+    assert game._read_version_file()["version"] == "1.0.2"
+    game.repair()
     assert requests == [HOST + "/prod/AZUPRO_JP/AzurPromiliaJP_Data/app.info"]
     assert info.read_bytes() == b"azu"
-    assert game._read_version_file()["version"] == "1.0.2"

@@ -75,7 +75,7 @@ def test_a_32_bit_host_copy_is_never_used(layout):
     _lib(host, "libfontconfig.so.1", ELF32)
     loaded: list[str] = []
     fontlibs.prefer_host_font_libs(fallback, host_dirs=[host], load=loaded.append)
-    assert all(p.startswith(str(fallback)) for p in loaded)
+    assert loaded == [str(fallback / "libfreetype.so.6"), str(fallback / "libfontconfig.so.1")]
 
 
 def test_nothing_happens_outside_the_appimage(tmp_path):

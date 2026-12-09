@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from _backend_helpers import make_context
+from _squashfs_helpers import FIRST, fake_appimage
 
 from nadare.backends import native, wine
 from nadare.core import (
@@ -190,23 +191,18 @@ def test_launch_in_flatpak_passes_cwd_and_explicit_overrides_without_xdg_leak(
     assert argv[-1] == str(path)
 
 
-def test_version_extract_in_flatpak_passes_cwd_to_host_argv(tmp_path, monkeypatch):
-    """Under Flatpak, --appimage-extract passes --directory=<scratch> to flatpak-spawn (#2127)."""
+def test_version_read_in_flatpak_starts_no_host_process(tmp_path, monkeypatch):
+    """Under Flatpak the version is read from the file too: nothing runs on the host (#2322)."""
     osu = _make_osu(tmp_path)
-    path = _install_fake_appimage(osu)
-    seen: dict = {}
+    path = fake_appimage(osu.appimage())
 
-    def fake_run(argv, **kwargs):
-        seen["argv"] = list(argv)
-        seen["cwd"] = kwargs.get("cwd")
-        return SimpleNamespace(returncode=1)
+    def refuse(*a, **k):
+        raise AssertionError("no process may start to read the version")
 
     monkeypatch.setattr(sandbox, "in_flatpak", lambda: True)
-    monkeypatch.setattr(native.subprocess, "run", fake_run)
-
-    native._read_appimage_version(path, osu.install_dir())
-    assert seen["argv"][:2] == ["flatpak-spawn", "--host"]
-    assert f"--directory={seen['cwd']}" in seen["argv"]
+    monkeypatch.setattr(native.subprocess, "run", refuse)
+    monkeypatch.setattr(native.subprocess, "Popen", refuse)
+    assert native._read_appimage_version(path) == FIRST
 
 
 # ---- Item 3: profile extra_env on launch --------------------------------------------------
@@ -300,7 +296,7 @@ def test_installed_version_does_not_cache_failed_read_and_keys_on_ctime(tmp_path
     answers = iter([None, STABLE])
     calls = 0
 
-    def fake_read(appimage, workdir):
+    def fake_read(appimage):
         nonlocal calls
         calls += 1
         return next(answers)

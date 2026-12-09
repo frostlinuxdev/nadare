@@ -526,3 +526,24 @@ def test_backend_load_failure_with_an_unanswerable_check_refuses(env, monkeypatc
         cfg, "gone", delete_trees=["prefix"], applications_dir=tmp / "apps"
     )
     assert result.profile_kept and prefix.exists()
+
+
+def test_a_game_started_after_the_probe_leaves_no_unfinished_uninstall_record(env, monkeypatch):
+    # #2322: step 2 saves the pending record; the late refusal must take it back.
+    cfg, tmp = env
+    states = iter(["installed"])
+
+    class Fake:
+        def status(self) -> Status:
+            return Status(next(states, "running"))
+
+    monkeypatch.setattr(removal.backends, "create", lambda *a, **k: Fake())
+    install = _tree(tmp, "Games", "gone")
+    cfg.profiles["gone"].update(install_dir=str(install), owned_trees=["install_dir"])
+    result = removal.remove_game(
+        cfg, "gone", delete_trees=["install_dir"], applications_dir=tmp / "apps"
+    )
+    assert result.refused and (install / "file.bin").exists()
+    assert removal._PENDING_REMOVAL not in cfg.profiles["gone"]
+    saved = Config.load(tmp / "config.json")
+    assert removal._PENDING_REMOVAL not in saved.profiles["gone"]

@@ -147,6 +147,8 @@ def display_state(status: Status | None) -> str:
     if status is None:
         return ""
     facts = CommonStatus.from_status(status)
+    if facts.state == "error" and facts.extensions.get("storage_missing") is True:
+        return "storage_missing"
     if facts.state != "error" and facts.install.offers_resume():
         return "not_installed"
     return facts.state

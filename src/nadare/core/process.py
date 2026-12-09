@@ -37,6 +37,8 @@ GRACE_SECONDS = 5.0
 #: How long ``run`` waits for a SIGKILLed child to be reaped before giving up.
 REAP_SECONDS = 5.0
 LOCK_DIR_NAME = "locks"
+#: Where a host ``true`` can live; NixOS has neither /bin/true nor /usr/bin/true (#2262).
+TRUE_CANDIDATES = ("/bin/true", "/usr/bin/true", "/run/current-system/sw/bin/true")
 log = logging.getLogger(__name__)
 
 log = logging.getLogger(__name__)
@@ -46,6 +48,15 @@ log = logging.getLogger(__name__)
 # child environment
 # ---------------------------------------------------------------------------
 _BUNDLE_QT_VARS = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH")
+
+
+def true_binary(exists: Callable[[str], bool] = os.path.exists) -> str:
+    """The first host ``true`` that exists, for sandbox start checks (#2262).
+
+    Only fixed, root-owned locations are considered; with none present the
+    answer stays /bin/true so the check fails the way it always did.
+    """
+    return next((path for path in TRUE_CANDIDATES if exists(path)), TRUE_CANDIDATES[0])
 
 
 def restore_host_env(environ: dict[str, str] | Any = os.environ) -> None:
@@ -976,7 +987,11 @@ class ProfileLock:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
-            except OSError:
+            except OSError as exc:
+                if flock_unavailable(exc):
+                    # No flock on this filesystem is not "busy" (#2322; as installlock, #1307).
+                    log.warning("file locking is unsupported on %s: %s", self.path, exc)
+                    break
                 now = time.monotonic()
                 if now >= deadline:
                     os.close(fd)

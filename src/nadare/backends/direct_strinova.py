@@ -244,7 +244,11 @@ class StrinovaBackend(WebView2SignInMixin, PublisherLauncherGuard, DirectBackend
             if safe:
                 missing.extend(
                     directdl.plan_missing(
-                        replace(checks, files=safe), root, verify=verify, cancel=self.ctx.cancel
+                        replace(checks, files=safe),
+                        root,
+                        verify=verify,
+                        cancel=self.ctx.cancel,
+                        byte_progress=self._verify_progress,
                     )[0]
                 )
         except directdl.DirectError as exc:
@@ -314,7 +318,7 @@ class StrinovaBackend(WebView2SignInMixin, PublisherLauncherGuard, DirectBackend
         )
         if self._missing_from(manifest, missing):
             raise directdl.DirectError("some game files are still damaged")
-        self._install_marker_path().unlink(missing_ok=True)
+        # The marker stays until the version is recorded; the sync drops it after (#2322).
 
     @staticmethod
     def _drop_records(records: Any) -> None:

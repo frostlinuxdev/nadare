@@ -106,12 +106,12 @@ def test_sign_in_runtime_runs_the_game_exe_as_windows_7(tmp_path, monkeypatch):
 
 
 def test_haoplay_keeps_the_default_windows_version(tmp_path, monkeypatch):
-    from nadare.backends import direct_games
+    from nadare.backends import direct_gfl2
 
     calls = []
-    monkeypatch.setattr(direct_games.Gfl2HaoplayBackend, "_ensure_webview2", lambda self: None)
+    monkeypatch.setattr(direct_gfl2.Gfl2HaoplayBackend, "_ensure_webview2", lambda self: None)
     monkeypatch.setattr("nadare.core.winereg.set_app_version", lambda *a: calls.append(a) or True)
-    backend = direct_games.Gfl2HaoplayBackend(
+    backend = direct_gfl2.Gfl2HaoplayBackend(
         make_context(tmp_path, "direct-gfl2-haoplay", {"prefix": str(tmp_path / "p")})
     )
 

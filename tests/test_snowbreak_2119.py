@@ -132,6 +132,7 @@ def test_an_unreadable_branch_head_is_skipped(monkeypatch):
     routes[_manifest(NEWEST)] = b"<html>not a manifest</html>"
     fetch = Fetch(routes)
     plan = snowbreak.resolve(fetch)
+    assert plan.files  # all() of nothing would pass (#2322 tests 7)
     assert all(f.url.startswith(_base(OLDER)) for f in plan.files)
 
 
@@ -167,6 +168,7 @@ def test_a_broken_manifest_on_the_discovered_branch_falls_back(monkeypatch):
     routes[_manifest(NEWEST)] = _head("3.6.0.186", b"not json")
     fetch = Fetch(routes)
     plan = snowbreak.resolve(fetch)
+    assert plan.files  # all() of nothing would pass (#2322 tests 7)
     assert all(f.url.startswith(_base(OLDER)) for f in plan.files)
 
 
@@ -179,6 +181,7 @@ def test_an_unusable_cdn_list_keeps_the_index_host():
         }
     )
     plan = snowbreak.resolve(fetch)
+    assert plan.files  # all() of nothing would pass (#2322 tests 7)
     assert all(f.url.startswith(_base(NEWEST)) for f in plan.files)
 
 
@@ -205,6 +208,7 @@ def test_a_cdn_url_outside_the_branch_is_refused(url):
         }
     )
     plan = snowbreak.resolve(fetch)
+    assert plan.files  # all() of nothing would pass (#2322 tests 7)
     assert all(f.url.startswith(_base(NEWEST)) for f in plan.files)
 
 

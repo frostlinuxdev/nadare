@@ -87,6 +87,7 @@ def test_kuro_cover_becomes_a_featured_item_so_the_hero_has_art():
 
 def test_kuro_cover_on_an_untrusted_host_is_dropped():
     items = kuro([article(1)], main("https://evil.example/a.png")).items
+    assert len(items) == 1  # the article itself stays (#2322 tests 7)
     assert all(i["category"] != "Featured" for i in items)
 
 

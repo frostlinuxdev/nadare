@@ -92,6 +92,8 @@ def test_uncancellable_operation_stays_disabled_and_not_cancel_on_refresh_2268(v
     """Uncancellable ops must not revert to an enabled CANCEL button on _refresh_actions (#2268)."""
     from nadare.gui.main_window_parts.operations import uncancellable_tip
 
+    # A direct game's check can stop (#2281); osu!'s cannot.
+    view.set_profile("g", {"backend": "native-osu", "title": "G"})
     view.set_busy(operation)
     view._refresh_actions()
     assert not view.primary.isEnabled()
@@ -112,7 +114,7 @@ def test_uncancellable_operation_stays_disabled_after_reopening_game_page_2268(
     monkeypatch.setattr(artwork, "fetch", lambda *a, **k: None)
     monkeypatch.setattr(BackendController, "start", lambda self, *a, **k: True)
     config = Config.load(tmp_path / "config.json")
-    config.add_profile("g", backend="direct-pgr", title="Game")
+    config.add_profile("g", backend="native-osu", title="Game")  # direct games can cancel (#2281)
     config.save()
 
     window = MainWindow(config)
@@ -137,3 +139,13 @@ def test_cancellable_operation_keeps_active_cancel_button_2268(view, operation):
     view._refresh_actions()
     assert view.primary.isEnabled()
     assert view.primary.text() == "CANCEL"
+
+
+@pytest.mark.parametrize("operation", ["verify", "verify_quick"])
+def test_a_direct_games_check_offers_cancel_2281(view, operation):
+    """Check game files on a direct game reads files and stops on Cancel (#2281)."""
+    view.set_busy(operation)  # the fixture's game is direct-bd2
+    view._refresh_actions()
+    assert view.primary.isEnabled()
+    assert view.primary.text() == "CANCEL"
+    assert view.primary.toolTip() == ""

@@ -36,6 +36,7 @@ from . import (
     shadercache,
     shortcuts,
     steamowned,
+    storage,
 )
 
 _TREE_KEYS = ("install_dir", "prefix", "wineprefix")
@@ -154,6 +155,8 @@ def tree_safety(config_profiles, name: str, path) -> tuple[bool, str]:
     home = Path.home().resolve()
     if os.path.ismount(resolved):
         return False, "is a mount point"
+    if storage.is_unmounted_mountpoint(expanded) or storage.is_unmounted_mountpoint(resolved):
+        return False, "is an unmounted mount point"
     if resolved == home or resolved in home.parents or resolved == Path("/"):
         return False, "is home or an ancestor of home"
     if steamowned.steam_folder(resolved) is not None:
@@ -301,9 +304,14 @@ def _rmtree_contents(
                 if not _explained_rmdir_failure(folder, keep, kept, failed):
                     failed.append((folder, exc))
             continue
-        for entry in folder.iterdir():
+        try:
+            entries = list(folder.iterdir())
+        except OSError as exc:
+            failed.append((folder, exc))  # unreadable: report it, keep removing the rest (#2322)
+            continue
+        for entry in entries:
             if entry.is_symlink():
-                entry.unlink()
+                _unlink_or_note(entry, failed)
                 continue
             try:
                 resolved = entry.resolve()
@@ -318,7 +326,17 @@ def _rmtree_contents(
                 pending.append((entry, True))
                 pending.append((entry, False))
             else:
-                entry.unlink()
+                _unlink_or_note(entry, failed)
+
+
+def _unlink_or_note(entry: Path, failed: list[tuple[Path, OSError]]) -> None:
+    """Remove one file or link; a failure is listed, not raised, so the rest still goes."""
+    try:
+        entry.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        failed.append((entry, exc))
 
 
 def _rmtree_safely(root: Path, keep: Iterable[Path] = ()) -> _RmTreeResult:
@@ -991,6 +1009,7 @@ def remove_game(
     desktop_dir=None,
     save: bool = True,
     drop_profile: bool = True,
+    allow_missing_storage: bool = False,
 ) -> RemovalResult:
     """Remove ``name`` from ``config`` and clean up its shortcuts/login/data.
 
@@ -1024,6 +1043,12 @@ def remove_game(
                 "this game's profile is in use by another Nadare command; nothing was deleted"
             )
             return result
+        if not allow_missing_storage:
+            missing = _storage_problem(config, name)
+            if missing is not None:
+                result = RemovalResult(profile=name, profile_kept=True, refused=True)
+                result.warnings.append(missing)
+                return result
         problem = _running_problem(config, name)
         if problem is not None:
             result = RemovalResult(profile=name, profile_kept=True, refused=True)
@@ -1043,6 +1068,28 @@ def remove_game(
     finally:
         game_lock.release()
         lock.release()
+
+
+def _storage_problem(config, name: str) -> str | None:
+    """Refuse silent removal when the profile's game drive or folder is unavailable (#2331)."""
+    profile = config.profiles.get(name) or {}
+    if not isinstance(profile, Mapping) or profile.get("backend") == "steam":
+        return None
+    if profile.get(_PENDING_REMOVAL):
+        return None  # finishing an earlier interrupted uninstall
+    install_dir = _setting(profile, "install_dir")
+    prefix = _setting(profile, "prefix") or _setting(profile, "wineprefix")
+    if not install_dir and not prefix:
+        return None
+    problem = storage.check_profile_storage(
+        profile,
+        install_dir=install_dir,
+        prefix=prefix,
+        profile_name=name,
+    )
+    if problem is None:
+        return None
+    return f"{problem.message} Nothing was deleted."
 
 
 def _running_problem(config, name: str) -> str | None:
@@ -1180,6 +1227,14 @@ def _remove_locked(
         result.warnings.append(problem)
         result.profile_kept = True
         result.refused = True
+        if drop_profile and save and not keep_profile:
+            # Nothing was deleted: drop the record step 2 saved, or every view would say
+            # the uninstall did not finish (#2322). Best effort; the refusal stands.
+            clear_pending(config, name)
+            try:
+                config.save()
+            except OSError as exc:
+                result.warnings.append(f"could not save config: {exc}")
         return result
 
     # 4. Opt-in deletion of the configured install dir / prefix trees. These go

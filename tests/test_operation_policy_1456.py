@@ -96,10 +96,12 @@ def test_install_repair_lifecycle(scenario, adapter, operation, ending):
     preflight = (
         ["retry"]
         if operation == "repair"
-        else (["check"] if adapter == "cli" else [("reserve", 75, "a")])
+        # Both adapters promise the space, so a CLI and a GUI install cannot both count on
+        # the same free bytes (#2322); the CLI also checks the size up front.
+        else (["check"] if adapter == "cli" else []) + [("reserve", 75, "a")]
     )
     assert trace == preflight + [("backend", True)] + (
-        ["release"] if operation == "install" and adapter == "gui" else []
+        ["release"] if operation == "install" else []
     )
     assert not process.operation_in_progress("a")
     with process.OperationLock("a"):

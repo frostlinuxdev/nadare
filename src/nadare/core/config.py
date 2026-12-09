@@ -138,6 +138,7 @@ TOP_DEFAULTS: dict[str, Any] = {
     "check_holds": True,  # let the signed hold list stop a launch the maintainers marked dangerous
     "inhibit_sleep": True,  # keep the screen awake and prevent sleep while a game runs
     "notify_when_done": True,  # a desktop notice when an install, update or repair ends
+    "keep_in_tray": False,  # closing the window hides Nadare in the tray (#2256)
     "steam_deck_mode": True,  # on a Steam Deck only: GE-Proton + native Wayland by default
     "dismissed_update": "",  # release version whose banner the user closed
     "dismissed_notices": [],  # ids of notices the user closed
@@ -154,7 +155,7 @@ TOP_DEFAULTS: dict[str, Any] = {
 #: Defaults that every reader takes with ``data.get(key, default)``. A save keeps them
 #: absent when the file never had them (following the default is not a choice).
 OPTIONAL_TOP_KEYS: frozenset[str] = frozenset(
-    {"download_speed_limit", "check_holds", "inhibit_sleep", "steam_deck_mode"}
+    {"download_speed_limit", "check_holds", "inhibit_sleep", "steam_deck_mode", "keep_in_tray"}
 )
 
 #: The copy a save replaced, kept beside the config while it still listed games (#2015).

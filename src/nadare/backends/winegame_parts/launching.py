@@ -23,9 +23,13 @@ from ...core import (
     fastexit,
     gamesandbox,
     graphics,
+    graphicsapi,
     launch_window,
     launchargs,
+    mangohud,
     monitors,
+    prefixguard,
+    prefixowner,
     process,
     protoncmd,
     runlock,
@@ -35,6 +39,7 @@ from ...core import (
     sandboxjoin,
     shadercache,
     stopstate,
+    storage,
     vcredist,
     x11windows,
 )
@@ -364,6 +369,7 @@ class LaunchingMixin:
             self._record_polite_stop(argv, env, len(direct_argv))
             self.ctx.emit(Event("step", f"{self.display_name}: launching {target.name}"))
             self.info(self._runtime_note(), **self._runner_facts())
+            self._note_prefix_owner()
             self.info(self._redacted("exec: " + " ".join(shlex.quote(part) for part in argv)))
             self._log_launch_details(env)
             _renderer, note = graphics.effective_renderer(self.ctx.profile)
@@ -372,6 +378,7 @@ class LaunchingMixin:
             self._watch = runtimewatch.RuntimeWatch()  # this launch's output only
             self._begin_fast_exit_watch(target.parent)
             self._launch_started = time.monotonic()
+            self._launch_wall_start = time.time()
             probe = self._renderer_probe().start()
             try:
                 # Held while the game runs, so other Nadare instances (a Flatpak desktop
@@ -392,6 +399,7 @@ class LaunchingMixin:
                 probe.stop()
                 probe.join(timeout=1.0)
                 self._renderer = probe.result
+                self._log_observed_graphics_api()
         finally:
             self._stop_link_relay()
         return 0 if closed.is_set() else self._checked_launch_exit(code)
@@ -522,14 +530,21 @@ class LaunchingMixin:
         return runners.launch_facts(proton, wine=wine)
 
     def _runtime_note(self) -> str:
-        """One log line naming the runner build, display driver and renderer requested."""
+        """One log line naming the runner build, display driver, renderer and graphics API."""
         proton, kind = self.resolve_runner()
         runner = runners.runner_version(Path(proton)).split(" ", 1)[-1] if proton else kind
         display = self._display_in_use()
         renderer, _note = graphics.effective_renderer(self.ctx.profile)
         requested = graphics.renderer_choice(self.ctx.profile)
         api = "Vulkan (DXVK)" if renderer == "vulkan" else "OpenGL (WineD3D)"
+        gfx = graphicsapi.describe_launch(
+            self.kind,
+            profile_setting(self.ctx.profile, "graphics_api", None),
+            self._extra_args("launch_args"),
+        )
         source = f", requested {requested}" if requested == "auto" else ""
+        # The Graphics API the game was told to use, or the launch-args switch that won (#2284).
+        gfx_part = f", graphics_api: {gfx[1]}" if gfx is not None else ""
         # Which copy ran and who checked it (#2165): Nadare's own, Steam's or a named folder.
         where = f" from {runners.describe_runner(proton)}" if proton else ""
         dropped = runners.dropped_steam_runner(self.ctx.profile)
@@ -541,8 +556,16 @@ class LaunchingMixin:
         )
         return (
             f"runner: {runner or kind}{where}{instead}, display: {display}, "
-            f"display from: {self._display_source()}, renderer: {api}{source}"
+            f"display from: {self._display_source()}, renderer: {api}{source}{gfx_part}"
         )
+
+    def _note_prefix_owner(self) -> None:
+        """Say so when the other kind of Nadare install (Flatpak or host) started this prefix
+        last: some games drop their saved sign-in on that switch (#2287)."""
+        message = prefixowner.check_and_record(self.prefix())
+        if message:
+            self.info(message)
+            self.ctx.emit(Event("status", message))
 
     def _note_prefix_upgrade(self, proton: Path) -> None:
         """Say so when this runner will upgrade the prefix first (#1422): about 40 s of a Play
@@ -566,6 +589,7 @@ class LaunchingMixin:
         not have: with it a game could ask Flatpak for a process outside the Sandbox.
         """
         prefix = self.prefix()
+        prefixguard.require_owned(prefix)  # #2328: Wine refuses another user's prefix
         env = process.build_env(
             {"pass_env": profile_setting(self.ctx.profile, "pass_env")},
             extra={"WINEPREFIX": str(prefix)},
@@ -629,6 +653,7 @@ class LaunchingMixin:
         if self.dxvk_config and "DXVK_CONFIG" not in env:
             env["DXVK_CONFIG"] = self.dxvk_config  # profile extra_env still wins
         monitors.apply_env(env, self.ctx)
+        mangohud.apply_env(env, self.ctx, report=self.info)
         shadercache.prepare(
             self.ctx.name,
             env,
@@ -658,11 +683,20 @@ class LaunchingMixin:
 
     def _run_in_prefix(self, argv: list[str]) -> int:
         """Run ``argv`` inside this profile's Wine/Proton prefix."""
-        cmd, env = self._prefix_command(list(argv))
+        # Keep the prefix inside the Sandbox when Sandbox is enabled (#2318).
+        sandboxed = self.secure_mode_enabled()
+        if sandboxed:
+            inner, inner_env = self._prefix_command(list(argv), sandboxed=True)
+            cmd, env = self._wrap_prefix_run(inner, inner_env, argv)
+        else:
+            inner, inner_env = cmd, env = self._prefix_command(list(argv))
         try:
             return stream(cmd, env, on_line=self._on_line, cancel=self.ctx.cancel)
         finally:
-            self._wait_for_direct_proton(cmd, env)
+            # The wait looks for ``proton run``, which the Sandbox wrapper hides.
+            self._wait_for_direct_proton(inner, inner_env)
+            if sandboxed:
+                self._cleanup_sandbox()
 
     @staticmethod
     def _is_direct_proton(argv: list[str]) -> bool:
@@ -738,6 +772,9 @@ class LaunchingMixin:
 
     def _ensure_direct_prefix(self) -> None:
         """Create the prefix for a direct install when a runtime is configured."""
+        storage.require_path(self.prefix(), kind="prefix")
+        if not self._creating_prefix:
+            self._require_storage()
         if (self.prefix() / "drive_c").is_dir():
             self._run_vcredist(created=False)
             return
@@ -1079,6 +1116,7 @@ class LaunchingMixin:
 
     def launch(self) -> int:
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         # Fail "not installed" before spending a 320 MB download on a runner.
         if self.direct_mode():
             target = self.direct_target()
@@ -1092,6 +1130,7 @@ class LaunchingMixin:
         self._run_vcredist(created=False)
         self._watch = runtimewatch.RuntimeWatch()  # this launch's output only
         self._launch_started = time.monotonic()
+        self._launch_wall_start = time.time()
         try:
             argv, env, target = self.build_launch()
             self._begin_fast_exit_watch(target.parent)
@@ -1100,6 +1139,7 @@ class LaunchingMixin:
             )
             self.ctx.emit(Event("step", f"{self.display_name}: launching {target.name}"))
             self.info(self._runtime_note(), **self._runner_facts())
+            self._note_prefix_owner()
             self.info("exec: " + " ".join(shlex.quote(part) for part in argv))
             self._log_launch_details(env)
             _renderer, note = graphics.effective_renderer(self.ctx.profile)
@@ -1125,9 +1165,41 @@ class LaunchingMixin:
                 probe.stop()
                 probe.join(timeout=1.0)
                 self._renderer = probe.result
+                self._log_observed_graphics_api()
         finally:
             self._stop_link_relay()
         return 0 if closed.is_set() else self._checked_launch_exit(code)
+
+    def _log_observed_graphics_api(self) -> None:
+        """Record which Graphics API the game actually used next to what was chosen (#2284)."""
+        try:
+            self._log_observed_graphics_api_inner()
+        except Exception as exc:  # noqa: BLE001 - runs in launch teardown: never hide the exit
+            log.debug("graphics_api observation skipped: %s", exc)
+
+    def _log_observed_graphics_api_inner(self) -> None:
+        gfx = graphicsapi.describe_launch(
+            self.kind,
+            profile_setting(self.ctx.profile, "graphics_api", None),
+            self._extra_args("launch_args"),
+        )
+        if gfx is None:
+            return
+        try:
+            install = self.install_dir()
+        except Exception:  # noqa: BLE001 - observation must never break launch teardown
+            install = None
+        try:
+            prefix = self.prefix()
+        except Exception:  # noqa: BLE001
+            prefix = None
+        observed, source = graphicsapi.observe_api(
+            getattr(self, "_renderer", None),
+            install=install,
+            prefix=prefix,
+            since=getattr(self, "_launch_wall_start", None),
+        )
+        self.info(graphicsapi.format_observed(gfx[1], observed, source))
 
     def _begin_fast_exit_watch(self, folder: Path) -> None:
         """Note this game's start-crash files before the launch (#1956)."""

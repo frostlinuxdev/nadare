@@ -228,23 +228,36 @@ def _github_latest_redirect(page: str, timeout: int = 10) -> str | None:
         return None
 
 
+def _github_latest_tag(
+    owner: str,
+    repo: str,
+    redirect: Callable[[str], str | None] = _github_latest_redirect,
+) -> tuple[str, str] | None:
+    """``(tag, location)`` from ``https://github.com/<owner>/<repo>/releases/latest``."""
+    location = redirect(f"https://github.com/{owner}/{repo}/releases/latest")
+    if not location:
+        return None
+    pattern = (
+        rf"https://github\.com/{re.escape(owner)}/{re.escape(repo)}"
+        r"/releases/tag/([A-Za-z0-9._+-]+)"
+    )
+    tag_match = re.fullmatch(pattern, location, re.IGNORECASE)
+    if not tag_match:
+        return None
+    return tag_match.group(1), location
+
+
 def _payload_from_redirect(url: str, redirect: Callable[[str], str | None]) -> dict | None:
     """A minimal release payload from the ``releases/latest`` redirect, GitHub URLs only."""
     match = _GITHUB_LATEST_API.fullmatch(url)
     if not match:
         return None
     owner, repo = match.groups()
-    location = redirect(f"https://github.com/{owner}/{repo}/releases/latest")
-    if not location:
+    found = _github_latest_tag(owner, repo, redirect)
+    if found is None or version_key(found[0]) is None:
         return None
-    tag_match = re.fullmatch(
-        rf"https://github\.com/{re.escape(owner)}/{re.escape(repo)}/releases/tag/([A-Za-z0-9._+-]+)",
-        location,
-        re.IGNORECASE,
-    )
-    if not tag_match or version_key(tag_match.group(1)) is None:
-        return None
-    return {"tag_name": tag_match.group(1), "html_url": location, "name": tag_match.group(1)}
+    tag, location = found
+    return {"tag_name": tag, "html_url": location, "name": tag}
 
 
 def _read_cache(url: str) -> dict[str, Any] | None:

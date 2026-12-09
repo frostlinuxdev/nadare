@@ -32,6 +32,7 @@ PRIMARY_LABELS = {
     "stop": "PLAYING",
     "settings": "SET GAME FILE IN SETTINGS",
     "retry": "RETRY",
+    "refresh": "REFRESH",
     "remove": "REMOVE THIS GAME…",
     "use_found": "USE THE COPY ON DISK…",
 }
@@ -132,7 +133,7 @@ class StatusMixin:
             self.kicker.setText("GAME")
         # Only "now playing" says something; the other two just repeat the page.
         self.kicker.setVisible(playing)
-        if self._busy_op is None or shown == "error":
+        if self._busy_op is None or facts.state == "error":
             # A status probe cancelled when an operation started can still deliver its
             # result; the busy pill says what is happening now and must stay until the
             # operation ends (#2068). A failure is not an idle state: it still takes the
@@ -286,7 +287,17 @@ class StatusMixin:
         facts = gamefacts.CommonStatus.from_status(status)
         if self._found_copy and status is not None and facts.state == "not_installed":
             return "use_found"
+        if facts.state == "error" and facts.extensions.get("storage_missing") is True:
+            return "refresh"
         return primary_operation(status)
+
+    def _check_can_stop(self) -> bool:
+        """A direct game's Check game files reads files and stops on Cancel (#2281)."""
+        from ...core.backends import verify_cancellable
+
+        return str(self._busy_op or "").startswith("verify") and verify_cancellable(
+            str(self._profile_data.get("backend") or "")
+        )
 
     def _refresh_actions(self) -> None:
         self._refresh_steam_setup()
@@ -314,7 +325,7 @@ class StatusMixin:
                 self.primary.setText(tr("REMOVING…"))
                 self.primary.setObjectName("Danger")
                 self.primary.setEnabled(False)
-            elif self._busy_op in UNCANCELLABLE_OPERATIONS:
+            elif self._busy_op in UNCANCELLABLE_OPERATIONS and not self._check_can_stop():
                 # Uncancellable operations cannot stop safely, so never offer CANCEL (#2268).
                 self.primary.setText(f"{operation_label(self._busy_op).upper()}…")
                 self.primary.setToolTip(uncancellable_tip(self._busy_op))
@@ -488,7 +499,18 @@ class StatusMixin:
         op = self._primary_op()
         if op == "retry" and self._failed_op is not None:
             self.action_requested.emit(self._failed_op)
-        elif op == "retry":
+        elif op == "refresh" and self._storage_unsure_path():
+            path = self._storage_unsure_path()
+            choice = self._ask_unsure_drive(path)
+            if choice == "removed":
+                self._awaiting_status = True
+                self._refresh_actions()
+                self.removed_here_requested.emit(self._profile, path)
+            elif choice == "check":
+                self._awaiting_status = True
+                self._refresh_actions()
+                self.action_requested.emit("status")
+        elif op in ("retry", "refresh"):
             # Show CHECKING (primary disabled) until the status lands: a second
             # click used to race the first and open a modal "Busy" (#624).
             self._awaiting_status = True
@@ -502,6 +524,43 @@ class StatusMixin:
             self.remove_requested.emit(self._profile)
         elif op:
             self.action_requested.emit(op)
+
+    def _storage_unsure_path(self) -> str:
+        """The missing path when the drive-missing state is a guess, else "" (#2368)."""
+        data = getattr(self._status, "data", None) or {}
+        if data.get("storage_missing") is True and data.get("storage_unsure") is True:
+            return str(data.get("missing_path") or "")
+        return ""
+
+    def _ask_unsure_drive(self, path: str) -> str:
+        """Ask whether an empty folder is a drive that is not connected or a removed game.
+
+        Returns ``"check"``, ``"removed"`` or ``""`` (cancelled).
+        """
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(tr("Game folder not found"))
+        box.setText(
+            tr(
+                "{path} is missing or empty.\n\nIf the game is on a drive that is not "
+                "connected, connect the drive, then press Check again.\n\nIf you removed the "
+                "game, choose Install again: Nadare then shows it as not installed.",
+                path=path,
+            )
+        )
+        check = box.addButton(tr("Check again"), QMessageBox.ButtonRole.AcceptRole)
+        removed = box.addButton(
+            tr("I removed it: Install again"), QMessageBox.ButtonRole.ActionRole
+        )
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(check)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is check:
+            return "check"
+        if clicked is removed:
+            return "removed"
+        return ""
 
     def _on_stop_clicked(self) -> None:
         if self._busy_op == "stop":

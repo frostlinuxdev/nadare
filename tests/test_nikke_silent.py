@@ -321,7 +321,10 @@ def test_the_normal_store_profile_still_installs_silently(tmp_path, rig):
 
 def test_an_install_folder_elsewhere_on_the_disk_also_uses_the_default_folder(tmp_path, rig):
     calls, *_ = rig
-    _backend(tmp_path, install_dir="/mnt/games/NIKKE").install()
+    # A folder of the test's own, not /mnt: the install's drive check reads the host's
+    # fstab, and GitHub's runners list /mnt there without mounting it.
+    elsewhere = tmp_path / "games" / "NIKKE"
+    _backend(tmp_path, install_dir=str(elsewhere)).install()
     assert "/Dst=C:\\NIKKE" in calls[0]
     assert not any(part.startswith("/Dst=Z:") for part in calls[0])
 

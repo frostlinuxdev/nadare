@@ -416,24 +416,30 @@ def run(
                     copies[key] = list(identity)
                     _write_journal(move, {**move.copies, **copies})
     except BaseException:
+        clean = True
         for source, destination, result in reversed(done):
-            _undo(source, destination, result)
+            clean = _undo(source, destination, result) and clean
         _remove_if_empty(move.home)
-        if not move.done:
+        if not move.done and clean:
             _clear_journal(move)  # everything was rolled back
+        # Otherwise the journal stays: part of a copy is still there and the next start
+        # removes it, on its recorded identity (#2322).
         raise
     # The journal stays until commit() has recorded the new places: a kill between the
     # last move and commit must still be finishable.
     return results
 
 
-def _undo(source: Path, destination: Path, result: relocate.Moved) -> None:
+def _undo(source: Path, destination: Path, result: relocate.Moved) -> bool:
+    """Roll one tree back; ``False`` when part of a copy could not be removed."""
     if result.renamed:
         # Same disk: the user's only copy is at ``destination`` now; rename it back.
         os.rename(destination, source)
     elif result.kept_old is not None and Path(result.kept_old).exists():
         # A copy, with the original still in place: only Nadare's copy goes.
-        removal._rmtree_safely(destination)
+        outcome = removal._rmtree_safely(destination)
+        return not outcome.leftovers and not outcome.mounts
+    return True
 
 
 def _remove_if_empty(folder: Path) -> None:

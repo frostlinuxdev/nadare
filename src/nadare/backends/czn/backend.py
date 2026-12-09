@@ -37,10 +37,13 @@ from typing import Any
 from ...core import (
     gameversion,
     graphics,
+    mangohud,
     monitors,
     paths,
+    prefixguard,
     prefixmove,
     process,
+    storage,
     vcredist,
     webview2,
 )
@@ -350,6 +353,7 @@ class CznBackend(
             advanced=True,
         ),
         monitors.OPTION,
+        mangohud.OPTION,
     )
 
     #: Official STOVE/CZN news (publisher's own board); image host is the CZN CDN.
@@ -527,8 +531,34 @@ class CznBackend(
                 tmp.unlink()
             log.debug("CZN: could not cache the published version: %s", exc)
 
+    _creating_prefix: bool = False
+
+    def _storage_problem(self) -> storage.StorageProblem | None:
+        return storage.check_profile_storage(
+            self.ctx.profile,
+            prefix=self.prefix(),
+            profile_name=self.ctx.name,
+            data_dir=self.ctx.data_path(),
+        )
+
+    def _require_storage(self) -> None:
+        problem = self._storage_problem()
+        if problem is not None:
+            raise BackendError(problem.message)
+
     # ---- status ------------------------------------------------------------
     def status(self) -> Status:
+        problem = self._storage_problem()
+        if problem is not None:
+            return storage.missing_status(
+                problem,
+                {
+                    "prefix": str(self.prefix()),
+                    "installed": False,
+                    "login_required": False,
+                    "renderer": self._renderer or "",
+                },
+            )
         installed = self.installed()
         elsewhere = self._running_elsewhere()
         running = self._game_running() or elsewhere
@@ -577,10 +607,15 @@ class CznBackend(
         )
 
     def install(self) -> None:
+        self._require_storage()
         if self._running():
             self._fail("install", 8)
         self.ctx.set("prefix", str(self.prefix()))
-        self._ensure_prefix()
+        self._creating_prefix = True
+        try:
+            self._ensure_prefix()
+        finally:
+            self._creating_prefix = False
         self._ensure_webview2()
         self._ensure_vcredist()
         self._ensure_stub()
@@ -593,6 +628,7 @@ class CznBackend(
         self.ctx.emit(Event("done", "Chaos Zero Nightmare is installed"))
 
     def update(self, *, full: bool = False) -> None:
+        self._require_storage()
         if self._running():
             self._fail("update", 8)
         args = ["update", "--apply", *(["--full"] if full else [])]
@@ -604,6 +640,7 @@ class CznBackend(
         self.ctx.emit(Event("done", "Game is up to date"))
 
     def repair(self) -> None:
+        self._require_storage()
         if self._running():
             self._fail("repair", 8)
         self.ctx.emit(Event("step", "Checking every game file"))
@@ -643,8 +680,11 @@ class CznBackend(
 
     def remake_prefix(self) -> None:
         """Move the corrupted prefix aside and rebuild it, keeping the game files."""
+        self._require_storage()
         if self._running():
             self._fail("remake_prefix", 8)
+        # Moving another user's prefix aside would put its files back still theirs (#2328).
+        prefixguard.require_owned(self.prefix())
         # Only this game's folder is restored, so another profile's game in the same prefix
         # would be left in the backup (#919).
         from ...core.removal import _shared_with
@@ -662,7 +702,11 @@ class CznBackend(
         try:
             # _ensure_prefix only runs wineboot when drive_c is missing, so the
             # game files must not be restored before it has built the new prefix.
-            self._ensure_prefix()
+            self._creating_prefix = True
+            try:
+                self._ensure_prefix()
+            finally:
+                self._creating_prefix = False
             moved = prefixmove.restore_inside(backup, self.prefix(), [self.game_dir()])
             self.install()
         except BaseException:

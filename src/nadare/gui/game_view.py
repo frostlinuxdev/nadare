@@ -446,6 +446,8 @@ class GameView(
     remove_requested = pyqtSignal(str)  # profile name
     report_requested = pyqtSignal(str)
     found_copy_requested = pyqtSignal(str)  # profile name: use a copy found on disk (#1293)
+    # profile, path: the user removed this empty folder, it is not a lost drive (#2368)
+    removed_here_requested = pyqtSignal(str, str)
     steam_setup_requested = pyqtSignal()
     patch_toggled = pyqtSignal(str, bool)  # profile, on: the English patch switch (#1866)
     patch_update_requested = pyqtSignal(str)  # profile: update an outdated English patch

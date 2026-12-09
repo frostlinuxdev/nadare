@@ -8,10 +8,13 @@ registry in memory and writes it back over the file.
 
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 
 from . import atomicfile
+
+log = logging.getLogger(__name__)
 
 
 def _line_ending(line: str) -> str:
@@ -25,13 +28,20 @@ def set_user_value(prefix: Path | str, key: str, name: str, value: str) -> bool:
     False if it already held the value or ``user.reg`` does not exist yet.
     """
     path = Path(prefix) / "user.reg"
-    if not path.exists():
+    # Refuse a symlinked, FIFO or non-regular user.reg in the game-writable prefix (#2319).
+    try:
+        text = atomicfile.read_regular_text(
+            path, max_bytes=atomicfile.REG_READ_LIMIT, errors="surrogateescape", whole=True
+        )
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        log.warning("winereg: refusing to edit %s: %s", path, exc)
         return False
     escaped = key.replace("\\", "\\\\")
     header = f"[{escaped}]"
     entry = f'"{name}"="{value}"'
     prefix_of_entry = f'"{name}"='
-    text = path.read_text(encoding="utf-8", errors="surrogateescape")
     lines = text.splitlines(keepends=True)
 
     start = next(

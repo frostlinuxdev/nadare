@@ -18,7 +18,7 @@ from nadare.core import flatpakfs, sandbox
 
 INFO = """[Application]
 name=io.github.frostlinuxdev.Nadare
-runtime=runtime/org.freedesktop.Platform/x86_64/25.08
+runtime=runtime/org.freedesktop.Platform/x86_64/26.08
 
 [Context]
 shared=network;ipc;

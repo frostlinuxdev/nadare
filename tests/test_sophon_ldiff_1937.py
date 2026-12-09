@@ -348,7 +348,7 @@ def test_space_for_the_diffs_and_the_staged_files_is_checked_first(
 # ------------------------------------------------------------------ hoyo
 PATCH_URL = (
     "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getPatchBuild"
-    "?branch=main&package_id=PePf9OoV54&password=E6RCs6eKqXNC"
+    "?branch=main&package_id=PePf9OoV54&password=FakePass0003"
 )
 
 

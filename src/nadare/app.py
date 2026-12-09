@@ -21,7 +21,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import __version__, external_cli, launchnotice, login_paste, notices_cli
+from . import __version__, external_cli, launchnotice, login_paste, notices_cli, remove_cli
 from .core import channel, fdlimit, flatpakreport, i18n, operation_policy, paths, tls, vkprobe
 from .core import logging as nadare_logging
 from .core.backends import BackendError, BackendNotInstalled, BackendUnsupported
@@ -398,6 +398,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="also delete the old prefix backups recorded after rebuilding the prefix",
     )
     remove_cmd.add_argument("--yes", action="store_true", help="confirm the removal")
+    remove_cmd.add_argument(
+        "--allow-missing-drive",
+        action="store_true",
+        help=(
+            "remove the game even though its folder or drive is missing (like Remove anyway "
+            "in the app; nothing on a missing drive is touched)"
+        ),
+    )
     remove_cmd.add_argument(
         "-q",
         "--quiet",
@@ -877,61 +885,6 @@ def _check_install_space(backend: Any) -> None:
     diskspace.install_space(backend)
 
 
-def _run_remove(args: argparse.Namespace, config: Config) -> int:
-    from .core import removal
-
-    name = args.profile
-    if not name:
-        print(i18n.translate("pass --profile NAME"), file=sys.stderr)
-        return 2
-    if name not in config.profiles:
-        print(
-            f"[error] {i18n.translate('no such profile: {name}', name=name)}",
-            file=sys.stderr,
-        )
-        return 1
-    profile = dict(config.profiles[name])
-    if not getattr(args, "yes", False):
-        print(
-            i18n.translate(
-                "would remove {name}; re-run with --yes to confirm", name=name
-            ),
-            file=sys.stderr,
-        )
-        return 1
-    delete_trees: list[str] = []
-    if getattr(args, "delete_install_dir", False):
-        delete_trees.append("install_dir")
-    if getattr(args, "delete_prefix", False):
-        delete_trees.extend(["prefix", "wineprefix"])
-    result = removal.remove_game(
-        config,
-        name,
-        delete_data=getattr(args, "delete_data", False),
-        delete_trees=delete_trees,
-        delete_backups=getattr(args, "delete_backups", False),
-        desktop_dir=_desktop_dir(),
-    )
-    if result.profile_kept:
-        print(f"kept {name}: a requested deletion was refused or failed")
-    else:
-        print(i18n.translate("removed {name}", name=name))
-    for path in result.shortcuts_removed:
-        print(f"  shortcut: {path}")
-    if result.data_dir_removed is not None:
-        print(f"  data: {result.data_dir_removed}")
-    for path in result.trees_removed:
-        print(f"  deleted: {path}")
-    for warning in result.warnings:
-        print(f"  warning: {warning}")
-    from .core import fgo_selinux
-
-    note = fgo_selinux.single_game_note(profile) if not result.profile_kept else ""
-    for line in note.splitlines():
-        print(f"  {line}")
-    return 1 if result.profile_kept else 0
-
-
 def _run_uninstall_all(args: argparse.Namespace, config: Config) -> int:
     from .core import fgo_selinux, uninstall_all
 
@@ -1014,6 +967,7 @@ def _launch_backend(backend, name: str, *, ignore_hold: bool = False) -> int:
     """``nadare launch``: every pre-Play check, then the backend's own launch (#1451)."""
     from .core import launchgate
 
+    launchnotice.check_direct_update(backend, name)
     try:
         return launchgate.play(backend, ignore_hold=ignore_hold)
     except BackendError as exc:
@@ -1046,15 +1000,14 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         args.json = False
 
     nadare_logging.setup(level=logging.DEBUG if args.verbose else logging.INFO)
+    launchnotice.log_start(args, __version__)
     warn_if_root()
     tls.setup()
     fdlimit.raise_nofile()  # the games inherit it (#1945)
     try:
         paths.ensure_dirs()
     except OSError as exc:
-        print(f"[error] cannot create data directories: {exc}", file=sys.stderr)
-        launchnotice.refused_launch(args.command, None, getattr(args, "profile", None), str(exc))
-        return 1
+        return launchnotice.cli_error(args, f"cannot create data directories: {exc}", 1)
     nadare_logging.install_stack_dump()
     if args.config is not None:
         try:
@@ -1079,9 +1032,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     try:
         config = Config.load(args.config)
     except ConfigReadError as exc:
-        print(f"[error] {exc}", file=sys.stderr)
-        launchnotice.refused_launch(args.command, None, getattr(args, "profile", None), str(exc))
-        return 1
+        return launchnotice.cli_error(args, str(exc), 1)
     if config.notice:
         print(f"[warn] {config.notice}", file=sys.stderr)
     language = config.data.get("language")
@@ -1182,7 +1133,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "remove":
         try:
-            return _run_remove(args, config)
+            return remove_cli.run(args, config)
         except BackendError as exc:
             print(f"[error] {exc.message}", file=sys.stderr)
             return 1
@@ -1264,10 +1215,8 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     except BackendError as exc:
         print(f"[error] {exc.message}", file=sys.stderr)
         code, failure = exc.code, exc.message
-    except KeyError as exc:
-        failure = i18n.translate("no such profile: {name}", name=exc.args[0])
-        print(f"[error] {failure}", file=sys.stderr)
-        code = 1
+    # No KeyError branch: _resolve_profile reports a missing profile itself, and a KeyError from
+    # a backend is a bug to log with its traceback, not "no such profile" (#2322).
     except Exception as exc:  # noqa: BLE001
         log.error("command %s failed: %s", args.command, exc, exc_info=True)
         failure = i18n.translate("operation failed: {message}", message=exc)
@@ -1279,7 +1228,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 signal.signal(signal.SIGINT, old_handler)
             except (ValueError, TypeError):
                 pass
-    launchnotice.refused_launch(args.command, config, args.profile or config.active, failure)
+    launchnotice.refused_launch(
+        args.command, config, args.profile or config.active, failure, code=code
+    )
     return code
 
 

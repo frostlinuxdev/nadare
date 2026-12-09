@@ -143,6 +143,11 @@ _PUBLISHER_FIXED: dict[str, tuple[str, tuple[str, ...]]] = {
         "https://static-pubcomm.onstove.com/live/czn/brand/images/en/ogtag_1200_default.jpg",
         ("static-pubcomm.onstove.com",),
     ),
+    # osu.ppy.sh names no og:image; this is the image its own structured data names (#2292).
+    "native-osu": (
+        "https://assets.ppy.sh/logo-with-background.png",
+        ("assets.ppy.sh",),
+    ),
 }
 
 #: Games with no stable cover URL: the newest image of their official news feed stands in
@@ -1330,6 +1335,31 @@ def _schedule_cover_migration(root: Path) -> None:
     except Exception:
         with _migration_lock:
             _migrating_cache_roots.discard(root_key)
+
+
+def to_png(content: bytes) -> bytes | None:
+    """``content`` (any image Qt reads, such as a cached WebP) encoded as PNG, or ``None``.
+
+    Steam's grid folder reads only PNG and JPEG (#2282). Same Qt gate as the WebP recode.
+    """
+    try:
+        from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+        from PyQt6.QtGui import QImage
+
+        with _qt_images():
+            image = QImage.fromData(content)
+            if image.isNull():
+                return None
+            data = QByteArray()
+            buffer = QBuffer(data)
+            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+            if not image.save(buffer, "PNG"):
+                return None
+            encoded = bytes(data)
+    except Exception as exc:  # noqa: BLE001 - no Qt, or Nadare is exiting: no converted art
+        log.debug("png conversion skipped: %s", exc)
+        return None
+    return encoded or None
 
 
 def _recode_webp(content: bytes, ext: str) -> tuple[bytes, str]:

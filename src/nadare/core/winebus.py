@@ -122,7 +122,13 @@ def set_sdl(prefix: Path | str, enabled: bool) -> bool:
         return False
     if not stat.S_ISREG(info.st_mode):
         return False
-    text = path.read_text(encoding="utf-8", errors="surrogateescape")
+    # Read with O_NOFOLLOW and a size cap so a swap after lstat cannot follow a link (#2319).
+    try:
+        text = atomicfile.read_regular_text(
+            path, max_bytes=atomicfile.REG_READ_LIMIT, errors="surrogateescape", whole=True
+        )
+    except OSError:
+        return False
     lines = text.splitlines(keepends=True)
     start = next(
         (i for i, line in enumerate(lines) if line.split(" ", 1)[0].rstrip("\r\n") == _SECTION),

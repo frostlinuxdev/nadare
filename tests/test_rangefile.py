@@ -141,6 +141,7 @@ def test_headers_are_sent_on_every_request(server):
         [s.url + "/a"], headers={"Referer": "https://x.example/"}, block_size=4096
     ) as r:
         r.read(10)
+    assert s.headers  # all() of nothing would pass (#2322 tests 7)
     assert all(h.get("referer") == "https://x.example/" for h in s.headers)
 
 

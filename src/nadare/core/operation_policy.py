@@ -250,18 +250,20 @@ def retry_runtime(backend: object, *, adapter: str) -> bool:
 def preflight(operation: str, backend: object, *, name: str, adapter: str, on_retry=None):
     """Hold install promises or perform repair preflight, without dispatching the operation.
 
-    CLI checks the selected install size; Qt reserves concurrent download space (its size
-    confirmation stays in the GUI). Play's prerequisites stay together in launchgate.play.
+    CLI also checks the selected install size up front; both reserve concurrent download
+    space (Qt's size confirmation stays in the GUI). Play's prerequisites stay together in
+    launchgate.play.
     """
     with ExitStack() as resources:
         prerequisites = policy_for(operation).prerequisites
         if "install_space" in prerequisites:
             if adapter == "cli":
                 diskspace.install_space(backend)
-            else:
-                reservation = reserve_install_space(backend, name)
-                if reservation is not None:
-                    resources.callback(reservation.release)
+            # Both adapters promise the bytes: a CLI install beside a GUI one (or another
+            # CLI) must not count on the same free space (#2322).
+            reservation = reserve_install_space(backend, name)
+            if reservation is not None:
+                resources.callback(reservation.release)
         if "runtime_retry" in prerequisites:
             forgotten = retry_runtime(backend, adapter=adapter)
             if forgotten and on_retry is not None:

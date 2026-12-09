@@ -323,7 +323,7 @@ def test_an_open_window_gives_the_next_version_from_the_predownload_branch():
 def test_the_normal_plan_still_uses_main_while_a_window_is_open():
     main_build = (
         "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"
-        "?branch=main&package_id=qsoIbfMm4x&password=lh0OmNjbhG9x"
+        "?branch=main&package_id=qsoIbfMm4x&password=FakePass0005"
     )
     f = FakeFetch(
         {

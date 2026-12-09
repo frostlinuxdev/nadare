@@ -23,7 +23,19 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import directkinds, fsr4, paths, pvlocales, runners, sandbox, umu, umucheck, userns, winebus
+from . import (
+    directkinds,
+    fsr4,
+    paths,
+    pvlocales,
+    runners,
+    sandbox,
+    umu,
+    umucheck,
+    umuprefix,
+    userns,
+    winebus,
+)
 from .backends import BackendError
 from .events import Cancel, Emitter, Event
 
@@ -94,6 +106,12 @@ def proton_argv(
             umu.note_first_runtime(emit)
         # A sandboxed game can write in the runtime folder: never run what it left (#2094).
         umucheck.refuse_if_changed(env, sandboxed=sandboxed, emit=emit)
+        # A dangling drive_c/users link stops umu before the program starts (#2330).
+        umuprefix.repair_users(prefix)
+        kept = umuprefix.kept_links(prefix)
+        if kept:
+            # umu stops with FileExistsError on these: name them before it does (#2364).
+            emit(Event("step", umu.prefix_hint(kept)))
         # Locales the runtime would compile on every launch, kept once (~2 s a Play).
         env.update(pvlocales.prepare(env, paths.cache_dir() / "sandbox-cache"))
         return umu.run_argv(umu_run, args)

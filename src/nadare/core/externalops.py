@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import atomicfile, externalpatch, nativedll, patches, patchspecs, paths
+from . import atomicfile, externalpatch, nativedll, patches, patchspecs, paths, storage
 from .backends import BackendError
 from .diskspace import human_size
 from .events import Cancelled, Event
@@ -48,6 +48,7 @@ def _tool(backend: GameBackend, tool_id: str) -> externalpatch.ExternalTool:
 
 
 def _root(backend: GameBackend) -> Path:
+    storage.require_backend(backend)
     root = Path(backend.install_dir())  # type: ignore[attr-defined]
     if not root.is_dir():
         raise BackendError("the game is not installed")
@@ -275,6 +276,7 @@ def _ready(backend: GameBackend, tool: externalpatch.ExternalTool) -> None:
     b29 final review: the CLI ran a patcher into a running game's prefix, and a runner that
     could not be set up failed only after the old KiboTL patch was already out.
     """
+    storage.require_backend(backend)
     running = getattr(backend, "_game_running", None)
     if callable(running) and running():
         raise BackendError(f"Stop the game before running {tool.short}", 8)
@@ -688,6 +690,8 @@ def _run_windowed(
     ctx = getattr(backend, "ctx", None)
     emit = getattr(ctx, "emit", None)
     releases_seen: list[externalpatch.Release] | None = None
+    # A release that started here before and now crashes at start means the setup broke (#2327).
+    known_good = externalpatch.load_history(tool, cache).last_good
 
     def release_list(_tool: externalpatch.ExternalTool) -> list[externalpatch.Release]:
         """The list fetched once, so a retry uses the same releases (#2131)."""
@@ -712,6 +716,8 @@ def _run_windowed(
     try:
         record = _run_windowed_once(backend, tool, root, tag, exe, offline, emit, then, cache)
     except externalpatch.ExternalToolCrashedAtStart as exc:
+        if tag == known_good:
+            raise BackendError(_setup_failed(tool, cache, tag, exc.code, then=then)) from exc
         tried = [(tag, exc.code)]
         older: list[externalpatch.Release] = []
         newest = tag
@@ -737,6 +743,10 @@ def _run_windowed(
                     backend, tool, root, release.tag, next_exe, False, emit, then, cache
                 )
             except externalpatch.ExternalToolCrashedAtStart as next_exc:
+                if release.tag == known_good:
+                    raise BackendError(
+                        _setup_failed(tool, cache, release.tag, next_exc.code, then=then)
+                    ) from next_exc
                 externalpatch.mark_crashed_at_start(tool, cache, release.tag, newest=newest)
                 crashed_tag, crashed_code = release.tag, next_exc.code
                 tried.append((release.tag, next_exc.code))
@@ -757,7 +767,7 @@ def _run_windowed_once(
     root: Path,
     tag: str,
     exe: Path,
-    offline: bool,
+    offline: bool | str,
     emit: Callable[[Event], None] | None,
     then: externalpatch.ExternalTool | None,
     cache: Path,
@@ -765,13 +775,24 @@ def _run_windowed_once(
     """One release's window and its outcome; a crash at start goes back to the caller."""
     opened = open_step(tool) if then is None else undo_step(tool, then)
     if offline:
-        opened += (
-            f" GitHub cannot be reached, so this is the {tool.short} downloaded earlier "
-            f"({tag})"
-        )
-        opened += (
-            "; it may still need the internet for its translations." if then is None else "."
-        )
+        if offline == "rate_limit":
+            opened += (
+                " GitHub's hourly limit for this internet address is used up, so this is the "
+                f"{tool.short} downloaded earlier ({tag})."
+            )
+        elif offline == "skipped":
+            opened += (
+                f" The newest {tool.short} crashed at start earlier, so this is the {tool.short} "
+                f"downloaded earlier ({tag})."
+            )
+        else:
+            opened += (
+                f" GitHub cannot be reached, so this is the {tool.short} downloaded earlier "
+                f"({tag})"
+            )
+            opened += (
+                "; it may still need the internet for its translations." if then is None else "."
+            )
     digest = externalpatch.sha256_file(Path(exe))
     if emit is not None:
         emit(Event("step", f"Starting {tool.short}…"))  # until its own window shows (#2044)
@@ -853,6 +874,33 @@ def _run_windowed_once(
         f"{tool.short} does not need to be open.",
     )
     return record
+
+
+def _setup_failed(
+    tool: externalpatch.ExternalTool,
+    cache: Path,
+    tag: str,
+    code: int,
+    *,
+    then: externalpatch.ExternalTool | None = None,
+) -> str:
+    """A release known to start here crashed at start: blame the setup, not releases (#2327).
+
+    Every crash on record is dropped, since the setup may have caused those too.
+    """
+    externalpatch.forget_crashes(tool, cache)
+    text = (
+        f"{tool.short} {externalpatch.version_label(tool, tag)} started here before and now "
+        f"fails at start (code {code}), so the cause is most likely this game's Wine prefix or "
+        f"the drive it is on, not {tool.short}. Check that the drive is mounted and that the "
+        "game and prefix folders belong to you, or use Rebuild Wine prefix, then try again."
+    )
+    if then is not None:
+        return (
+            f"{text} Its translation is still in the game, so the English from {then.short} "
+            "was not put in."
+        )
+    return f"{text} The game's files are unchanged."
 
 
 def _all_crashed(
@@ -988,7 +1036,7 @@ def _get_exe(
     *,
     keep: tuple[str, ...] = (),
     releases_fn: ReleaseListFn | None = None,
-) -> tuple[str, Path, bool]:
+) -> tuple[str, Path, bool | str]:
     """The tag and exe to run first, and whether it is the offline copy.
 
     A release recorded as crashed at start is skipped while no newer one exists (#2131).
@@ -999,9 +1047,28 @@ def _get_exe(
     except externalpatch.ReleaseLookupError as exc:
         cached = _cached_offline(backend, tool, cache, exc)
         tag, exe = cached
-        return tag, exe, True
-    chosen, _newest = _chosen(tool, cache, releases)
+        reason: bool | str = (
+            "rate_limit" if isinstance(exc, externalpatch.RateLimitError) else True
+        )
+        return tag, exe, reason
+    chosen, newest = _chosen(tool, cache, releases)
     if not chosen:
+        if releases:
+            history = externalpatch.load_history(tool, cache)
+            cached = externalpatch.cached_exe(
+                tool, cache, prefer=history.last_good, skip=history.skipped(tool, newest)
+            )
+            if cached is not None:
+                tag, exe = cached
+                log.debug(
+                    "external %s: using cached exe (%s) after newest crashed", tool.id, tag
+                )
+                backend.info(
+                    f"{tool.short} {externalpatch.version_label(tool, newest)} crashed at start "
+                    f"earlier and no older release is listed; using the {tool.short} {tag} "
+                    "downloaded earlier"
+                )
+                return tag, exe, "skipped"
         raise BackendError(f"no usable {tool.short} release was found")
     release = chosen[0]
     exe = _download(backend, tool, release, exe_fn, emit, ctx)
@@ -1024,11 +1091,16 @@ def _cached_offline(
     else:
         cached = externalpatch.cached_exe(tool, cache)  # nothing recorded: today's choice
     if cached is None:
+        if isinstance(exc, externalpatch.RateLimitError):
+            raise BackendError(
+                f"{exc}. There is no {tool.short} downloaded earlier to use instead."
+            ) from exc
         raise BackendError(
             f"{exc}. There is no {tool.short} downloaded earlier to use without the "
             "internet; connect and try again."
         ) from exc
     tag, exe = cached
+    log.debug("external %s: using cached exe offline (%s)", tool.id, tag)
     backend.info(f"{exc}; using the {tool.short} {tag} downloaded earlier")  # type: ignore[attr-defined]
     return tag, exe
 
@@ -1059,6 +1131,7 @@ def _run_headless(
 ) -> externalpatch.ExternalRecord | None:
     emit = getattr(getattr(backend, "ctx", None), "emit", None)
     done = f"English from {tool.short} is in the game. Press Launch as usual."
+    known_good = externalpatch.load_history(tool, _cache(tool)).last_good  # #2327
     try:
         # Not ``reuse``: install with the latest; keep the copy that made the record for undo.
         tag, exe, digest = _fetch(
@@ -1146,6 +1219,10 @@ def _run_headless(
                     f"{tool.short} finished, but the patch is not fully on: {result.message}"
                 )
         except externalpatch.ExternalToolCrashedAtStart as exc:
+            if tag == known_good:
+                raise externalpatch.ExternalToolError(
+                    _setup_failed(tool, _cache(tool), tag, exc.code)
+                ) from exc
             # A headless release that cannot start is recorded; the next press picks an older
             # one, because _get_exe skips it while it is the newest (#2131).
             externalpatch.mark_crashed_at_start(tool, _cache(tool), tag, newest=tag)

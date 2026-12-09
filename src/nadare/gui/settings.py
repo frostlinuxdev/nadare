@@ -50,6 +50,7 @@ from .disk_space_panel import DiskSpacePanel
 from .libraries_panel import LibrariesPanel
 from .library import FlowLayout
 from .library_picker import LibraryPicker, resolve_other_folder
+from .main_window_parts import tray
 from .settings_parts.extras import (
     SYSTEM_WINE,
     ExtrasMixin,
@@ -431,6 +432,17 @@ class SettingsPage(
             "Shows a desktop notification when an install, update or repair ends while Nadare "
             "is in the background. It needs a desktop that shows notifications."
         )
+        self.keep_in_tray = QCheckBox(i18n.tr("Close to the tray instead of quitting"))
+        if tray.tray_available():
+            self.keep_in_tray.setToolTip(
+                i18n.tr(
+                    "Closing the window only hides it; downloads carry on. Click the tray icon "
+                    "to bring it back, or use its Quit."
+                )
+            )
+        else:
+            self.keep_in_tray.setEnabled(False)
+            self.keep_in_tray.setToolTip(i18n.tr("This desktop does not show tray icons."))
         self.hide_uninstalled = QCheckBox("Hide games that are not installed in the sidebar")
         self.steam_deck_mode = QCheckBox(i18n.tr("Steam Deck mode"))
         self.steam_deck_mode.setToolTip(
@@ -446,6 +458,7 @@ class SettingsPage(
         launcher_form.addRow("", self.check_holds)
         launcher_form.addRow("", self.inhibit_sleep)
         launcher_form.addRow("", self.notify_when_done)
+        launcher_form.addRow("", self.keep_in_tray)
         launcher_form.addRow("", self.hide_uninstalled)
         launcher_form.addRow("", self.steam_deck_mode)
         # Only a Deck sees it: everywhere else it would be clutter.
@@ -772,9 +785,6 @@ class SettingsPage(
             backup_row.addWidget(self._backup_label, 1)
             backup_row.addWidget(self._backup_button)
             layout.addLayout(backup_row)
-            self.relink_button = self._make_relink_button()
-            self.move_button = self._make_move_button()
-            self.change_location_button = self._make_change_location_button()
             row = QHBoxLayout()
             row.addWidget(self.move_button)
             row.addWidget(self.relink_button)
@@ -784,7 +794,8 @@ class SettingsPage(
         return wrapper
 
     def _make_change_location_button(self) -> QPushButton:
-        button = QPushButton("Change location…")
+        # Parent to the page so an unplaced button can never become a top-level window (#2288).
+        button = QPushButton("Change location…", self)
         button.setAutoDefault(False)
         button.setVisible(False)
         button.clicked.connect(self._change_location)

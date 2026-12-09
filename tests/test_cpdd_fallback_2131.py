@@ -489,3 +489,105 @@ def test_all_crashed_names_the_missing_native_dll():
     assert "d3dcompiler_47.dll" not in externalops._all_crashed(
         externalpatch.CPDD_EN, [("v0.6.23", 101)]
     )
+
+
+# ------------------------------------------- #2327: a broken setup is not a bad release
+
+ALL = tuple(f"patcher-v0.6.{n}" for n in range(30, 17, -1))  # 0.6.30 .. 0.6.18, newest first
+
+
+def _history(**kwargs) -> externalpatch.ToolHistory:
+    return (
+        externalpatch.load_history(TOOL, _cache())
+        if not kwargs
+        else externalpatch.ToolHistory(**kwargs)
+    )
+
+
+def test_the_last_good_release_crashing_blames_the_setup_not_the_release(backend):
+    # 0.6.29 started here before; now everything exits at once (e.g. Wine refuses the prefix).
+    externalpatch.save_history(TOOL, _cache(), _history(last_good="patcher-v0.6.29"))
+    with pytest.raises(BackendError) as info:
+        _run(backend, ALL[:5], {tag: "crash" for tag in ALL})
+    message = str(info.value)
+    # It stops at the release known to work: older ones would fail the same way.
+    assert _tags_ran(backend) == ["patcher-v0.6.30", "patcher-v0.6.29"]
+    assert "0.6.29 started here before" in message
+    assert "Wine prefix" in message and "drive" in message
+    assert "Rebuild Wine prefix" in message
+    assert "unchanged" in message
+    history = externalpatch.load_history(TOOL, _cache())
+    assert history.bad == {}  # 0.6.30's crash in the same open is not held against it
+    assert history.last_good == "patcher-v0.6.29"
+
+
+def test_a_setup_failure_also_forgets_crashes_recorded_earlier(backend):
+    externalpatch.save_history(TOOL, _cache(), _history(last_good="patcher-v0.6.25"))
+    # First open: the newest four crash; 0.6.25 is not among them, so they are recorded.
+    with pytest.raises(BackendError):
+        _run(backend, ALL[:8], {tag: "crash" for tag in ALL})
+    assert set(externalpatch.load_history(TOOL, _cache()).bad) == set(ALL[:4])
+    backend.ran.clear()
+    # Second open: those are skipped, and 0.6.25, known to work here, crashes too.
+    with pytest.raises(BackendError) as info:
+        _run(backend, ALL[:8], {tag: "crash" for tag in ALL})
+    assert _tags_ran(backend) == ["patcher-v0.6.26", "patcher-v0.6.25"]
+    assert "0.6.25 started here before" in str(info.value)
+    assert externalpatch.load_history(TOOL, _cache()).bad == {}
+    # Once the setup is fixed, the newest is tried again.
+    backend.ran.clear()
+    record = _run(backend, ALL[:8], {})
+    assert record is not None and record.tag == "patcher-v0.6.30"
+
+
+def test_offline_the_last_good_copy_crashing_is_not_recorded(backend):
+    _checked("patcher-v0.6.27")
+    externalpatch.save_history(TOOL, _cache(), _history(last_good="patcher-v0.6.27"))
+    backend.outcomes = {"patcher-v0.6.27": "crash"}
+    with pytest.raises(BackendError) as info:
+        externalops.run(backend, TOOL.id, consent=True, fetch_release=_offline, fetch_exe=_no_fetch)
+    assert "0.6.27 started here before" in str(info.value)
+    history = externalpatch.load_history(TOOL, _cache())
+    assert history.bad == {}
+    assert history.last_good == "patcher-v0.6.27"
+
+
+def test_with_no_release_known_to_work_crashes_are_still_recorded(backend):
+    """#2131 unchanged: a first-time player whose newest releases crash steps back past them."""
+    with pytest.raises(BackendError):
+        _run(backend, ALL[:5], {tag: "crash" for tag in ALL[:4]})
+    assert set(externalpatch.load_history(TOOL, _cache()).bad) == set(ALL[:4])
+
+
+def test_crash_records_from_before_2327_have_no_date_and_no_longer_count(backend):
+    """A b33 record (12 releases blamed during a broken setup) must not pin the player to 0.6.18."""
+    _cache().mkdir(parents=True, exist_ok=True)
+    (_cache() / externalpatch.VERSIONS_NAME).write_text(
+        '{"last_good": "patcher-v0.6.18", "bad": {'
+        + ", ".join(f'"{tag}": "patcher-v0.6.30"' for tag in ALL[:12])
+        + "}}"
+    )
+    record = _run(backend, ALL, {})
+    assert record is not None and record.tag == "patcher-v0.6.30"
+    assert _tags_ran(backend) == ["patcher-v0.6.30"]
+
+
+def test_a_crash_record_counts_for_three_days_then_the_release_is_tried_again(backend, monkeypatch):
+    now = 1_800_000_000.0
+    monkeypatch.setattr(externalpatch.time, "time", lambda: now)
+    externalpatch.mark_crashed_at_start(TOOL, _cache(), "patcher-v0.6.30", newest="patcher-v0.6.30")
+    history = externalpatch.load_history(TOOL, _cache())
+    day = 24 * 3600
+    assert history.skipped(TOOL, "patcher-v0.6.30", now=now + 3 * day - 60) == ("patcher-v0.6.30",)
+    assert history.skipped(TOOL, "patcher-v0.6.30", now=now + 3 * day + 60) == ()
+    monkeypatch.setattr(externalpatch.time, "time", lambda: now + 3 * day + 60)
+    record = _run(backend, ALL[:3], {})
+    assert record is not None and record.tag == "patcher-v0.6.30"
+
+
+def test_a_release_that_works_again_loses_its_date_too(backend):
+    externalpatch.mark_crashed_at_start(TOOL, _cache(), "patcher-v0.6.30", newest="patcher-v0.6.30")
+    externalpatch.mark_good(TOOL, _cache(), "patcher-v0.6.30")
+    history = externalpatch.load_history(TOOL, _cache())
+    assert history.bad == {} and history.bad_at == {}
+    assert history.last_good == "patcher-v0.6.30"

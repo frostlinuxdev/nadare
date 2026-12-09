@@ -56,6 +56,7 @@ from typing import Any
 from ..core import (
     directdl,
     graphics,
+    mangohud,
     monitors,
     yostar,
 )
@@ -188,6 +189,7 @@ class ArknightsBackend(DirectBackend):
         Option("umu_binary", "umu-run binary", "path_file", advanced=True),
         Option("extra_env", "Environment", "env", "One KEY=VALUE per line.", advanced=True),
         monitors.OPTION,
+        mangohud.OPTION,
         Option("process_match", "Process match", "text", advanced=True),
         *SANDBOX_EXEMPTION_OPTIONS,
     )
@@ -369,7 +371,10 @@ class ArknightsBackend(DirectBackend):
         # A marker already there (an interrupted earlier run) must stay until a sync completes.
         was_marked = marker.exists() or marker.is_symlink()
         # An update cancelled before it replaced a file leaves the complete install usable.
-        was_complete = not was_marked and self._read_version_file() is not None
+        record = self._read_version_file()
+        was_complete = not was_marked and record is not None
+        trusted = self._trusted_installed_files(was_complete, record)
+        trust_kw: dict[str, Any] = {"trusted": trusted} if trusted else {}
         changed = threading.Event()
         self._write_install_marker()
         self.ctx.emit(Event("step", f"{self.display_name}: syncing {plan.version} directly"))
@@ -380,6 +385,7 @@ class ArknightsBackend(DirectBackend):
                 emit=self.ctx.emit,
                 cancel=self.ctx.cancel,
                 workers=_clamp_workers(workers),
+                **trust_kw,
                 changed=changed,
             )
         except directdl.DirectError as exc:
@@ -397,8 +403,8 @@ class ArknightsBackend(DirectBackend):
             if was_complete and not changed.is_set():
                 marker.unlink(missing_ok=True)
             raise
+        self._record_synced_version(plan)  # before the marker goes, as direct.py (#2322)
         marker.unlink(missing_ok=True)
-        self._record_synced_version(plan)
         self._remove_dropped(plan, recorded, owed)
         self.info(
             f"{self.display_name}: synced {summary.get('downloaded', 0)} file(s), "

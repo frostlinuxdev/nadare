@@ -20,6 +20,7 @@ from typing import Any
 from ...core import (
     atomicfile,
     paths,
+    storage,
 )
 from ...core.backends import (
     BackendError,
@@ -202,6 +203,19 @@ class VersionsMixin:
         except OSError as exc:
             # A read-only install tree must not turn a finished update into a failure.
             log.debug("%s: could not record the synced version: %s", self.display_name, exc)
+        # Kept in the profile, on the system disk: if this drive is gone later, the page says
+        # so instead of "Not installed" (#2331). Only a finished sync gets here.
+        # Only folders that exist now: a path never made is no proof of a drive.
+        found = {
+            key: str(folder)
+            for key, folder in (("install_dir", self.install_dir()), ("prefix", self.prefix()))
+            if folder.is_dir()
+        }
+        try:
+            if found:
+                self.ctx.set(storage.INSTALLED_PATHS_KEY, found)
+        except OSError as exc:  # a read-only config must not fail a finished sync
+            log.debug("%s: could not record the installed paths: %s", self.display_name, exc)
 
     def check_update(self) -> None:
         """Refresh the cached published version (direct mode only, offline-safe)."""

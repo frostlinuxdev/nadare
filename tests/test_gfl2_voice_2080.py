@@ -195,6 +195,32 @@ def test_an_existing_install_without_a_choice_keeps_every_voice(tmp_path, monkey
     assert chosen.plan_kwargs() == {"voice": "kr"}
 
 
+def test_option_default_matches_plan_for_old_and_new_installs(tmp_path, monkeypatch):
+    """#2080 follow-up: option_default reports 'all' on existing installs and 'jp' on fresh ones."""
+    from nadare.backends import direct
+
+    voice_opt = next(o for o in direct.Gfl2Backend.options if o.key == "gfl2_voice")
+    other_opt = next(o for o in direct.Gfl2Backend.options if o.key != "gfl2_voice")
+
+    fresh = direct.Gfl2Backend(make_context(tmp_path / "fresh", "direct-gfl2", {}))
+    assert fresh.option_default(voice_opt) == "jp"
+    assert fresh.option_default(voice_opt) == fresh.plan_kwargs()["voice"]
+    assert fresh.option_default(other_opt) == other_opt.default
+
+    old = direct.Gfl2Backend(make_context(tmp_path / "old", "direct-gfl2", {}))
+    monkeypatch.setattr(old, "_read_version_file", lambda: {"version": "1.0"})
+    assert old.option_default(voice_opt) == "all"
+    assert old.option_default(voice_opt) == old.plan_kwargs()["voice"]
+    assert old.option_default(other_opt) == other_opt.default
+
+    old_hao = direct.Gfl2HaoplayBackend(
+        make_context(tmp_path / "hao", "direct-gfl2-haoplay", {})
+    )
+    monkeypatch.setattr(old_hao, "_read_version_file", lambda: {"version": "1.0"})
+    assert old_hao.option_default(voice_opt) == "all"
+    assert old_hao.option_default(voice_opt) == old_hao.plan_kwargs()["voice"]
+
+
 # ---- switching language: the loose-file ledger must not fight the switch -----------------
 @pytest.fixture
 def serve():

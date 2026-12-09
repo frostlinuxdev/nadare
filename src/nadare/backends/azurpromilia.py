@@ -5,7 +5,8 @@
 from collections.abc import Callable
 from pathlib import Path
 
-from ..core import launchargs, nativedll
+from ..core import launchargs, nativedll, runtimewatch
+from ..core.backends import BackendError
 from ..core.diskspace import human_size
 from .arknights import ArknightsBackend
 from .direct import DirectBackend
@@ -99,7 +100,19 @@ class AzurPromiliaBackend(ArknightsBackend):
         try:
             if on_start is not None:
                 on_start()
-            return stream(cmd, env, on_line=self._on_line, cancel=self.ctx.cancel, cwd=cwd)
+            # This run's own output: umu can fail before the program starts and still exit 0,
+            # which read as "closed without changing the game files" (#2330).
+            watch = runtimewatch.RuntimeWatch()
+
+            def on_line(line: str) -> None:
+                watch.feed(line)
+                self._on_line(line)
+
+            code = stream(cmd, env, on_line=on_line, cancel=self.ctx.cancel, cwd=cwd)
+            if watch.umu_prefix_failed or watch.umu_setup_failed:
+                name = Path(args[0]).name if args else "The program"
+                raise BackendError(watch.explain(f"{name} could not be started."))
+            return code
         finally:
             # Direct ``proton run`` returns before Wine ends: the patcher may still be writing
             # when its edits are recorded (b29 final review).

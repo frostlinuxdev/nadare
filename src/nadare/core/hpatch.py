@@ -392,6 +392,8 @@ class _Output:
             raise HPatchError("the new file is not the size the patch declares")
         if self._digest is not None and self._digest.hexdigest() != self._want_md5:
             raise HPatchError("the new file does not match the patch's md5")
+        # On disk before it replaces the live file: a power cut must not leave it empty (#2322).
+        os.fsync(self._handle.fileno())
         self._handle.close()
         os.replace(self.temp, self.path)
         self._done = True

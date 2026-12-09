@@ -8,6 +8,7 @@ files, as the real ``vc_redist.x64.exe`` does) and let the real 7-Zip unpack it.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 
 import pytest
@@ -118,6 +119,28 @@ def test_a_planted_symlink_is_replaced_not_followed(tmp_path):
     vcunpack.unpack(_bundle(tmp_path), prefix)
     assert victim.read_text() == "precious"
     assert not (system32 / "vcruntime140.dll").is_symlink()
+
+
+@pytest.mark.parametrize("link", ["drive_c", "drive_c/windows", "drive_c/windows/system32"])
+def test_a_symlinked_folder_in_the_prefix_is_refused_not_written_through(tmp_path, link):
+    # #2322 security 5: a game in the Sandbox can swap a prefix folder for a link to a host folder.
+    prefix, _ = _prefix(tmp_path)
+    host = tmp_path / "host"
+    real = prefix / link
+    host.mkdir()
+    for child in real.rglob("*"):
+        target = host / child.relative_to(real)
+        if child.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(child.read_bytes())
+    before = sorted(str(p.relative_to(host)) for p in host.rglob("*"))
+    shutil.rmtree(real)
+    real.symlink_to(host, target_is_directory=True)
+    with pytest.raises(vcunpack.UnpackError, match="link"):
+        vcunpack.unpack(_bundle(tmp_path), prefix)
+    assert sorted(str(p.relative_to(host)) for p in host.rglob("*")) == before
 
 
 def test_no_prefix_means_no_unpack(tmp_path):

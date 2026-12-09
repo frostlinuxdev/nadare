@@ -18,6 +18,7 @@ import hashlib
 import logging
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import urllib.parse
@@ -128,17 +129,64 @@ def _version_key(name: str) -> tuple[tuple[int, int], ...]:
     return tuple((1, int(part)) if part.isdigit() else (0, 0) for part in name.split("."))
 
 
+def _plain_dirs(root: Path, parts: tuple[str, ...]) -> Path:
+    """Walk and create ``root/parts...`` as real directories, refusing symlinks (#2320)."""
+    here = Path(root)
+    for part in parts:
+        here = here / part
+        if here.is_symlink():
+            log.warning("endfield_shim: refusing symlinked folder %s", here)
+            raise ShimError(f"Refusing to use symlinked folder {here} in the prefix", step="stage")
+        try:
+            here.mkdir(exist_ok=True)
+        except FileExistsError:
+            raise ShimError(f"{here} is not a folder", step="stage") from None
+        except OSError as exc:
+            raise ShimError(f"cannot create {here}: {exc}", step="stage") from exc
+        if here.is_symlink() or not here.is_dir():
+            log.warning("endfield_shim: refusing non-directory %s", here)
+            raise ShimError(f"{here} is not a folder", step="stage")
+    return here
+
+
+def _existing_plain_dir(root: Path, parts: tuple[str, ...]) -> Path | None:
+    """Return ``root/parts...`` only when every component is a real directory (#2320)."""
+    here = Path(root)
+    for part in parts:
+        here = here / part
+        if here.is_symlink():
+            log.warning("endfield_shim: ignoring symlinked folder %s", here)
+            return None
+        if not here.is_dir():
+            return None
+    return here
+
+
 def find_games_exe(prefix: Path) -> Path | None:
     """Return the newest ``Games.exe`` installed in the prefix, if any."""
     found: list[tuple[tuple[tuple[int, int], ...], Path]] = []
     for program_files in ("Program Files", "Program Files (x86)"):
-        root = prefix / "drive_c" / program_files / "GRYPHLINK"
-        if not root.is_dir():
+        root = _existing_plain_dir(prefix, ("drive_c", program_files, "GRYPHLINK"))
+        if root is None:
             continue
-        for child in root.iterdir():
+        try:
+            children = list(root.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if child.is_symlink() or not child.is_dir():
+                if child.is_symlink():
+                    log.warning("endfield_shim: ignoring symlinked version folder %s", child)
+                continue
             exe = child / "Games.exe"
-            if exe.is_file():
-                found.append((_version_key(child.name), exe))
+            try:
+                info = exe.lstat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                log.warning("endfield_shim: ignoring non-regular %s", exe)
+                continue
+            found.append((_version_key(child.name), exe))
     if not found:
         return None
     return max(found, key=lambda item: item[0])[1]
@@ -221,15 +269,34 @@ def build_shim(
 
 
 def _atomic_copy(src: Path, dest: Path) -> None:
-    """Copy ``src`` to ``dest`` through a temporary sibling."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    temporary = dest.with_name(dest.name + ".tmp")
+    """Copy a regular file ``src`` to ``dest`` without following symlinks on either side (#2320)."""
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    src_fd = os.open(src, flags)
     try:
-        shutil.copyfile(src, temporary)
-        os.replace(temporary, dest)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
+        src_fh = os.fdopen(src_fd, "rb")
+    except OSError:
+        os.close(src_fd)
         raise
+    with src_fh:
+        if not stat.S_ISREG(os.fstat(src_fh.fileno()).st_mode):
+            raise OSError(f"{src} is not a regular file")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dst_fd, temp_name = tempfile.mkstemp(
+            dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp"
+        )
+        temporary = Path(temp_name)
+        try:
+            with os.fdopen(dst_fd, "wb") as dst_fh:
+                shutil.copyfileobj(src_fh, dst_fh)
+            os.replace(temporary, dest)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
 
 
 def extract_games_exe(
@@ -297,7 +364,13 @@ def _obtain_games(
 
     installed = find_games_exe(prefix)
     if installed is not None:
-        _atomic_copy(installed, cache)
+        try:
+            _atomic_copy(installed, cache)
+        except OSError as exc:
+            log.warning("endfield_shim: refusing to cache %s: %s", installed, exc)
+            raise ShimError(
+                f"cannot copy Games.exe from the prefix: {exc}", step="stage"
+            ) from exc
         return cache
 
     try:
@@ -383,12 +456,24 @@ def ensure_files(
         extract_run=extract_run,
     )
 
-    stage = prefix.joinpath(*_STAGE_PARTS)
+    stage = _plain_dirs(prefix, _STAGE_PARTS)
     staged_shim = stage / "suspend_start.exe"
     staged_games = stage / "Games.exe"
-    stage.mkdir(parents=True, exist_ok=True)
     for src, dest in ((shim_cache, staged_shim), (games, staged_games)):
-        if not dest.is_file() or not filecmp.cmp(src, dest, shallow=False):
-            shutil.copyfile(src, dest)
+        try:
+            dest_info = dest.lstat()
+        except OSError:
+            dest_info = None
+        same = (
+            dest_info is not None
+            and stat.S_ISREG(dest_info.st_mode)
+            and filecmp.cmp(src, dest, shallow=False)
+        )
+        if not same:
+            try:
+                _atomic_copy(src, dest)
+            except OSError as exc:
+                log.warning("endfield_shim: cannot stage %s: %s", dest, exc)
+                raise ShimError(f"cannot stage {dest.name}: {exc}", step="stage") from exc
 
     return ShimFiles(shim=staged_shim, games=staged_games)

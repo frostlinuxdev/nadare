@@ -12,6 +12,7 @@ import shlex
 from pathlib import Path
 from typing import Any
 
+from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -29,7 +30,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ...core import launchargs
+from ...core import graphicsapi, launchargs
 from ...core import runners as runners_core
 from ...core.backends import BackendContext, GameBackend, Option, config_only
 from ...core.backends import get as backend_get
@@ -194,6 +195,12 @@ class OptionsMixin:
         self._prefix_lock_note = None
         self._backup_label = None
         self._backup_button = None
+        # Delete any unplaced location buttons from the previous build (parented to self,
+        # not in _options_host_layout) so they do not accumulate across rebuilds (#2288).
+        for old in (self.relink_button, self.move_button, self.change_location_button):
+            if old is not None and not sip.isdeleted(old) and old.parent() is self:
+                old.hide()
+                old.deleteLater()
         self.relink_button = self._make_relink_button()
         self.move_button = self._make_move_button()
         self.change_location_button = self._make_change_location_button()
@@ -473,6 +480,13 @@ class OptionsMixin:
                     if option.kind == "runner"
                     else self._option_value(data, option.key)
                 )
+                if (
+                    option.key == "graphics_api"
+                    and graphicsapi.removed_note(kind, value) is not None
+                ):
+                    # A choice Nadare removed shows as Automatic instead of "(not recognised)"
+                    # (#2286); saving the page clears the stale value.
+                    value = graphicsapi.AUTOMATIC
                 self._set_editor(option, editor, value, self._option_default(option, backend))
 
     def _refuse_broken_values(self, backend: str, runner_text: str, index: int) -> bool:

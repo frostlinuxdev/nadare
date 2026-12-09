@@ -13,6 +13,7 @@ from nadare.core.backends import get
 GAME_MODULES = (
     "direct_bpsr",
     "direct_games",
+    "direct_gfl2",
     "direct_petit_planet",
     "direct_r1999",
     "direct_strinova",
@@ -87,9 +88,10 @@ def test_both_module_import_orders_work():
         "names = direct._GAME_EXPORTS; "
         "missing = [n for n in names if n not in vars(direct)]; "
         "assert not missing, missing; "
-        "from nadare.backends import direct_bpsr, direct_games, direct_petit_planet, "
+        "from nadare.backends import direct_bpsr, direct_games, direct_gfl2, direct_petit_planet, "
         "direct_r1999, direct_strinova, direct_tof, direct_wuwa; "
-        "mods = {'direct_games': direct_games, 'direct_petit_planet': direct_petit_planet, "
+        "mods = {'direct_games': direct_games, 'direct_gfl2': direct_gfl2, "
+        "'direct_petit_planet': direct_petit_planet, "
         "'direct_wuwa': direct_wuwa, "
         "'direct_tof': direct_tof, 'direct_r1999': direct_r1999, "
         "'direct_strinova': direct_strinova, 'direct_bpsr': direct_bpsr}; "

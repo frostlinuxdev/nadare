@@ -24,7 +24,7 @@ from ....core.backends import (
     BackendError,
 )
 from ....core.events import Event
-from ....core.secrets import SecretStore, SecretStoreError, default_collection_exists
+from ....core.secrets import SecretStore, SecretStoreError
 from .shared import (
     _KEYRING_CACHE,
     _LIVE_LOCK,
@@ -90,13 +90,7 @@ def forget_saved_credential(profile: str) -> None:
     _cache_keyring(profile, None)
 
 
-def _read_keyring(profile: str) -> dict[str, str] | None:
-    """Read the persisted credential, or ``None`` when there definitively is none.
-
-    A :class:`SecretStoreError` (locked service, D-Bus hiccup) propagates so the
-    caller can avoid caching a transient failure.
-    """
-    raw = credential_store().get(profile)
+def _decode_credential(raw: str | None) -> dict[str, str] | None:
     if not raw:
         return None
     try:
@@ -111,6 +105,15 @@ def _read_keyring(profile: str) -> dict[str, str] | None:
     }
 
 
+def _read_keyring(profile: str) -> dict[str, str] | None:
+    """Read the persisted credential, or ``None`` when there definitively is none.
+
+    A :class:`SecretStoreError` (locked service, D-Bus hiccup) propagates so the
+    caller can avoid caching a transient failure.
+    """
+    return _decode_credential(credential_store().get(profile))
+
+
 def _keyring_credential_checked(profile: str) -> tuple[dict[str, str] | None, bool]:
     """The persisted credential, and True when the keyring could not be read.
 
@@ -120,10 +123,16 @@ def _keyring_credential_checked(profile: str) -> tuple[dict[str, str] | None, bo
     with _LIVE_LOCK:
         if profile in _KEYRING_CACHE:
             return _KEYRING_CACHE[profile], False
+    store = credential_store()
     try:
-        cred = _read_keyring(profile)
+        raw = store.get(profile)
     except SecretStoreError:
         return None, True
+    if raw is None and not store.keyring_available and store.secure:
+        # No sealed copy yet and no Secret Service in this process (e.g. Steam shortcut):
+        # treat as unreadable so the user is told to open Nadare once (#2283).
+        return None, True
+    cred = _decode_credential(raw)
     with _LIVE_LOCK:
         return _KEYRING_CACHE.setdefault(profile, cred), False
 
@@ -302,14 +311,13 @@ class CredentialsMixin:
         """
         deleted = True
         _WIPES[self.ctx.name] = _WIPES.get(self.ctx.name, 0) + 1
-        # No default collection means nothing was ever stored; deleting would
-        # create the collection and pop the "Choose password for new keyring"
-        # dialog. Only False proves that, so None/True keep deleting as before.
-        if default_collection_exists() is not False:
-            try:
-                self._store().delete(self.ctx.name)
-            except SecretStoreError:
-                deleted = False
+        # SecretStore.delete removes the sealed copy first and itself skips the keyring when
+        # there is no default collection (a keyring call would pop "Choose password for new
+        # keyring"), so it always runs: skipping it here left the sealed login behind (#2322).
+        try:
+            self._store().delete(self.ctx.name)
+        except SecretStoreError:
+            deleted = False
         _cache_keyring(self.ctx.name, None)
         return deleted
 

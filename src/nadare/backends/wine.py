@@ -33,6 +33,7 @@ with the other generic backends, which use the same subprocess machinery.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import shlex
 import shutil
@@ -45,16 +46,21 @@ from typing import Any
 
 from ..core import (
     download,
+    gamelogs,
     graphics,
+    graphicsapi,
     launchargs,
     legacywine,
+    mangohud,
     monitors,
     paths,
+    prefixguard,
     process,
     protoncmd,
     runlock,
     runners,
     shadercache,
+    storage,
     vcredist,
 )
 from ..core import sandbox as sandbox  # noqa: F401 - tests patch sandbox through this module
@@ -70,6 +76,8 @@ from ..core.config import as_bool, profile_value
 from ..core.events import Cancel, Cancelled, Event, mask
 from ..core.prefixtools import PrefixToolsMixin
 from ..core.sandboxed import SANDBOX_EXEMPTION_OPTIONS, SandboxMixin
+
+log = logging.getLogger("nadare.backends.wine")
 
 _SIGNAL_TERM = 15
 
@@ -745,6 +753,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             advanced=True,
         ),
         monitors.OPTION,
+        mangohud.OPTION,
         Option(
             "process_match",
             "Process match",
@@ -839,7 +848,15 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         """The launch log line for the runner: Proton or Wine, and the folder used with its
         source, so a log says which copy ran (#2165)."""
         tag = "Proton" if runner else "Wine"
-        return runners.runner_log_line(self._runner_used(runner), name=tag)
+        line = runners.runner_log_line(self._runner_used(runner), name=tag)
+        gfx = graphicsapi.describe_launch(
+            self.kind,
+            profile_setting(self.ctx.profile, "graphics_api", None),
+            launchargs.parse(profile_setting(self.ctx.profile, "launch_args")),
+        )
+        if gfx is not None:
+            line = f"{line}, graphics_api: {gfx[1]}"
+        return line
 
     def _runner_used(self, runner: str | None) -> Path | None:
         """The Proton tree ``runner`` names (a family's own pin, or a path or name), or ``None``."""
@@ -926,6 +943,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         bus) cannot run, so Proton runs directly like the catalog games (VMs, 2026-11-14).
         """
         prefix = self._prefix()
+        prefixguard.require_owned(prefix)  # #2328: Wine refuses another user's prefix
         if prefix == self.ctx.data_path() / "prefix":
             self.ctx.data_dir()  # Wine/Proton create the prefix itself, not its parent
         env = process.build_env(
@@ -968,6 +986,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         env.update(graphics.renderer_env(self.ctx.profile, kind=kind, environ=env))
         graphics.apply_env(env, self.ctx, report=self.info)
         monitors.apply_env(env, self.ctx)
+        mangohud.apply_env(env, self.ctx, report=self.info)
         shadercache.prepare(
             self.ctx.name,
             env,
@@ -1010,8 +1029,20 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
 
     def _run_in_prefix(self, argv: list[str]) -> int:
         """Run ``argv`` inside this profile's Wine/Proton prefix."""
-        cmd, env = self._prefix_command(list(argv))
-        return stream(cmd, env, on_line=lambda line: self.info(mask(line)), cancel=self.ctx.cancel)
+        # Keep the prefix inside the Sandbox when Sandbox is enabled (#2318).
+        sandboxed = self.secure_mode_enabled()
+        if sandboxed:
+            cmd, env = self._prefix_command(list(argv), sandboxed=True)
+            cmd, env = self._wrap_prefix_run(cmd, env, argv)
+        else:
+            cmd, env = self._prefix_command(list(argv))
+        try:
+            return stream(
+                cmd, env, on_line=lambda line: self.info(mask(line)), cancel=self.ctx.cancel
+            )
+        finally:
+            if sandboxed:
+                self._cleanup_sandbox()
 
     def launch_secrets(self) -> tuple[str, ...]:
         """Values that must never appear in a log line (default: none)."""
@@ -1040,6 +1071,31 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             cancel=self.ctx.cancel,
         )
 
+    def _storage_problem(self) -> storage.StorageProblem | None:
+        install_folder = path_option(profile_setting(self.ctx.profile, "install_dir"))
+        if install_folder is None:
+            configured = (
+                profile_setting(self.ctx.profile, "exe_name")
+                or profile_setting(self.ctx.profile, "launch_exe")
+                or profile_setting(self.ctx.profile, "script")
+            )
+            if isinstance(configured, str) and configured.strip():
+                candidate = Path(os.path.expanduser(configured.strip()))
+                if candidate.is_absolute():
+                    install_folder = candidate.parent
+        return storage.check_profile_storage(
+            self.ctx.profile,
+            install_dir=install_folder,
+            prefix=self._prefix(),
+            profile_name=self.ctx.name,
+            data_dir=self.ctx.data_path(),
+        )
+
+    def _require_storage(self) -> None:
+        problem = self._storage_problem()
+        if problem is not None:
+            raise BackendError(problem.message)
+
     # ---- contract ----------------------------------------------------------
     def status(self) -> Status:
         configured = (
@@ -1047,6 +1103,18 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             or profile_setting(self.ctx.profile, "launch_exe")
             or profile_setting(self.ctx.profile, "script")
         )
+        problem = self._storage_problem()
+        if problem is not None:
+            return storage.missing_status(
+                problem,
+                {
+                    "exe": "",
+                    "prefix": str(self._prefix()),
+                    "runner": self._runner() or "",
+                    "pids": [],
+                    "renderer": getattr(self, "_renderer", None) or "",
+                },
+            )
         target: Path | None
         try:
             target = self._target()
@@ -1124,6 +1192,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         self.ctx.cancel.cancel()
 
     def launch(self) -> int:
+        self._require_storage()
         with self._run_lock():
             return self._launch()
 
@@ -1140,6 +1209,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             _renderer, note = graphics.effective_renderer(self.ctx.profile)
             if note:
                 self.info(note)
+            self._launch_wall_start = time.time()
             probe = graphics.RendererProbe(
                 lambda: scan_pids(self._patterns()),
                 on_result=lambda label: self.info(f"renderer: {label}"),
@@ -1152,8 +1222,41 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
                 probe.stop()
                 probe.join(timeout=1.0)
                 self._renderer = probe.result
+                self._log_observed_graphics_api()
         finally:
             self._stop_link_relay()
+
+    def _log_observed_graphics_api(self) -> None:
+        """Record which Graphics API the game actually used next to what was chosen (#2284)."""
+        try:
+            self._log_observed_graphics_api_inner()
+        except Exception as exc:  # noqa: BLE001 - runs in launch teardown: never hide the exit
+            log.debug("graphics_api observation skipped: %s", exc)
+
+    def _log_observed_graphics_api_inner(self) -> None:
+        gfx = graphicsapi.describe_launch(
+            self.kind,
+            profile_setting(self.ctx.profile, "graphics_api", None),
+            launchargs.parse(profile_setting(self.ctx.profile, "launch_args")),
+        )
+        if gfx is None:
+            return
+        try:
+            install, prefix = gamelogs.folders(self.ctx.profile)
+        except Exception:  # noqa: BLE001 - observation must never break launch teardown
+            install, prefix = None, None
+        if prefix is None:
+            try:
+                prefix = self._prefix()
+            except Exception:  # noqa: BLE001
+                prefix = None
+        observed, source = graphicsapi.observe_api(
+            getattr(self, "_renderer", None),
+            install=install,
+            prefix=prefix,
+            since=getattr(self, "_launch_wall_start", None),
+        )
+        self.info(graphicsapi.format_observed(gfx[1], observed, source))
 
     def stop(self) -> None:
         pids = scan_pids(self._patterns())

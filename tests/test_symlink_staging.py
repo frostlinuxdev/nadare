@@ -69,4 +69,6 @@ def test_done_record_does_not_follow_a_planted_temp_symlink(tmp_path):
     written = json.loads(record_path.read_text(encoding="utf-8"))
     written.pop("sequence", None)  # the apply-order field is assigned when written
     assert written == dd._done_record(plan, archive)
-    assert not (state / "game.done.tmp").exists()
+    # The record is written through a unique private temp name (#2322): the planted
+    # link is neither followed nor used.
+    assert (state / "game.done.tmp").is_symlink()

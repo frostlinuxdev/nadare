@@ -233,7 +233,7 @@ def test_hoyo_honkai_impact_uses_its_game_and_asset_sophon_manifests():
     )
     build = (
         "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"
-        "?branch=main&package_id=19XDCbNucU&password=ag43v1QVxlUH"
+        "?branch=main&package_id=19XDCbNucU&password=FakePass0001"
     )
     f = FakeFetch(
         {

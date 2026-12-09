@@ -710,6 +710,21 @@ def test_dna_runs_under_its_umu_id_so_the_cef_fix_applies(tmp_path, monkeypatch,
     assert env["GAMEID"] == "umu-3950020" and env["UMU_ID"] == "umu-3950020"
 
 
+@pytest.mark.parametrize("sandboxed", [False, True])
+def test_endfield_runs_under_its_umu_id_so_the_runner_fix_applies(tmp_path, monkeypatch, sandboxed):
+    # umu-endfield.py (GE- and DW-Proton) links the 64 HG_IL2CPP_MMAP files in
+    # LocalLow to /dev/shm, so loading writes to RAM instead of the disk (#1954). In the
+    # Sandbox that /dev/shm is the game's own and goes away when it quits (#2225).
+    from nadare.backends import direct
+
+    ctx = make_context(tmp_path, "direct-endfield", {"prefix": str(tmp_path / "pfx")})
+    b = direct.EndfieldBackend(ctx)
+    monkeypatch.setattr(b, "resolve_runner", lambda: ("/opt/proton", "proton"))
+    monkeypatch.setattr("nadare.core.umu.system", lambda configured="umu-run": "/usr/bin/umu-run")
+    env = b._prefix_command(["x.exe"], sandboxed=sandboxed)[1]
+    assert env["GAMEID"] == "umu-endfield" and env["UMU_ID"] == "umu-endfield"
+
+
 def test_a_profile_gameid_still_wins_for_wuwa(tmp_path, monkeypatch):
     env = _wuwa_env(tmp_path, monkeypatch, {"extra_env": {"GAMEID": "0", "UMU_ID": "0"}})
     assert env["GAMEID"] == "0" and env["UMU_ID"] == "0"

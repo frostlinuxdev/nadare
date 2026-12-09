@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from . import execmount, flatpakgl, holds, inhibit, nvidiarestart, playtime
+from . import execmount, flatpakgl, holds, inhibit, nvidiarestart, playtime, storage
 from .backends import BackendError
 from .config import as_bool
 
@@ -35,6 +35,8 @@ class HoldBlocked(BackendError):
 
 def check(backend: Any, *, ignore_hold: bool = False) -> None:
     """Raise :class:`~nadare.core.backends.BackendError` when Play must not start."""
+    # Missing or unmounted game drive / prefix (#2331).
+    storage.guard_launch(backend)
     # The Flatpak's graphics package for this driver (a game would show a black window).
     flatpakgl.guard_launch(backend)
     # An NVIDIA driver updated without a restart (the game would crash at start).

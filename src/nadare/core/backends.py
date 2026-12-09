@@ -271,6 +271,10 @@ class GameBackend(ABC):
     #: operation again resumes them. Pause uses the context's Cancel, with no extra method.
     supports_resume: ClassVar[bool] = False
 
+    #: ``verify()`` checks the context's Cancel while it reads files, so the page may offer
+    #: CANCEL during Check game files (#2281). Verify only reads, so stopping is always safe.
+    verify_cancellable: ClassVar[bool] = False
+
     #: True when ``remake_prefix()`` rebuilds this backend's Wine prefix.
     supports_remake_prefix: ClassVar[bool] = False
 
@@ -655,6 +659,14 @@ def supports_resume(kind: str) -> bool:
         return False
 
 
+def verify_cancellable(kind: str) -> bool:
+    """Whether Check game files of ``kind`` stops on Cancel (safe for unknown kinds)."""
+    try:
+        return bool(get(kind).verify_cancellable)
+    except BackendError:
+        return False
+
+
 def supports_update(kind: str) -> bool:
     """Whether ``kind`` can update its game (safe for unknown kinds)."""
     try:
@@ -824,6 +836,7 @@ __all__ = [
     "supports_login",
     "supports_update",
     "supports_resume",
+    "verify_cancellable",
     "UNLIMITED_KINDS",
     "one_per_game",
     "existing_profile",

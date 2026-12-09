@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from collections.abc import Mapping
 from typing import Any, Protocol
@@ -21,6 +22,15 @@ log = logging.getLogger(__name__)
 
 #: How long the Game Mode refusal window stays open before closing itself (#2113).
 DIALOG_TIMEOUT_MS = 30_000
+
+#: E-mail addresses must not be written to nadare.log (#2283).
+_EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
+
+
+def _sanitize_for_log(message: str) -> str:
+    """Keep a refusal one-line and free of e-mail addresses; MaskingFilter scrubs tokens (#2283)."""
+    single_line = " ".join(part.strip() for part in message.splitlines() if part.strip())
+    return _EMAIL_RE.sub("<redacted>", single_line)
 
 
 class _HasProfiles(Protocol):
@@ -82,21 +92,33 @@ def show_dialog(title: str, body: str, *, timeout_ms: int = DIALOG_TIMEOUT_MS) -
         return False
 
 
-def refused(config: _HasProfiles, name: str, message: str) -> None:
-    """Notify that ``name`` did not start and why, unless a terminal shows the error already."""
+def refused(
+    config: _HasProfiles, name: str, message: str, *, code: int | None = None
+) -> None:
+    """Log the refusal to ``nadare.log`` and notify when no terminal shows stderr (#1876, #2283)."""
+    code_part = f" (code {code})" if code is not None else ""
+    log.warning(
+        "launch refused for %s%s: %s",
+        name or "(unknown)",
+        code_part,
+        _sanitize_for_log(message),
+    )
     if has_terminal():
         return
     data = config.profiles.get(name) if name else None
     title = str((data or {}).get("title") or name or "The game")
     summary = i18n.translate("{title} did not start", title=title)
     body = f"{message}\n" + i18n.translate("Open Nadare for details.")
+    delivered = False
     try:
         from .gui import notify
 
-        notify.send(summary, body)
+        delivered = bool(notify.send(summary, body))
     except Exception:  # noqa: BLE001 - a missing Qt or bus must never change the exit code
         log.debug("could not send the launch notification", exc_info=True)
-    if in_game_mode():
+    # Game Mode shows no notifications; on the desktop the window stands in for one that
+    # was not delivered, so a refused shortcut launch is never silent (#2283).
+    if in_game_mode() or (not delivered and has_display()):
         try:
             show_dialog(summary, body)
         except Exception:  # noqa: BLE001 - a missing Qt or display must never change the exit code
@@ -104,14 +126,19 @@ def refused(config: _HasProfiles, name: str, message: str) -> None:
 
 
 def refused_launch(
-    command: str, config: _HasProfiles | None, name: str | None, message: str | None
+    command: str,
+    config: _HasProfiles | None,
+    name: str | None,
+    message: str | None,
+    *,
+    code: int | None = None,
 ) -> None:
     """:func:`refused` for ``nadare launch`` only; no ``message`` or another command: nothing.
 
     ``config`` is None when the settings could not be read: the game is named by its key.
     """
     if command == "launch" and message:
-        refused(config or _NoProfiles(), name or "", message)
+        refused(config or _NoProfiles(), name or "", message, code=code)
 
 
 def notice_not_accepted(command: str, config: _HasProfiles, name: str | None, notice: str) -> None:
@@ -122,7 +149,14 @@ def notice_not_accepted(command: str, config: _HasProfiles, name: str | None, no
         file=sys.stderr,
     )
     message = i18n.translate("Open Nadare and accept the account notice first.")
-    refused_launch(command, config, name, message)
+    refused_launch(command, config, name, message, code=2)
+
+
+def log_start(args: Any, version: str) -> None:
+    """Record a ``nadare launch`` in nadare.log: shortcut launches have no terminal (#2283)."""
+    if getattr(args, "command", "") == "launch":
+        name = getattr(args, "profile", None) or "(default)"
+        log.info("launch start for %s (nadare %s)", name, version)
 
 
 def cli_error(args: Any, message: str, code: int) -> int:
@@ -131,9 +165,138 @@ def cli_error(args: Any, message: str, code: int) -> int:
     For failures before the settings are read (#2113): the game is named by its key.
     """
     print(f"[error] {message}", file=sys.stderr)
-    refused_launch(getattr(args, "command", ""), None, getattr(args, "profile", None), message)
+    refused_launch(
+        getattr(args, "command", ""), None, getattr(args, "profile", None), message, code=code
+    )
     return code
 
 
 class _NoProfiles:
     profiles: Mapping[str, Mapping[str, Any]] = {}
+
+
+#: Maximum seconds ``nadare launch`` waits for a DirectBackend update check (#2282).
+CLI_UPDATE_CHECK_TIMEOUT = 5.0
+
+
+def _run_update_check_bounded(backend: Any, timeout: float) -> tuple[bool, Exception | None]:
+    """Run ``backend.check_update()`` in a daemon thread with a short time limit (#2282)."""
+    import threading
+
+    error: list[Exception] = []
+
+    def _worker() -> None:
+        try:
+            backend.check_update()
+        except Exception as exc:  # noqa: BLE001 - fail open on any check error
+            error.append(exc)
+
+    thread = threading.Thread(target=_worker, name="nadare-cli-update-check", daemon=True)
+    thread.start()
+    thread.join(timeout=timeout)
+    if thread.is_alive():
+        return True, None
+    return False, (error[0] if error else None)
+
+
+def check_direct_update(backend: Any, name: str) -> None:
+    """Refuse a CLI launch of a DirectBackend game when a newer version is published (#2282).
+
+    Shortcut / SteamOS Gaming Mode launches run ``nadare launch -p <profile>`` with no GUI
+    window. Fail open on any network, timeout, feed or version-lookup problem so launch still
+    works offline; only a confirmed newer live version stops the launch.
+    """
+    from .core.backends import BackendError
+
+    try:
+        message = _direct_update_needed(backend, name)
+    except Exception as exc:  # noqa: BLE001 - any error deciding launches the game as before
+        log.warning("%s: pre-launch update check failed (%s); launching anyway", name, exc)
+        return
+    if message:
+        raise BackendError(message)
+
+
+def _direct_update_needed(backend: Any, name: str) -> str | None:
+    """The "Update needed" message for :func:`check_direct_update`, or ``None`` to launch."""
+    from .backends.direct import DirectBackend
+    from .core import gamefacts, gameversion, storage
+
+    if not isinstance(backend, DirectBackend):
+        return
+    if storage.check_backend(backend) is not None:
+        return
+    if not backend.direct_mode() or backend._steam_managed():
+        return
+    target = backend.direct_target()
+    if target is None or not target.is_file() or backend._install_incomplete():
+        return
+    ctx = getattr(backend, "ctx", None)
+    config_data = getattr(getattr(ctx, "config", None), "data", None)
+    if isinstance(config_data, dict) and not config_data.get("check_updates", True):
+        return
+    profile = getattr(ctx, "profile", None)
+    game = str(
+        (profile.get("title") if isinstance(profile, dict) else "")
+        or getattr(backend, "display_name", "")
+        or name
+    )
+    if getattr(backend, "updates_optional", False):
+        log.info("%s: pre-launch update check skipped (updates are optional); launching", game)
+        return
+    record = backend._read_version_file()
+    if record is None or not record.get("version"):
+        log.info(
+            "%s: pre-launch update check skipped (installed version unknown); launching", game
+        )
+        return
+    timed_out, exc = _run_update_check_bounded(backend, CLI_UPDATE_CHECK_TIMEOUT)
+    if timed_out:
+        log.warning(
+            "%s: pre-launch update check timed out after %.1fs; launching anyway",
+            game,
+            CLI_UPDATE_CHECK_TIMEOUT,
+        )
+        return
+    if exc is not None:
+        log.warning("%s: pre-launch update check failed (%s); launching anyway", game, exc)
+        return
+    try:
+        status = backend.status()
+        latest_record = backend._read_latest()
+    except Exception as status_exc:  # noqa: BLE001 - fail open on status read error
+        log.warning(
+            "%s: pre-launch update check could not read status (%s); launching anyway",
+            game,
+            status_exc,
+        )
+        return
+    if status.state != "installed":
+        return
+    if latest_record is None or not latest_record.get("version"):
+        log.info(
+            "%s: pre-launch update check could not read latest version; launching anyway", game
+        )
+        return
+    if not gamefacts.update_available(status):
+        return
+    installed = str(status.version or (status.data or {}).get("version") or "")
+    if (status.data or {}).get("pending_quality"):
+        # WuWa sets update_available for a switched resource tier even when the game version
+        # itself is current; only block when a newer game version is actually published (#2282).
+        published = str(latest_record["version"])
+        if (
+            not installed
+            or gameversion.versions_equal(installed, published)
+            or gameversion.version_older(published, installed)
+        ):
+            return
+        latest = published
+    else:
+        latest = str((status.data or {}).get("latest_version") or "")
+    if not installed or not latest:
+        log.info(
+            "%s: pre-launch update check could not compare versions; launching anyway", game
+        )
+        return
+    return f"Update needed: open Nadare to update {game} (installed {installed}, latest {latest})"

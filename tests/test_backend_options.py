@@ -12,6 +12,7 @@ import inspect
 
 import pytest
 
+from nadare.core import mangohud
 from nadare.core.backends import OPTION_KINDS, Option, get, kinds
 
 
@@ -35,6 +36,9 @@ def test_every_registered_backend_declares_unique_real_options() -> None:
         source = "\n".join(
             inspect.getsource(module) for module in modules if module.__name__.startswith("nadare.")
         )
+        # The per-game MangoHud option is read in core, by apply_env, which every Wine
+        # launch path calls (#1848).
+        source += inspect.getsource(mangohud)
         for option in options:
             assert option.kind in OPTION_KINDS
             assert option.key in source, f"{kind}: {option.key!r} is not a real key"

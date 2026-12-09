@@ -147,10 +147,12 @@ class R1999Backend(WebView2SignInMixin, DirectBackend):
         if not self.install_dir().is_dir():
             raise BackendNotInstalled(f"{self.display_name} is not installed")
         self._force_full = True
+        self._repairing = True
         self._loaded_plan = None
         try:
             self._sync_direct()
         finally:
+            self._repairing = False
             self._force_full = False
         plan = self._loaded_plan
         if plan is None:

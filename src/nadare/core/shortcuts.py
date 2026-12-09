@@ -887,7 +887,7 @@ def add_steam_shortcut(
                 entry["icon"] = icon
             backup = path.with_name(path.name + ".nadare-bak")
             if not backup.exists():
-                backup.write_bytes(path.read_bytes())
+                _atomic_write_bytes(backup, path.read_bytes(), 0o644)
             _atomic_write_bytes(path, vdf_dumps(existing), 0o644)
             _write_grid_art(path, profile, appid, profiles)
             return True
@@ -913,7 +913,7 @@ def add_steam_shortcut(
         existing.append(record)
         backup = path.with_name(path.name + ".nadare-bak")
         if path.exists() and not backup.exists():
-            backup.write_bytes(path.read_bytes())
+            _atomic_write_bytes(backup, path.read_bytes(), 0o644)
         _atomic_write_bytes(path, vdf_dumps(existing), 0o644)
         _write_grid_art(path, profile, appid, profiles)
         return True
@@ -939,7 +939,7 @@ def remove_steam_shortcut(shortcuts_vdf: str | os.PathLike[str], profile: str) -
             )
         backup = path.with_name(path.name + ".nadare-bak")
         if not backup.exists():
-            backup.write_bytes(path.read_bytes())
+            _atomic_write_bytes(backup, path.read_bytes(), 0o644)
         _atomic_write_bytes(path, vdf_dumps(kept), 0o644)
         for entry in removed:
             steamgrid.remove_grid(path, _grid_appid(entry))
@@ -1075,7 +1075,7 @@ def refresh_steam_shortcuts(
             backup = path.with_name(path.name + ".nadare-bak")
             try:
                 if not backup.exists():
-                    backup.write_bytes(path.read_bytes())
+                    _atomic_write_bytes(backup, path.read_bytes(), 0o644)
                 _atomic_write_bytes(path, vdf_dumps(kept), 0o644)
             except OSError as exc:
                 warnings.append(f"could not refresh {path}: {exc}")

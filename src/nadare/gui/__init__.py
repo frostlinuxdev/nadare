@@ -126,7 +126,9 @@ def _application():
         from . import nativedialogs
 
         nativedialogs.apply()
-        app = QApplication([])
+        # argv[0] names the app: Qt's xcb plugin builds WM_CLASS ("nadare", "Nadare") from it and
+        # sets none from an empty argv, so X11 docks could not match StartupWMClass (#2306).
+        app = QApplication(["nadare"])
     return app
 
 

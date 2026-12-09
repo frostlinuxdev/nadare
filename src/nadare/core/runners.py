@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -360,7 +361,15 @@ def list_runners() -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # GitHub release resolution
 # ---------------------------------------------------------------------------
-def _release(spec: RunnerSpec, tag: str | None, *, timeout: int = 30) -> dict[str, Any]:
+# What a GitHub fetch can really raise: HTTP/URL failures (DownloadError), socket and
+# timeout errors (OSError), a cut-off reply (HTTPException) and bad JSON or text
+# (ValueError). Cancelled and programming errors pass through untouched.
+_FETCH_ERRORS = (download.DownloadError, OSError, http.client.HTTPException, ValueError)
+
+
+def _release(
+    spec: RunnerSpec, tag: str | None, *, timeout: int = 30, cancel: Cancel | None = None
+) -> dict[str, Any]:
     url = GITHUB_API.format(repo=spec.repo) + (f"/tags/{tag}" if tag else "/latest")
     headers = {"Accept": "application/vnd.github+json"}
     token = os.environ.get("NADARE_GITHUB_TOKEN", "").strip()
@@ -368,7 +377,10 @@ def _release(spec: RunnerSpec, tag: str | None, *, timeout: int = 30) -> dict[st
         if token:
             try:
                 rel = download.fetch_json(
-                    url, headers={**headers, "Authorization": f"Bearer {token}"}, timeout=timeout
+                    url,
+                    headers={**headers, "Authorization": f"Bearer {token}"},
+                    timeout=timeout,
+                    cancel=cancel,
                 )
             except download.DownloadError as exc:
                 if "HTTP 401" not in str(exc):
@@ -379,10 +391,10 @@ def _release(spec: RunnerSpec, tag: str | None, *, timeout: int = 30) -> dict[st
                     "continuing without it",
                     file=sys.stderr,
                 )
-                rel = download.fetch_json(url, headers=headers, timeout=timeout)
+                rel = download.fetch_json(url, headers=headers, timeout=timeout, cancel=cancel)
         else:
-            rel = download.fetch_json(url, headers=headers, timeout=timeout)
-    except Exception as exc:  # noqa: BLE001
+            rel = download.fetch_json(url, headers=headers, timeout=timeout, cancel=cancel)
+    except _FETCH_ERRORS as exc:
         raise RunnerError(f"cannot query {spec.repo}: {exc}") from exc
     raw_assets = rel.get("assets", []) if isinstance(rel, dict) else None
     if not isinstance(raw_assets, list):
@@ -433,20 +445,69 @@ def latest_tag(runner_id: str) -> str | None:
 #: repo -> (monotonic fetched_at, payload|None); ``None`` is a cached failure.
 _LATEST_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
 _LATEST_LOCK = threading.Lock()
+_LATEST_DISK_CACHE = "runner-latest.json"
+
+
+def _latest_cache_path() -> Path:
+    return paths.cache_dir() / _LATEST_DISK_CACHE
+
+
+def _read_latest_disk(repo: str, wall_now: float) -> tuple[bool, dict[str, Any] | None]:
+    try:
+        data = json.loads(_latest_cache_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False, None
+    if not isinstance(data, dict):
+        return False, None
+    entry = data.get(repo)
+    if not isinstance(entry, dict) or "payload" not in entry:
+        return False, None
+    at = entry.get("at")
+    if (
+        not isinstance(at, (int, float))
+        or isinstance(at, bool)
+        or not (0 <= wall_now - at < RELEASE_CACHE_SECONDS)
+    ):
+        return False, None
+    payload = entry["payload"]
+    if payload is None:
+        return True, None
+    if isinstance(payload, dict) and isinstance(payload.get("tag"), str):
+        return True, {"tag": payload["tag"], "published_at": payload.get("published_at")}
+    return False, None
+
+
+def _write_latest_disk(repo: str, wall_now: float, payload: dict[str, Any] | None) -> None:
+    path = _latest_cache_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        data = raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        data = {}
+    data[repo] = {"at": wall_now, "payload": payload}
+    try:
+        atomicfile.write(path, json.dumps(data, sort_keys=True), make_parent=True)
+    except OSError:
+        log.debug("could not write runner latest-release cache", exc_info=True)
 
 
 def _latest_release(spec: RunnerSpec, *, now: float | None = None) -> dict[str, Any] | None:
-    """Latest upstream release for ``spec``, cached for six hours.
+    """Latest upstream release for ``spec``, cached in memory and on disk for six hours.
 
     Returns ``None`` (also cached) when the network or API is unavailable, so
     an offline doctor run reports "unknown" instead of hanging.  The cache is
     locked: ``runner_info`` may be called from UI/doctor threads (L5).
     """
     stamp = time.monotonic() if now is None else now
+    wall_now = time.time() if now is None else now
     with _LATEST_LOCK:
         cached = _LATEST_CACHE.get(spec.repo)
-        if cached is not None and stamp - cached[0] < RELEASE_CACHE_SECONDS:
+        if cached is not None and 0 <= stamp - cached[0] < RELEASE_CACHE_SECONDS:
             return cached[1]
+        hit, disk_payload = _read_latest_disk(spec.repo, wall_now)
+        if hit:
+            _LATEST_CACHE[spec.repo] = (stamp, disk_payload)
+            return disk_payload
     payload: dict[str, Any] | None
     try:
         rel = _release(spec, None)
@@ -455,6 +516,7 @@ def _latest_release(spec: RunnerSpec, *, now: float | None = None) -> dict[str, 
         payload = None
     with _LATEST_LOCK:
         _LATEST_CACHE[spec.repo] = (stamp, payload)
+        _write_latest_disk(spec.repo, wall_now, payload)
     return payload
 
 
@@ -462,6 +524,10 @@ def clear_release_cache() -> None:
     """Drop the cached upstream release lookups (tests, or a forced refresh)."""
     with _LATEST_LOCK:
         _LATEST_CACHE.clear()
+        try:
+            _latest_cache_path().unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 _FAMILY_NEEDLES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -1081,7 +1147,7 @@ def _github_asset_host_allowed(url: str) -> bool:
     return parsed.scheme == "https" and host in _GITHUB_ASSET_HOSTS
 
 
-def _published_sha512(sum_asset: Mapping[str, Any]) -> str:
+def _published_sha512(sum_asset: Mapping[str, Any], *, cancel: Cancel | None = None) -> str:
     url = str(sum_asset.get("browser_download_url") or "")
     if not url:
         raise RunnerError("release has no .sha512sum asset")
@@ -1092,9 +1158,9 @@ def _published_sha512(sum_asset: Mapping[str, Any]) -> str:
         raise RunnerError(f"refusing .sha512sum from untrusted host: {url}")
     try:
         text = download.http_get(
-            url, timeout=30, redirect_allowed=_github_asset_host_allowed
+            url, timeout=30, redirect_allowed=_github_asset_host_allowed, cancel=cancel
         ).decode("utf-8", "replace")
-    except Exception as exc:  # noqa: BLE001
+    except _FETCH_ERRORS as exc:
         raise RunnerError(f"cannot fetch .sha512sum: {exc}") from exc
     parts = text.split()
     if not parts:
@@ -1128,7 +1194,7 @@ def install(
     tag, pinned = (None, None) if latest else spec.tested
 
     use_pin = not latest and spec.pinned_asset is not None
-    rel = _pinned_release(spec) if use_pin else _release(spec, tag)
+    rel = _pinned_release(spec) if use_pin else _release(spec, tag, cancel=cancel)
     tar = rel["tar"]
     size = int(tar.get("size") or 0)
     forward = say
@@ -1155,7 +1221,7 @@ def install(
         # does not publish a .sha512sum file. Refuse only when neither exists.
         gh_digest = str(tar.get("digest") or "").removeprefix("sha256:").strip().lower()
         if rel["sum"]:
-            expected_sha512 = _published_sha512(rel["sum"])
+            expected_sha512 = _published_sha512(rel["sum"], cancel=cancel)
         elif gh_digest:
             expected_sha256 = gh_digest
         else:

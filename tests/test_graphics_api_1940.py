@@ -29,7 +29,7 @@ EXPECTED = {
     "direct-endfield": {"vulkan": ["-force-vulkan"], "dx11": ["-force-d3d11"]},
     "direct-zzz": {"dx11": ["-use-d3d11"], "dx12": ["-use-d3d12"]},
     "direct-pgr": {"dx11": ["-force-d3d11"], "dx12": ["-force-d3d12"]},
-    "stellasora-yostar": {"dx11": ["-force-d3d11"], "dx12": ["-force-d3d12"]},
+    "stellasora-yostar": {"dx11": ["-force-d3d11"]},
 }
 ALL_FLAGS = {
     "-dx11",

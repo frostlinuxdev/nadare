@@ -20,8 +20,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import atomicfile, graphics, indexfetch
 from . import download as net
-from . import graphics, indexfetch
 from .backends import BackendError
 from .events import Cancelled, Event
 from .vcredist import _SHA256_RE, _setting, _sha256_file, _unlink_quietly
@@ -77,10 +77,17 @@ def registered(prefix: Path) -> bool:
     apps look up, which :func:`installed` cannot tell. The entry must name a version whose
     folder exists. Read from the prefix's ``system.reg`` text (no Wine needed).
     """
+    reg = Path(prefix) / "system.reg"
+    # Refuse a symlinked, FIFO or non-regular system.reg in the game-writable prefix (#2319).
     try:
         # Wine can write a stray non-UTF-8 byte in some value; that must not hide the key.
-        text = (Path(prefix) / "system.reg").read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        text = atomicfile.read_regular_text(
+            reg, max_bytes=atomicfile.REG_READ_LIMIT, errors="replace"
+        )  # a key past 64 MiB was cut off (#2362)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        log.warning("webview2: refusing to read %s: %s", reg, exc)
         return False
     start = text.find("\n" + _CLIENT_KEY)
     if start < 0:

@@ -558,7 +558,7 @@ BRANCHES = (
 )
 BUILD = (
     "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"
-    "?branch=main&package_id=PePf9OoV54&password=E6RCs6eKqXNC"
+    "?branch=main&package_id=PePf9OoV54&password=FakePass0003"
 )
 
 
@@ -630,7 +630,7 @@ def test_hoyo_sophon_rejects_encrypted_builds():
             "7.1.0",
             "gopR6Cufr3",
             "ScSYQBFhu9",
-            "bDL4JUHL625x",
+            "FakePass0002",
         ),
         (
             "nap_global",
@@ -639,7 +639,7 @@ def test_hoyo_sophon_rejects_encrypted_builds():
             "3.3.0",
             "U5hbdsT9W7",
             "qsoIbfMm4x",
-            "lh0OmNjbhG9x",
+            "FakePass0005",
         ),
     ],
 )
@@ -677,7 +677,7 @@ def test_hoyo_honkai_impact_uses_its_sophon_game_and_asset_manifests():
     )
     build = (
         "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"
-        "?branch=main&package_id=19XDCbNucU&password=ag43v1QVxlUH"
+        "?branch=main&package_id=19XDCbNucU&password=FakePass0001"
     )
     f = FakeFetch(
         {

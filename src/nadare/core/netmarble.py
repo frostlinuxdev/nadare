@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import os
 import re
 import stat
@@ -31,6 +32,8 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlsplit
 
 from . import atomicfile
 from .events import Cancel
+
+log = logging.getLogger(__name__)
 
 CLIENT_ID = "mq5RG0PGw6ipw35A"
 GAME_CODE = "monster2"
@@ -506,9 +509,16 @@ def ensure_wine_device_key(prefix: Path | str, device_key: str) -> bool:
     changed. Does nothing (False) when ``user.reg`` does not exist yet."""
     _check_device_key(device_key)
     path = Path(prefix) / "user.reg"
-    if not path.exists():
+    # Refuse a symlinked, FIFO or non-regular user.reg in the game-writable prefix (#2319).
+    try:
+        text = atomicfile.read_regular_text(
+            path, max_bytes=atomicfile.REG_READ_LIMIT, errors="surrogateescape", whole=True
+        )
+    except FileNotFoundError:
         return False
-    text = path.read_text(encoding="utf-8", errors="surrogateescape")
+    except OSError as exc:
+        log.warning("netmarble: refusing to edit %s: %s", path, exc)
+        return False
     lines = text.splitlines(keepends=True)
     value = f'"NMDeviceKey"="{device_key}"'
 
@@ -541,7 +551,7 @@ def ensure_wine_device_key(prefix: Path | str, device_key: str) -> bool:
             lines.insert(insert_at, value + newline)
             text = "".join(lines)
 
-    mode = stat.S_IMODE(path.stat().st_mode)
+    mode = stat.S_IMODE(path.lstat().st_mode)
     _atomic_write(path, text, mode)
     _drop_empty_test_home(path.parent)
     return True

@@ -14,12 +14,15 @@ import re
 import shutil
 import signal
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from ....core import (
     graphics,
     launchwait,
+    mangohud,
     monitors,
+    prefixguard,
     process,
     protoncmd,
     runlock,
@@ -169,13 +172,24 @@ class LaunchingMixin:
         """The game itself is running (a lingering crash handler is not)."""
         return bool(self._game_pids(helpers=False))
 
+    def _game_own_pids(self) -> list[int]:
+        """Live pids of the game's own executables (excluding the stub and crashpad)."""
+        return game_pids(self.game_dir(), helpers=False, own_exe=True)
+
+    def game_pids(self) -> Callable[[], list[int]]:
+        """The game's own pids, so the launch window's fallback checks run for CZN (#2289).
+
+        Without it the monitor got ``None`` and, on WineD3D (no presenter line) under Wine's
+        Wayland driver (no X11 windows), never marked the game open."""
+        return self._game_own_pids
+
     def _game_processes(self) -> bool:
         """The game's own process: a stub that names the shield in its arguments is not it.
 
         Unlike :meth:`_game_running` (Stop and the install checks), the first-frame gate
         needs this narrower rule: the launch stub starts before the game and would
         otherwise dismiss the sheet from millisecond 0 (#1821 round 3)."""
-        return bool(game_pids(self.game_dir(), helpers=False, own_exe=True))
+        return bool(self._game_own_pids())
 
     def game_processes(self):
         """The game itself, so a vcredist/WebView2 presenter line cannot end the sheet (#1821)."""
@@ -208,6 +222,7 @@ class LaunchingMixin:
         Proton runs directly, because umu needs the session bus the Sandbox hides.
         """
         prefix = self.prefix()
+        prefixguard.require_owned(prefix)  # #2328: Wine refuses another user's prefix
         proton, _kind = self.resolve_runner()
         self._launch_proton = proton
         env = process.build_env(
@@ -223,6 +238,7 @@ class LaunchingMixin:
             env.setdefault("mesa_glthread", "true")  # Mesa (AMD/Intel/nouveau)
             env.setdefault("__GL_THREADED_OPTIMIZATIONS", "1")  # NVIDIA proprietary
         monitors.apply_env(env, self.ctx)
+        mangohud.apply_env(env, self.ctx, report=self.info)
         shadercache.prepare(self.ctx.name, env, self.info, runner=proton)
         profile_env = _profile_setting(self.ctx.profile, "extra_env")
         if isinstance(profile_env, dict):
@@ -332,15 +348,26 @@ class LaunchingMixin:
             self._run_env = previous
 
     def _run_in_prefix(self, args: list[str]) -> int:
-        cmd, env = self._prefix_command(args, self._run_env)
+        # Keep the prefix inside the Sandbox when Sandbox is enabled (#2318).
+        sandboxed = self.secure_mode_enabled()
+        if sandboxed:
+            cmd, env = self._prefix_command(args, self._run_env, sandboxed=True)
+            cmd, env = self._wrap_prefix_run(cmd, env, args)
+        else:
+            cmd, env = self._prefix_command(args, self._run_env)
         cwd = self.game_dir() if self.game_dir().is_dir() else self.prefix()
-        return self._stream(cmd, env, cwd=cwd)
+        try:
+            return self._stream(cmd, env, cwd=cwd)
+        finally:
+            if sandboxed:
+                self._cleanup_sandbox()
 
     def _run_unwrapped(self, argv: list[str], env: dict[str, str], *, on_line) -> int:  # noqa: ANN001
         """A setup step outside the Sandbox (core/sandboxed.py asks for umu's runtime first)."""
         return self._stream(argv, env)
 
     def launch(self) -> int:
+        self._require_storage()
         with self._run_lock():
             return self._launch()
 
@@ -357,6 +384,19 @@ class LaunchingMixin:
         finding as WineGame's, #1455 R4-2)."""
         self._kill_game()
         self.ctx.cancel.cancel()
+
+    def _no_login_possible(self) -> bool:
+        """True when this launch certainly has no login: none in memory, and none saved.
+
+        Local reads only (the keyring copy is cached per process). A keyring that could not be
+        read is not an answer (#2090): the normal path after the update decides then.
+        """
+        if self._refresh_token:
+            return False
+        if self._restore_attempted or not self._remember_enabled():
+            return True
+        saved, unreadable = self._load_credential_checked()
+        return not saved and not unreadable
 
     def _launch(self) -> int:
         if not self.installed():
@@ -375,6 +415,10 @@ class LaunchingMixin:
                 "Microsoft Visual C++ runtime is missing or broken in this game's prefix. "
                 "Press Repair files to put it back."
             )
+        # No login at all: say so before the updater downloads anything (#2282).
+        if self._no_login_possible():
+            self._cleanup_stale_session()  # as the refusal after the update did
+            self._raise_login_required()
         if os.environ.get("CZN_SKIP_UPDATE") != "1":
             # The lock this launch holds is handed on: the updater must not take it for
             # another window's game (#2102).

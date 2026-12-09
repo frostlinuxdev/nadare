@@ -396,7 +396,9 @@ def test_manifest_digest_alone_refuses_corrupt_archive(feed, monkeypatch):
     feed["refresh"]()
     extracted = []
     monkeypatch.setattr(runners, "_extract", lambda *a, **kw: extracted.append(a))
-    monkeypatch.setattr(runners, "_published_sha512", lambda *a: pytest.fail("sidecar trusted"))
+    monkeypatch.setattr(
+        runners, "_published_sha512", lambda *a, **_: pytest.fail("sidecar trusted")
+    )
     monkeypatch.setattr(runners.diskspace, "check_space", lambda *a: None)
     # Exercise the real downloader's verification using a local HTTP fixture response.
     import io

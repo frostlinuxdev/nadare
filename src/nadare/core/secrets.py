@@ -169,6 +169,11 @@ class SecretStore:
 
     # ---- capability --------------------------------------------------------
     @property
+    def keyring_available(self) -> bool:
+        """Whether a usable OS keyring backend was found in this process (#2283)."""
+        return self._keyring is not None
+
+    @property
     def secure(self) -> bool:
         # Without a keyring, a sealed copy alone keeps a login only where sealing works.
         return self._keyring is not None or (self.sealed and sealed.available())
@@ -281,6 +286,15 @@ class SecretStore:
                 sealed.seal(account, value)  # saved before #2279: Gaming Mode can read it next
             return value
         return self._get(profile)
+
+    def has_sealed_copy(self, profile: str) -> bool:
+        """Whether a sealed copy is kept for ``profile``, whether or not it opens here (#2364)."""
+        if not self.sealed:
+            return False
+        try:
+            return sealed.path_for(self._account(profile)).is_file()
+        except OSError:
+            return False
 
     def _get(self, profile: str) -> str | None:
         accounts = self._accounts(profile)

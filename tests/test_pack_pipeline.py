@@ -731,7 +731,7 @@ def test_fresh_md5_download_hashes_inline_without_post_download_reads(tmp_path, 
                 ),
             ),
         )
-        with pytest.raises(dd.DirectError, match="hash mismatch"):
+        with pytest.raises(dd.DirectError, match="(md5|hash) mismatch"):
             dd.sync(bad_plan, tmp_path / "bad", workers=2)
     finally:
         srv.close()
@@ -958,7 +958,7 @@ def test_ranged_download_hashes_inline_and_resumed_fallback_checks_md5(tmp_path,
                     ),
                 ),
             )
-            with pytest.raises(dd.DirectError, match="hash mismatch"):
+            with pytest.raises(dd.DirectError, match="(md5|hash) mismatch"):
                 dd.sync(bad_plan, tmp_path / "bad", workers=4)
     finally:
         srv.close()
@@ -969,7 +969,13 @@ def test_ranged_download_hashes_inline_and_resumed_fallback_checks_md5(tmp_path,
         dest = tmp_path / "resumed" / "r.zip"
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.with_name("r.zip.part").write_bytes(body)
-        res = dl.download(srv2.url + "/r.zip", dest, expected_size=len(body), resume=True)
+        res = dl.download(
+            srv2.url + "/r.zip",
+            dest,
+            expected_size=len(body),
+            expected_md5=_md5(body),
+            resume=True,
+        )
         assert res.resumed is True
         assert res.md5 == _md5(body)
 
@@ -978,20 +984,28 @@ def test_ranged_download_hashes_inline_and_resumed_fallback_checks_md5(tmp_path,
         dest2 = tmp_path / "resumed2" / "r.zip"
         dest2.parent.mkdir(parents=True, exist_ok=True)
         dest2.with_name("r.zip.part").write_bytes(body[:half])
-        res2 = dl.download(srv2.url + "/r.zip", dest2, expected_size=len(body), resume=True)
+        res2 = dl.download(
+            srv2.url + "/r.zip",
+            dest2,
+            expected_size=len(body),
+            expected_md5=_md5(body),
+            resume=True,
+        )
         assert res2.resumed is True
         assert res2.md5 == _md5(body)
         assert any(r == f"bytes={half}-" for _, r in srv2.requests)
 
-        # Corrupt resumed .part prefix is caught by MD5 verification via _download_remote.
+        # Corrupt resumed .part prefix: the md5 is checked before the replace (#2281), so the
+        # retry downloads the file again from the start and the corrupt bytes never land.
         corrupt_root = tmp_path / "resumed_corrupt"
         dl_dir = corrupt_root / dd.DL_DIR
         dl_dir.mkdir(parents=True, exist_ok=True)
         corrupt_prefix = bytes([body[0] ^ 0xFF]) + body[1:half]
         (dl_dir / "r.zip.part").write_bytes(corrupt_prefix)
         rf = dd.RemoteFile("r.zip", srv2.url + "/r.zip", len(body), md5=_md5(body))
-        with pytest.raises(dd.DirectError, match="hash mismatch"):
-            dd._download_remote(rf, dl_dir / "r.zip", emit=None, cancel=None)
+        dd._download_remote(rf, dl_dir / "r.zip", emit=None, cancel=None)
+        assert (dl_dir / "r.zip").read_bytes() == body
+        assert not (dl_dir / "r.zip.part").exists()
     finally:
         srv2.close()
 
@@ -1531,7 +1545,7 @@ def test_sync_archive_multipart_fallback_releases_shared_pool_sockets(tmp_path, 
                 ),
             )
             bad_plan = dd.Plan("packpipe", "1.0", archives=(bad_archive,))
-            with pytest.raises(dd.DirectError, match="hash mismatch"):
+            with pytest.raises(dd.DirectError, match="(md5|hash) mismatch"):
                 dd._sync_archive(
                     bad_plan,
                     bad_archive,

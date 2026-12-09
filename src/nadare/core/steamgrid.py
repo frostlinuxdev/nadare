@@ -28,7 +28,7 @@ import zlib
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import atomicfile
+from . import artwork, atomicfile
 from .logging import get_logger
 
 log = get_logger("steamgrid")
@@ -43,6 +43,9 @@ _GRID_NAMES = {
 
 #: Source extension -> the extension Steam expects in the grid folder.
 _GRID_EXTS = {"png": "png", "jpg": "jpg", "jpeg": "jpg"}
+
+#: Sources Steam does not read; they are converted to PNG (#2282: the cover cache is WebP).
+_CONVERT_EXTS = frozenset({"webp", "gif", "bmp"})
 
 #: Only plain names are ever read from a marker, so a tampered one cannot point outside.
 _SAFE_NAME = re.compile(r"\A[A-Za-z0-9._-]+\Z")
@@ -61,8 +64,9 @@ def write_grid(shortcuts_vdf: str | Path, appid: int, art: Mapping[str, Path | N
     """Copy ``art`` next to ``shortcuts_vdf`` as this ``appid``'s grid images.
 
     ``art`` maps ``cover``/``hero``/``logo``/``header`` to existing images; a missing
-    header uses the hero. Files are copied atomically, only PNG/JPEG sources are used and
-    a target that already exists without Nadare's marker is left alone. Returns the files
+    header uses the hero. Files are copied atomically; a WebP/GIF/BMP source is converted to
+    PNG first (Steam reads only PNG and JPEG). A target that already exists without
+    Nadare's marker is left alone. Returns the files
     written; never raises for an unwritable folder.
     """
     grid = Path(shortcuts_vdf).parent / "grid"
@@ -78,13 +82,19 @@ def write_grid(shortcuts_vdf: str | Path, appid: int, art: Mapping[str, Path | N
     recorded = _marker(grid, appid)
     owned = {name: digest for name, digest in recorded.items() if _still_ours(grid / name, digest)}
     changed = owned != recorded
-    for name, source in jobs:
+    for name, source, convert in jobs:
         dest = grid / name
         if (dest.exists() or dest.is_symlink()) and dest.name not in owned:
             log.debug("Steam grid image %s is not Nadare's; left alone", dest)
             continue
         try:
             data = source.read_bytes()
+            if convert:
+                png = artwork.to_png(data)
+                if png is None:
+                    log.debug("cannot convert Steam grid art %s to PNG; skipped", source)
+                    continue
+                data = png
             atomicfile.write(dest, data, mode=0o644)
         except OSError as exc:
             log.debug("cannot write the Steam grid image %s: %s", dest, exc)
@@ -126,11 +136,11 @@ def remove_grid(shortcuts_vdf: str | Path, appid: int) -> list[Path]:
     return removed
 
 
-def _jobs(appid: int, art: Mapping[str, Path | None]) -> list[tuple[str, Path]]:
-    """``(file name, source)`` pairs for the art that can be copied, in a fixed order."""
+def _jobs(appid: int, art: Mapping[str, Path | None]) -> list[tuple[str, Path, bool]]:
+    """``(file name, source, convert to PNG)`` for the usable art, in a fixed order."""
     if not isinstance(art, Mapping):
         return []
-    jobs: list[tuple[str, Path]] = []
+    jobs: list[tuple[str, Path, bool]] = []
     for kind, pattern in _GRID_NAMES.items():
         if kind == "header":
             found = _image(art.get("header")) or _image(art.get("hero"))
@@ -139,12 +149,14 @@ def _jobs(appid: int, art: Mapping[str, Path | None]) -> list[tuple[str, Path]]:
         if found is None:
             continue
         source, ext = found
-        jobs.append((pattern.format(appid=appid, ext=ext), source))
+        convert = ext not in _GRID_EXTS.values()
+        jobs.append((pattern.format(appid=appid, ext="png" if convert else ext), source, convert))
     return jobs
 
 
 def _image(value: object) -> tuple[Path, str] | None:
-    """A usable image and its grid extension; ``None`` for a missing or unsupported one."""
+    """A usable image and its grid extension (its own for a format to convert); ``None`` for
+    a missing or unsupported one."""
     if value is None:
         return None
     try:
@@ -153,9 +165,10 @@ def _image(value: object) -> tuple[Path, str] | None:
         return None
     if not path.is_file():
         return None
-    ext = _GRID_EXTS.get(path.suffix.lower().lstrip("."))
+    suffix = path.suffix.lower().lstrip(".")
+    ext = _GRID_EXTS.get(suffix) or (suffix if suffix in _CONVERT_EXTS else None)
     if ext is None:
-        log.debug("Steam grid art %s is not a PNG or JPEG; skipped", path)
+        log.debug("Steam grid art %s is not an image Nadare can use; skipped", path)
         return None
     return path, ext
 

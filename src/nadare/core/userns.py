@@ -108,7 +108,7 @@ def probe(run=subprocess.run) -> bool | None:  # noqa: ANN001
     for path in copies[:1]:
         try:
             result = run(
-                [path, "--unshare-user", "--ro-bind", "/", "/", "/bin/true"],
+                [path, "--unshare-user", "--ro-bind", "/", "/", process.true_binary()],
                 env=process.child_environ(),
                 capture_output=True,
                 text=True,

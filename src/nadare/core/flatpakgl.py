@@ -19,6 +19,10 @@ from . import process, sandbox
 
 ROOT = Path("/")
 
+#: The Freedesktop runtime branch the Flatpak manifest uses; the 32-bit extensions must match it
+#: (#2309: a test keeps this equal to the manifest's ``runtime-version``).
+RUNTIME_BRANCH = "26.08"
+
 _VERSION = re.compile(r"Kernel Module.*?(\d+\.\d+(?:\.\d+)?)")
 
 
@@ -122,14 +126,14 @@ def check(root: Path) -> GlCheck:
         result = _graphics_result(
             "The Flatpak's 32-bit graphics package is missing, so some games will not "
             "start.",
-            ("org.freedesktop.Platform.GL32.default//25.08",),
+            (f"org.freedesktop.Platform.GL32.default//{RUNTIME_BRANCH}",),
         )
     else:
         result = GlCheck(True, "Mesa, 32-bit package present")
 
     # Flatpak's i386 Compat extension is what provides the 32-bit system libraries;
     # without it even the 32-bit GL extension has nothing to load.
-    compat_ref = "org.freedesktop.Platform.Compat.i386//25.08"
+    compat_ref = f"org.freedesktop.Platform.Compat.i386//{RUNTIME_BRANCH}"
     if (root / "app" / "lib" / "i386-linux-gnu" / "libc.so.6").exists():
         return result
     compat_summary = (

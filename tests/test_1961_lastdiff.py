@@ -13,6 +13,7 @@ import hashlib
 import importlib.util
 import io
 import os
+import re
 import threading
 import zipfile
 from pathlib import Path
@@ -268,7 +269,7 @@ def test_a_patch_that_does_not_match_its_md5_replaces_nothing(installed):
     server.objects[object_path(PATCH)] = PATCH[:-1] + bytes([PATCH[-1] ^ 0xFF])
     outcome = lastdiff.apply(update, root)
     assert outcome.applied == 0 and outcome.skipped == 1
-    assert "hash mismatch" in outcome.notes[0]
+    assert re.search("(md5|hash) mismatch", outcome.notes[0])
     assert (root / "Data" / "a.bin").read_bytes() == OLD
     assert not (root / dd.STATE_DIR / lastdiff.STAGING).exists()
 

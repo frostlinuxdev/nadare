@@ -407,3 +407,29 @@ def test_hint_arch_maps_python3_to_python() -> None:
 def test_install_hint_names_tools_it_has_no_package_for() -> None:
     hint = installer.install_hint(["frobnicate not found"], {"ID": "ubuntu"})
     assert "frobnicate" in hint
+
+
+@needs_zstd
+def test_a_failed_swap_keeps_the_working_installer(tmp_path: Path, monkeypatch) -> None:
+    """#2322: the old copy steps aside and comes back; it is never deleted first."""
+    tar = _good(tmp_path)
+    fetch = FakeFetch(tar)
+    first = installer.ensure_installer(_adapter(tmp_path), pin=_pin(tar), fetch=fetch)
+    (first / "install.sh").write_text("#!/bin/sh\necho tampered\n")  # forces a refetch
+    real = installer.os.replace
+
+    def replace(src, dst, **kw):
+        if Path(dst) == first and "lepton-fgo-" in Path(src).name:
+            raise OSError(28, "No space left on device")
+        return real(src, dst, **kw)
+
+    monkeypatch.setattr(installer.os, "replace", replace)
+    with pytest.raises(lepton.LeptonError):
+        installer.ensure_installer(_adapter(tmp_path), pin=_pin(tar), fetch=fetch)
+    assert (first / "install.sh").read_text() == "#!/bin/sh\necho tampered\n"
+    assert not first.with_name(first.name + ".nadare-old").exists()
+
+
+def test_the_stamp_is_written_atomically() -> None:
+    source = Path(installer.__file__).read_text(encoding="utf-8")
+    assert "(dest / _STAMP).write_text(" not in source

@@ -23,8 +23,8 @@ import signal
 from pathlib import Path
 from typing import Any
 
-from ..core import process, shadercache
-from ..core.backends import BackendError, GameBackend, Option, Status
+from ..core import process, shadercache, storage
+from ..core.backends import BackendError, GameBackend, Option, Status, wine_prefix
 from ..core.events import Event, mask
 from .wine import (
     GamePidsMixin,
@@ -146,6 +146,35 @@ class ScriptBackend(GamePidsMixin, GameBackend):
             arg_runners=("bash", "sh", "dash", "zsh", "fish", "ksh"),
         )
 
+    def _storage_problem(self) -> storage.StorageProblem | None:
+        configured = (
+            profile_setting(self.ctx.profile, "launch_exe")
+            or profile_setting(self.ctx.profile, "script")
+            or profile_setting(self.ctx.profile, "exe_name")
+        )
+        install_folder = path_option(profile_setting(self.ctx.profile, "install_dir"))
+        if install_folder is None and isinstance(configured, str) and configured.strip():
+            candidate = Path(os.path.expanduser(configured.strip()))
+            if candidate.is_absolute():
+                install_folder = candidate.parent
+        prefix: Path | None = None
+        if isinstance(configured, str) and configured.strip().lower().endswith(
+            WINE_SCRIPT_SUFFIXES
+        ):
+            prefix = wine_prefix(self.ctx.profile, self.ctx.data_path())
+        return storage.check_profile_storage(
+            self.ctx.profile,
+            install_dir=install_folder,
+            prefix=prefix,
+            profile_name=self.ctx.name,
+            data_dir=self.ctx.data_path(),
+        )
+
+    def _require_storage(self) -> None:
+        problem = self._storage_problem()
+        if problem is not None:
+            raise BackendError(problem.message)
+
     # ---- contract ----------------------------------------------------------
     def status(self) -> Status:
         data: dict[str, object] = {"can_install": False, "can_update": False}
@@ -158,6 +187,9 @@ class ScriptBackend(GamePidsMixin, GameBackend):
             return Status(
                 state="error", message="script profile has no launch_exe", data=data
             )
+        problem = self._storage_problem()
+        if problem is not None:
+            return storage.missing_status(problem, data)
         try:
             script = self._script()
         except BackendError as exc:
@@ -182,6 +214,7 @@ class ScriptBackend(GamePidsMixin, GameBackend):
 
     def launch(self) -> int:
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         if self._is_batch():
             # A batch file needs the profile's wine/Proton; one code path only.
             return _BatchWine(self.ctx, self._script()).launch()

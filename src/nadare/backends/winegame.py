@@ -23,12 +23,14 @@ from ..core import (
     fastexit,
     graphics,
     paths,
+    prefixguard,
     prefixmove,
     runlock,
     runners,
     runtimewatch,
     sandbox,
     steamowned,
+    storage,
     umunoise,
 )
 
@@ -353,9 +355,42 @@ class WineGameBackend(
     #: labels it as the download version instead of presenting it as the game's build.
     version_is_download = False
 
+    _creating_prefix: bool = False
+
+    def _storage_problem(self) -> storage.StorageProblem | None:
+        direct_fn = getattr(self, "direct_mode", None)
+        direct = bool(direct_fn()) if callable(direct_fn) else False
+        has_install_dir = direct or bool(profile_setting(self.ctx.profile, "install_dir"))
+        install_dir = self.install_dir() if has_install_dir else None
+        return storage.check_profile_storage(
+            self.ctx.profile,
+            install_dir=install_dir,
+            prefix=self.prefix(),
+            profile_name=self.ctx.name,
+            data_dir=self.ctx.data_path(),
+        )
+
+    def _require_storage(self) -> None:
+        problem = self._storage_problem()
+        if problem is not None:
+            raise BackendError(problem.message)
+
     def status(self) -> Status:
         prefix = self.prefix()
         direct = self.direct_mode()
+        problem = self._storage_problem()
+        if problem is not None:
+            return storage.missing_status(
+                problem,
+                {
+                    "prefix": str(prefix),
+                    "exe": "",
+                    "runner": self.runner_id(),
+                    "pids": [],
+                    "mode": "direct" if direct else "official",
+                    "renderer": getattr(self, "_renderer", None) or "",
+                },
+            )
         target = self.direct_target() if direct else self.find_launcher()
         incomplete = direct and self._install_incomplete()
         pids = scan_pids(self._running_patterns(target))
@@ -526,6 +561,9 @@ class WineGameBackend(
     def _ensure_prefix(self) -> bool:
         """Create the prefix; return True when the VC++ step already ran."""
         prefix = self.prefix()
+        storage.require_path(prefix, kind="prefix")
+        if not self._creating_prefix:
+            self._require_storage()
         if (prefix / "drive_c").is_dir():
             return False
         # Only clean up a tree this call creates: an existing prefix (even a
@@ -554,17 +592,27 @@ class WineGameBackend(
 
     def install(self) -> None:
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         self._direct_attempt_failed = False
         self._ensure_default_runner(strict=False)
         # Record the prefix the install uses so uninstall may later remove an
         # explicitly configured external prefix (and only that one).
         self.ctx.set(INSTALLED_PREFIX_KEY, str(self.prefix()))
         if self.direct_mode():
-            self._ensure_direct_prefix()
+            self._creating_prefix = True
+            try:
+                self._ensure_direct_prefix()
+            finally:
+                self._creating_prefix = False
             self._sync_direct()
             return
         self.ctx.set("prefix", str(self.prefix()))
-        if not self._ensure_prefix():
+        self._creating_prefix = True
+        try:
+            ran_vc = self._ensure_prefix()
+        finally:
+            self._creating_prefix = False
+        if not ran_vc:
             self._run_vcredist(created=False)
         launcher_before_direct = self._launcher_state()
         if self._install_launcher_directly():
@@ -616,6 +664,7 @@ class WineGameBackend(
 
     def update(self) -> None:
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         if self.direct_mode():
             target = self.direct_target()
             if target is None or not target.is_file():
@@ -633,14 +682,23 @@ class WineGameBackend(
                 self._watch.explain(f"the {self.display_name} launcher exited with code {code}")
             )
 
+    #: Set by :meth:`repair` so ``_sync_direct`` always hashes every file instead of
+    #: trusting ``installed-files.json`` (#2281).
+    _repairing: bool = False
+
     def repair(self) -> None:
         if not self.direct_mode():
             raise BackendUnsupported(
                 "Repair is only available when Nadare manages the game files"
             )
+        self._require_storage()
         if not self.install_dir().is_dir():
             raise BackendNotInstalled(f"{self.display_name} is not installed")
-        self._sync_direct()
+        self._repairing = True
+        try:
+            self._sync_direct()
+        finally:
+            self._repairing = False
         try:
             missing = self._missing_entries(verify=False)
         except (BackendError, *self._manifest_errors) as exc:
@@ -659,8 +717,11 @@ class WineGameBackend(
 
     def remake_prefix(self) -> None:
         """Move the corrupted prefix aside and rebuild it, keeping the game files."""
+        self._require_storage()
         if scan_pids(self._patterns()) or self._running_elsewhere():
             raise BackendError("Stop the game before rebuilding its Wine prefix", 8)
+        # Moving another user's prefix aside would put its files back still theirs (#2328).
+        prefixguard.require_owned(self.prefix())
         # The rebuild restores only this game's folder, so a game of another profile in the
         # same prefix would be left in the backup (#919).
         self._refuse_if_shared(self.prefix(), "rebuild")
@@ -674,7 +735,12 @@ class WineGameBackend(
         try:
             # _ensure_prefix creates the new prefix and runs wineboot; when it
             # returns False the VC++ step still has to run.
-            if not self._ensure_prefix():
+            self._creating_prefix = True
+            try:
+                ran_vc = self._ensure_prefix()
+            finally:
+                self._creating_prefix = False
+            if not ran_vc:
                 self._run_vcredist(created=False)
             # An install_dir outside the prefix is left alone: nothing matches
             # ``relative_to(prefix)`` and restore_inside simply moves nothing.

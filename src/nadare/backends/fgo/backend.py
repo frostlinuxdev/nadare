@@ -36,6 +36,7 @@ import os
 import time
 from pathlib import Path
 
+from ...core import storage
 from ...core.backends import BackendError, BackendNotInstalled, GameBackend, Option, Status
 from ...core.events import Event, mask
 from ...core.shortcuts import command_hint
@@ -221,8 +222,31 @@ class FgoLeptonBackend(GameBackend):
             return False
         return cached.get("available") is True and cached.get("installed") == version
 
+    def _storage_problem(self) -> storage.StorageProblem | None:
+        raw_data = self.ctx.profile.get("data_dir")
+        fgo_data = (
+            Path(os.path.expanduser(str(raw_data).strip()))
+            if isinstance(raw_data, str) and raw_data.strip()
+            else None
+        )
+        return storage.check_profile_storage(
+            self.ctx.profile,
+            install_dir=fgo_data,
+            prefix=getattr(self.adapter, "prefix", None),
+            profile_name=self.ctx.name,
+            data_dir=self.ctx.data_path(),
+        )
+
+    def _require_storage(self) -> None:
+        problem = self._storage_problem()
+        if problem is not None:
+            raise BackendError(problem.message)
+
     # ---- contract ----------------------------------------------------------
     def status(self) -> Status:
+        problem = self._storage_problem()
+        if problem is not None:
+            return storage.missing_status(problem)
         try:
             parsed = self.adapter.status()
         except LeptonError as exc:
@@ -250,6 +274,7 @@ class FgoLeptonBackend(GameBackend):
 
     def install(self) -> None:
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         if self.requires_notice_ack():
             raise BackendError(_NOTICE_ERROR, code=2)
         try:
@@ -319,6 +344,7 @@ class FgoLeptonBackend(GameBackend):
 
     def update(self) -> None:
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         if self.requires_notice_ack():
             raise BackendError(_NOTICE_ERROR, code=2)
         force = bool(self.ctx.profile.get("force_update"))
@@ -335,6 +361,7 @@ class FgoLeptonBackend(GameBackend):
 
     def launch(self) -> int:
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         if self.requires_notice_ack():
             raise BackendError(_NOTICE_ERROR, code=2)
         if self.adapter.lepton_game.is_file():

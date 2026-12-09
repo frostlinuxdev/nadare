@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import re
 
-from . import umu, userns
+from . import prefixguard, umu, userns
 
 __all__ = ["NO_OPENGL_HINT", "RuntimeWatch"]
 
 #: The game's own GLFW message when the Windows side gets no OpenGL from the host (#132).
 _NO_OPENGL = re.compile(r"WGL: The driver does not appear to support OpenGL", re.IGNORECASE)
+
+#: Wine's refusal of a prefix that belongs to another user (#2328).
+_NOT_OWNED = re.compile(r"""['"]?(/[^'"\n]*?)['"]? is not owned by you""")
 
 NO_OPENGL_HINT = (
     "The game could not get OpenGL from your system. Run `nadare doctor`: it names missing GL "
@@ -32,13 +35,17 @@ class RuntimeWatch:
     userns_blocked: bool = False
     umu_setup_failed: bool = False
     umu_runtime_mismatch: bool = False
+    umu_prefix_failed: bool = False
     no_opengl: bool = False
+    foreign_prefix: str = ""
 
     def __init__(self) -> None:
         self.userns_blocked = False
         self.umu_setup_failed = False
         self.umu_runtime_mismatch = False
+        self.umu_prefix_failed = False
         self.no_opengl = False
+        self.foreign_prefix = ""
 
     def feed(self, line: str) -> None:
         """Record any failure that ``line`` reveals. Never raises."""
@@ -49,8 +56,13 @@ class RuntimeWatch:
                 self.umu_setup_failed = True
             if umu.is_runtime_mismatch_line(line):
                 self.umu_runtime_mismatch = True
+            if umu.is_prefix_failure_line(line):
+                self.umu_prefix_failed = True
             if _NO_OPENGL.search(line):
                 self.no_opengl = True
+            match = _NOT_OWNED.search(line)
+            if match and not self.foreign_prefix:
+                self.foreign_prefix = match.group(1)
         except Exception:  # pragma: no cover - defensive: output must never break a run
             pass
 
@@ -61,6 +73,10 @@ class RuntimeWatch:
             out = out + "\n" + umu.SETUP_HINT
         if self.umu_runtime_mismatch:
             out = out + "\n" + umu.RUNTIME_MISMATCH_HINT
+        if self.umu_prefix_failed:
+            out = out + "\n" + umu.PREFIX_HINT
         if self.no_opengl:
             out = out + "\n" + NO_OPENGL_HINT
+        if self.foreign_prefix:
+            out = out + "\n" + prefixguard.ownership_hint(self.foreign_prefix)
         return out

@@ -31,6 +31,11 @@ log = logging.getLogger(__name__)
 #: Why a launch has no usable login. Exit code 3 matches the other login-gated games.
 LOGIN_REQUIRED = "Log in to Netmarble first (the Log in button), then launch again."
 LOGIN_EXPIRED = "Your Netmarble sign-in has expired. Log in again."
+KEYRING_UNREADABLE = (
+    "Could not read the saved Netmarble sign-in: the system keyring is locked or not available "
+    "here. Unlock it, or open Nadare once from the desktop so it keeps a copy for shortcuts, "
+    "then launch again. Not signed in yet? Use the Log in button first."
+)
 KEYRING_NOTICE = (
     "Remember me needs a working system keyring (Secret Service / KWallet); "
     "this sign-in will not be kept after Nadare closes."
@@ -219,21 +224,44 @@ class NetmarbleLoginMixin:
             self.ctx.set("nm_device_key", key)
             return key
 
-    def _session(self) -> Session | None:
+    def _session_checked(self) -> tuple[Session | None, bool]:
+        """The usable session, and True when a remembered sign-in could not be read (#2283)."""
         name = self.ctx.name
         with _LOCK:
             live = _LIVE.get(name)
             if live is not None:
-                return live
+                return live, False
             if not self._remember_enabled():
-                return None
-            if name not in _CACHE:
-                try:
-                    saved = _decode(_store().get(name))
-                except SecretStoreError:
-                    return None
-                _CACHE[name] = saved
-            return _CACHE[name]
+                return None, False
+            if name in _CACHE:
+                return _CACHE[name], False
+            store = _store()
+            try:
+                raw = store.get(name)
+            except SecretStoreError as exc:
+                # Type names only: the message can carry text from the keyring (#2283).
+                cause = exc.__cause__
+                log.warning(
+                    "saved login for %s could not be read: %s%s",
+                    name,
+                    type(exc).__name__,
+                    f" ({type(cause).__name__})" if cause is not None else "",
+                )
+                return None, True
+            if (
+                raw is None
+                and not getattr(store, "keyring_available", True)
+                and getattr(store, "secure", False)
+            ):
+                # No sealed copy yet and no Secret Service in this process (e.g. Steam shortcut):
+                # do not cache as "nothing saved", and report the keyring as unreadable (#2283).
+                return None, True
+            saved = _decode(raw)
+            _CACHE[name] = saved
+            return saved, False
+
+    def _session(self) -> Session | None:
+        return self._session_checked()[0]
 
     def _keep(self, session: Session) -> None:
         name = self.ctx.name
@@ -270,8 +298,10 @@ class NetmarbleLoginMixin:
         expired = bool(session and netmarble.is_expired(session))
         result.data["logged_in"] = bool(session) and not expired
         # The game cannot start without a token: ask for the login before Launch.
-        result.data["login_required"] = result.state != "not_installed" and (
-            not session or expired
+        result.data["login_required"] = (
+            result.state != "not_installed"
+            and not result.data.get("storage_missing")
+            and (not session or expired)
         )
         result.data["login_expired"] = expired
         if session is not None:
@@ -440,9 +470,9 @@ class NetmarbleLoginMixin:
         target = self.direct_target()  # type: ignore[attr-defined]
         if target is None or not target.is_file():
             raise BackendError(f"game executable not found: {target}")
-        session = self._session()
+        session, unreadable = self._session_checked()
         if session is None:
-            raise BackendError(LOGIN_REQUIRED, 3)
+            raise BackendError(KEYRING_UNREADABLE if unreadable else LOGIN_REQUIRED, 3)
         if netmarble.is_expired(session):
             raise BackendError(LOGIN_EXPIRED, 3)
         try:

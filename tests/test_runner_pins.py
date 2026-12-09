@@ -26,7 +26,7 @@ def test_github_token_from_the_environment_is_sent_to_the_api(monkeypatch):
 
     seen = []
 
-    def fetch(url, headers=None, timeout=30):
+    def fetch(url, headers=None, timeout=30, **_k):
         seen.append(dict(headers or {}))
         return _fake_release_json()
 
@@ -42,7 +42,7 @@ def test_a_rejected_github_token_falls_back_to_anonymous_and_says_so(monkeypatch
 
     seen = []
 
-    def fetch(url, headers=None, timeout=30):
+    def fetch(url, headers=None, timeout=30, **_k):
         seen.append(dict(headers or {}))
         if "Authorization" in (headers or {}):
             raise runners.download.DownloadError(f"HTTP 401 for {url}")
@@ -60,7 +60,7 @@ def test_no_token_means_no_authorization_header(monkeypatch):
 
     seen = []
 
-    def fetch(url, headers=None, timeout=30):
+    def fetch(url, headers=None, timeout=30, **_k):
         seen.append(dict(headers or {}))
         return _fake_release_json()
 

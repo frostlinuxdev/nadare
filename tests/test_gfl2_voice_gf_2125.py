@@ -429,10 +429,10 @@ def test_a_voice_setting_that_cannot_be_written_does_not_fail_the_finished_updat
     """The download is done and kept; only the voice line is reported (#2260)."""
     from _backend_helpers import make_context
 
-    from nadare.backends import direct, direct_games
+    from nadare.backends import direct, direct_gfl2
     from nadare.core.events import Event
 
-    backend = direct_games.Gfl2Backend(make_context(tmp_path, "direct-gfl2", {"gfl2_voice": "en"}))
+    backend = direct_gfl2.Gfl2Backend(make_context(tmp_path, "direct-gfl2", {"gfl2_voice": "en"}))
     events: list[Event] = []
     backend.ctx.emit = events.append
     monkeypatch.setattr(direct.DirectBackend, "_sync_direct", lambda self: {"done": True})
@@ -440,7 +440,7 @@ def test_a_voice_setting_that_cannot_be_written_does_not_fail_the_finished_updat
     def read_only(*a, **kw):
         raise PermissionError("read-only")
 
-    monkeypatch.setattr(direct_games.gfl2, "write_voice_config", read_only)
+    monkeypatch.setattr(direct_gfl2.gfl2, "write_voice_config", read_only)
     assert backend._sync_direct() == {"done": True}
     assert any("voice" in e.message for e in events if e.kind == "log")
 

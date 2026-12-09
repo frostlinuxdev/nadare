@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterable
@@ -18,7 +19,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import events, paths, pending, process, runlog, runners, sessionfiles, steamrt
+from . import atomicfile, events, paths, pending, process, runlog, runners, sessionfiles, steamrt
 from .gameversion import read_czn_version, read_install_version
 
 MAX_REPORT_BYTES = 300_000
@@ -220,6 +221,15 @@ def _newest_runs(folder: Path, limit: int = 8) -> list[Path]:
     return sorted(newest.values(), key=runlog.run_order, reverse=True)[:limit]
 
 
+def _regular_mtime(path: Path) -> float:
+    """``path``'s mtime when it is a regular file and not a link, else -1."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return -1.0
+    return info.st_mtime if stat.S_ISREG(info.st_mode) else -1.0
+
+
 def build_report(
     config: dict[str, Any],
     *,
@@ -333,15 +343,16 @@ def build_report(
                 prefix = Path(os.path.expanduser(raw_prefix)) if raw_prefix else (
                     profiles / name / "prefix"
                 )
+                # The prefix is game-writable: a link there is never followed (#2322).
                 stub_log = max(
                     (logs / f"{name}-czn-stub.log", prefix / f"{name}-czn-stub.log"),
-                    key=lambda p: p.stat().st_mtime if p.is_file() else -1.0,
+                    key=_regular_mtime,
                 )
                 try:
-                    lines.append(
-                        "CZN stub banner: "
-                        + events.mask(stub_log.read_text(errors="replace").splitlines()[0])
+                    text = atomicfile.read_regular_text(
+                        stub_log, max_bytes=64 * 1024, errors="replace"
                     )
+                    lines.append("CZN stub banner: " + events.mask(text.splitlines()[0]))
                 except (OSError, IndexError):
                     lines.append("CZN stub banner: unavailable")
             except OSError as exc:

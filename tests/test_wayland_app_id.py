@@ -48,3 +48,28 @@ def test_the_application_carries_it(monkeypatch):
     gui._application()
     assert QGuiApplication.desktopFileName() == "io.github.frostlinuxdev.Nadare"
     QGuiApplication.setDesktopFileName("nadare")
+
+
+def test_a_fresh_application_has_a_name_for_the_x11_wm_class():
+    """Qt's xcb plugin sets WM_CLASS from argv[0] and the application name, and sets none
+    when they are empty. ``QApplication([])`` left the window with no WM_CLASS, so X11 docks
+    could not match it to ``StartupWMClass=nadare`` and the AppImage catalog's test found no
+    window (#2306)."""
+    import subprocess
+    import sys
+
+    check = (
+        "from nadare import gui; "
+        "from PyQt6.QtCore import QCoreApplication as C; "
+        "app = gui._application(); "
+        "print(C.applicationName(), C.arguments()[0] if C.arguments() else '')"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", check],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["nadare", "nadare"]

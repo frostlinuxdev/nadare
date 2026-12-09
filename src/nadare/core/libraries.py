@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import backends, flatpakfs, fstype, location, paths, prefixguard, relocate
+from . import atomicfile, backends, flatpakfs, fstype, location, paths, prefixguard, relocate
 from .config import MAX_PROFILE_NAME, valid_profile_name
 from .paths import inside as _inside
 from .paths import real as _real
@@ -294,23 +294,12 @@ def write_manifest(profile: Mapping[str, Any], game_dir: str | os.PathLike[str])
         return None
     data["made_by_nadare"] = made
     target = folder / MANIFEST_NAME
-    tmp = folder / MANIFEST_TMP_NAME
     folder.mkdir(parents=True, exist_ok=True)
-    try:
-        # The game folder is writable by the game: never follow a link planted at the temp
-        # name (it would overwrite the link's target), and never reuse what is there.
-        tmp.unlink(missing_ok=True)
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(data, indent=1) + "\n")
-        os.replace(tmp, target)
-    except OSError:
-        try:
-            if not tmp.is_symlink():
-                tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+    # A unique private temp name (a link planted in the game-writable folder is never
+    # followed), fsync and a folder sync, so a crash leaves the old manifest or the new (#2322).
+    atomicfile.write(
+        target, json.dumps(data, indent=1) + "\n", mode=0o644, sync_dir=True
+    )
     return target
 
 

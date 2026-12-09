@@ -28,12 +28,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, NoReturn
 
-from . import tls, transfer
+from . import atomicfile, crc64, tls, transfer
 from .diskspace import human_size
 from .events import Cancel, Emitter, Event, emitter
 
@@ -115,7 +116,7 @@ class DownloadError(RuntimeError):
 
 
 class HTTPStatusError(DownloadError):
-    """An HTTP response outside 2xx, carrying the status and ``Retry-After``."""
+    """An HTTP response outside 2xx, carrying the status, ``Retry-After`` and response headers."""
 
     def __init__(
         self,
@@ -124,12 +125,22 @@ class HTTPStatusError(DownloadError):
         status: int,
         retry_after: float | None = None,
         url: str | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
         valid = retry_after is not None and math.isfinite(retry_after) and retry_after >= 0
         self.retry_after = min(retry_after, RETRY_AFTER_MAX) if valid else None
         self.url = public_url(url) if url is not None else None
+        self.headers: dict[str, str] = (
+            {
+                str(k).lower(): str(v)
+                for k, v in headers.items()
+                if str(k).lower() != "set-cookie"
+            }
+            if headers
+            else {}
+        )
 
 
 class ProxyNotSupported(DownloadError):
@@ -148,6 +159,8 @@ class DownloadResult:
     sha512: str
     resumed: bool = False
     md5: str = ""
+    crc32: str = ""
+    crc64: int | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -451,6 +464,7 @@ def http_open(
                 exc.headers.get("Retry-After") if exc.headers else None
             ),
             url=url,
+            headers=dict(exc.headers.items()) if exc.headers else None,
         )
         err.before_send = False
         raise err from scrub_exception(exc)
@@ -521,9 +535,20 @@ _CANCEL_POLL = 0.05
 
 
 def _response_socket(response: Any) -> Any:
-    """The socket under a urllib response, when it can be found."""
-    sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
-    return sock if hasattr(sock, "shutdown") else None
+    """The socket under a urllib or pooled response, when it can be found.
+
+    A pooled response is wrapped twice (the transfer meter, then :class:`HttpResponse`);
+    the ``http.client`` response inside holds the socket (#1854).
+    """
+    for _ in range(4):
+        sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+        if hasattr(sock, "shutdown"):
+            return sock
+        try:
+            response = object.__getattribute__(response, "_response")
+        except AttributeError:
+            return None
+    return None
 
 
 #: How long one address may stay pending before the next one is dialled beside it (#2007).
@@ -951,6 +976,7 @@ def fetch_json(
     headers: Mapping[str, str] | None = None,
     timeout: int = DEFAULT_TIMEOUT,
     redirect_allowed: Callable[[str], bool] | None = None,
+    cancel: Cancel | None = None,
 ) -> Any:
     hdrs = {"Accept": "application/json"}
     if headers:
@@ -961,13 +987,114 @@ def fetch_json(
             headers=hdrs,
             timeout=timeout,
             redirect_allowed=redirect_allowed,
+            cancel=cancel,
         ).decode("utf-8")
     )
+
+
+@dataclass(frozen=True)
+class JsonResponse:
+    """Parsed JSON along with HTTP status and ETag (for conditional GETs, #2329)."""
+
+    status: int
+    data: Any
+    etag: str = ""
+
+
+def fetch_json_conditional(
+    url: str,
+    *,
+    etag: str = "",
+    headers: Mapping[str, str] | None = None,
+    timeout: int = DEFAULT_TIMEOUT,
+    redirect_allowed: Callable[[str], bool] | None = None,
+    max_bytes: int = MAX_TEXT_BYTES,
+) -> JsonResponse:
+    """Fetch JSON with optional ``If-None-Match``; returns status 304 on Not Modified."""
+    hdrs = {"Accept": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    if etag:
+        hdrs["If-None-Match"] = etag
+    try:
+        with http_open(
+            url, headers=hdrs, timeout=timeout, redirect_allowed=redirect_allowed
+        ) as resp:
+            raw = _read_bounded(resp, url, max_bytes, None)
+            resp_etag = (resp.headers.get("ETag") or "").strip() if resp.headers else ""
+            status = int(getattr(resp, "status", 200) or 200)
+            return JsonResponse(
+                status=status, data=json.loads(raw.decode("utf-8")), etag=resp_etag
+            )
+    except HTTPStatusError as exc:
+        if exc.status == 304:
+            return JsonResponse(status=304, data=None, etag=exc.headers.get("etag", etag))
+        raise
 
 
 # ---------------------------------------------------------------------------
 # hashing / verification
 # ---------------------------------------------------------------------------
+class _Crc32Hasher:
+    __slots__ = ("_value",)
+
+    def __init__(self) -> None:
+        self._value = 0
+
+    def update(self, data: bytes) -> None:
+        self._value = zlib.crc32(data, self._value)
+
+    def hexdigest(self) -> str:
+        return f"{self._value & 0xFFFFFFFF:08X}"
+
+
+class _Crc64Hasher:
+    __slots__ = ("_inner",)
+
+    def __init__(self) -> None:
+        self._inner = crc64.Crc64()
+
+    def update(self, data: bytes) -> None:
+        self._inner.update(data)
+
+    def hexdigest(self) -> str:
+        return f"{self._inner.value:016x}"
+
+
+def _new_hasher(name: str) -> Any:
+    if name == "crc32":
+        return _Crc32Hasher()
+    if name == "crc64":
+        return _Crc64Hasher()
+    return hashlib.new(name)
+
+
+def _check_expected_digests(
+    digests: Mapping[str, str],
+    name: str,
+    *,
+    expected_sha256: str | None = None,
+    expected_sha512: str | None = None,
+    expected_md5: str | None = None,
+    expected_crc32: str | None = None,
+    expected_crc64: int | None = None,
+) -> str | None:
+    """Return an error message when any expected digest mismatches, else ``None``."""
+    if expected_sha256 and digests.get("sha256", "").lower() != expected_sha256.lower():
+        return f"sha256 mismatch for {name}"
+    if expected_sha512 and digests.get("sha512", "").lower() != expected_sha512.lower():
+        return f"sha512 mismatch for {name}"
+    if expected_md5 and digests.get("md5", "").lower() != expected_md5.lower():
+        return f"md5 mismatch for {name}"
+    if expected_crc32 and digests.get("crc32", "").upper() != expected_crc32.upper():
+        return f"crc32 mismatch for {name}"
+    if expected_crc64 is not None:
+        actual = digests.get("crc64", "")
+        if not actual or int(actual, 16) != expected_crc64:
+            return f"crc64 mismatch for {name}"
+    return None
+
+
 def hash_file(
     path: str | os.PathLike[str],
     algorithms: tuple[str, ...] = ("sha256",),
@@ -979,7 +1106,7 @@ def hash_file(
 
     With ``cancel``, a large file stops between blocks (#1469): hashing a resumed archive can
     take minutes."""
-    hashers = {name: hashlib.new(name) for name in algorithms}
+    hashers = {name: _new_hasher(name) for name in algorithms}
     with open(path, "rb") as fh:
         while True:
             _check_cancel(cancel)
@@ -1149,6 +1276,7 @@ def _download_once(
     redirect_allowed: Callable[[str], bool] | None = None,
     pool: HttpClientPool | None = None,
     digests_out: dict[str, str] | None = None,
+    hash_algorithms: tuple[str, ...] = ("sha256", "sha512", "md5"),
     before_write: Callable[[Path], None] | None = None,
 ) -> bool:
     """One attempt. Returns True if the server resumed, False if it restarted."""
@@ -1210,7 +1338,7 @@ def _download_once(
         _run_before_write(before_write, part)
         part.parent.mkdir(parents=True, exist_ok=True)
         hashers = (
-            {alg: hashlib.new(alg) for alg in ("sha256", "sha512", "md5")}
+            {alg: _new_hasher(alg) for alg in hash_algorithms}
             if digests_out is not None and not resumed
             else None
         )
@@ -1454,17 +1582,17 @@ def _write_range_state(
     _run_before_write(before_write, metadata)
     if metadata.is_symlink():
         metadata.unlink()
-    metadata.parent.mkdir(parents=True, exist_ok=True)
-    temporary = metadata.with_name(metadata.name + ".tmp")
-    if temporary.is_symlink():
-        temporary.unlink()
-    temporary.write_text(json.dumps({"identity": identity, "spans": spans, "joined": joined}))
-    os.replace(temporary, metadata)
+    # A unique temp file and fsync: a crash must not leave an empty resume record (#2322).
+    atomicfile.write(
+        metadata,
+        json.dumps({"identity": identity, "spans": spans, "joined": joined}),
+        make_parent=True,
+    )
 
 
 def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
                      emit, cancel, chunk, redirect_allowed, pool, digests_out=None,
-                     before_write=None):
+                     hash_algorithms=("sha256", "sha512", "md5"), before_write=None):
     """Return None for a server without Range support; otherwise join verified spans."""
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
     from concurrent.futures import wait as wait_futures
@@ -1579,12 +1707,20 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
                                 != (start + offset, end, expected_size)):
                             raise _RangeUnsupported("server stopped honouring download ranges")
                         _run_before_write(before_write, path)
-                        with _open_part(path, "ab" if offset else "wb") as output:
+                        # A pool the caller owns is not closed on Stop, so shut this worker's
+                        # own socket: a stalled read then ends at once (#1854).
+                        with _open_part(path, "ab" if offset else "wb") as output, \
+                                _stop_shuts_the_socket(_response_socket(response), combined):
                             done = offset
                             while True:
                                 combined.raise_if_cancelled()
                                 try:
                                     block = response.read(min(chunk, end - start + 2 - done))
+                                except (OSError, ValueError):
+                                    # The Stop watcher shut the socket (TLS may say ValueError).
+                                    if combined.cancelled:
+                                        raise _cancelled() from None
+                                    raise
                                 except http.client.IncompleteRead as exc:
                                     combined.raise_if_cancelled()
                                     # Keep what arrived: the retry resumes after it.
@@ -1651,7 +1787,7 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
         # takes a while on a large runner, so name it instead of leaving a finished bar.
         emit(Event("step", "Checking the download…", data={"stage": "verify"}))
         hashers = (
-            {alg: hashlib.new(alg) for alg in ("sha256", "sha512", "md5")}
+            {alg: _new_hasher(alg) for alg in hash_algorithms}
             if digests_out is not None
             else None
         )
@@ -1713,6 +1849,9 @@ def download(
     *,
     expected_sha256: str | None = None,
     expected_sha512: str | None = None,
+    expected_md5: str | None = None,
+    expected_crc32: str | None = None,
+    expected_crc64: int | None = None,
     expected_size: int | None = None,
     headers: Mapping[str, str] | None = None,
     retries: int = DEFAULT_RETRIES,
@@ -1730,7 +1869,7 @@ def download(
     """Download ``url`` to ``dest`` atomically.
 
     Retries transient network errors with exponential backoff. The file is
-    verified against ``expected_sha256``/``expected_sha512``/``expected_size``
+    verified against any provided ``expected_*`` digest and ``expected_size``
     before ``os.replace`` puts it in place; a mismatch raises
     :class:`IntegrityError` and leaves no partial file at ``dest``.
     """
@@ -1740,6 +1879,9 @@ def download(
             dest,
             expected_sha256=expected_sha256,
             expected_sha512=expected_sha512,
+            expected_md5=expected_md5,
+            expected_crc32=expected_crc32,
+            expected_crc64=expected_crc64,
             expected_size=expected_size,
             headers=headers,
             retries=retries,
@@ -1764,6 +1906,9 @@ def _download_guarded(
     *,
     expected_sha256: str | None = None,
     expected_sha512: str | None = None,
+    expected_md5: str | None = None,
+    expected_crc32: str | None = None,
+    expected_crc64: int | None = None,
     expected_size: int | None = None,
     headers: Mapping[str, str] | None = None,
     retries: int = DEFAULT_RETRIES,
@@ -1786,7 +1931,22 @@ def _download_guarded(
     destination.parent.mkdir(parents=True, exist_ok=True)
     _drop_symlinked_part(part)
 
-    if resume and (expected_sha256 or expected_sha512 or expected_size is not None):
+    wanted: list[str] = []
+    if expected_sha256:
+        wanted.append("sha256")
+    if expected_sha512:
+        wanted.append("sha512")
+    if expected_md5:
+        wanted.append("md5")
+    if expected_crc32:
+        wanted.append("crc32")
+    if expected_crc64 is not None:
+        wanted.append("crc64")
+    # Compute only the digests the caller asked to check (#2281); keep sha256/sha512 when none
+    # was named so callers that read DownloadResult.sha256/sha512 keep working.
+    algorithms = tuple(wanted) if wanted else ("sha256", "sha512")
+
+    if resume and (wanted or expected_size is not None):
         # Hash the staged file once and promote it only when it matches. The digest and the
         # rename must not swap places: a Stop during the hash (or a read error) may not
         # leave a file at the destination that this call did not verify (#1853).
@@ -1794,10 +1954,16 @@ def _download_guarded(
         if part.is_file():
             size = part.stat().st_size
             if expected_size is None or size == expected_size:
-                digests = hash_file(part, ("sha256", "sha512", "md5"), cancel=cancel)
-                if expected_sha256 and digests["sha256"].lower() != expected_sha256.lower():
-                    digests = None
-                elif expected_sha512 and digests["sha512"].lower() != expected_sha512.lower():
+                digests = hash_file(part, algorithms, cancel=cancel)
+                if _check_expected_digests(
+                    digests,
+                    destination.name,
+                    expected_sha256=expected_sha256,
+                    expected_sha512=expected_sha512,
+                    expected_md5=expected_md5,
+                    expected_crc32=expected_crc32,
+                    expected_crc64=expected_crc64,
+                ):
                     digests = None
         if digests is not None:
             _check_cancel(cancel)  # a cancelled call never promotes a cached part (#1469)
@@ -1809,10 +1975,12 @@ def _download_guarded(
             return DownloadResult(
                 destination,
                 size,
-                digests["sha256"],
-                digests["sha512"],
+                digests.get("sha256", ""),
+                digests.get("sha512", ""),
                 resumed=True,
                 md5=digests.get("md5", ""),
+                crc32=digests.get("crc32", ""),
+                crc64=int(digests["crc64"], 16) if "crc64" in digests else None,
             )
 
     measurement = transfer.current_transfer()
@@ -1841,7 +2009,7 @@ def _download_guarded(
                     url, part, expected_size=expected_size, workers=count,
                     headers=headers, timeout=timeout, emit=say, cancel=cancel,
                     chunk=chunk, redirect_allowed=redirect_allowed, pool=pool,
-                    digests_out=inline_digests, **write_extra,
+                    digests_out=inline_digests, hash_algorithms=algorithms, **write_extra,
                 )
                 if ranged is None:
                     use_ranges = False
@@ -1858,22 +2026,30 @@ def _download_guarded(
                 redirect_allowed=redirect_allowed,
                 pool=pool,
                 digests_out=inline_digests,
+                hash_algorithms=algorithms,
                 **write_extra,
             )
             completed = True
             size = part.stat().st_size
-            if "sha256" in inline_digests and "sha512" in inline_digests:
+            if all(alg in inline_digests for alg in algorithms):
                 digests = inline_digests
             else:
-                digests = hash_file(part, ("sha256", "sha512", "md5"), cancel=cancel)
+                digests = hash_file(part, algorithms, cancel=cancel)
             if expected_size is not None and size != expected_size:
                 raise IntegrityError(
                     f"size mismatch for {destination.name}: {size} != {expected_size}"
                 )
-            if expected_sha256 and digests["sha256"].lower() != expected_sha256.lower():
-                raise IntegrityError(f"sha256 mismatch for {destination.name}")
-            if expected_sha512 and digests["sha512"].lower() != expected_sha512.lower():
-                raise IntegrityError(f"sha512 mismatch for {destination.name}")
+            mismatch = _check_expected_digests(
+                digests,
+                destination.name,
+                expected_sha256=expected_sha256,
+                expected_sha512=expected_sha512,
+                expected_md5=expected_md5,
+                expected_crc32=expected_crc32,
+                expected_crc64=expected_crc64,
+            )
+            if mismatch is not None:
+                raise IntegrityError(mismatch)
             # The commit point: once renamed, the download is done, Cancel or not (#1469).
             _check_cancel(cancel)
             _run_before_write(before_write, part)
@@ -1885,16 +2061,21 @@ def _download_guarded(
                 Event(
                     "log",
                     f"verified {destination.name} ({size} bytes)",
-                    data={"sha256": digests["sha256"], "sha512": digests["sha512"]},
+                    data={
+                        "sha256": digests.get("sha256", ""),
+                        "sha512": digests.get("sha512", ""),
+                    },
                 )
             )
             return DownloadResult(
                 destination,
                 size,
-                digests["sha256"],
-                digests["sha512"],
+                digests.get("sha256", ""),
+                digests.get("sha512", ""),
                 resumed=resumed,
                 md5=digests.get("md5", ""),
+                crc32=digests.get("crc32", ""),
+                crc64=int(digests["crc64"], 16) if "crc64" in digests else None,
             )
         except IntegrityError:
             # A corrupt transfer (bad hash/size after the bytes arrived) is not

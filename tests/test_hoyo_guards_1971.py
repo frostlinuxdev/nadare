@@ -25,7 +25,7 @@ BRANCHES = (
 )
 BUILD = (
     "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"
-    "?branch={branch}&package_id=19XDCbNucU&password=ag43v1QVxlUH"
+    "?branch={branch}&package_id=19XDCbNucU&password=FakePass0001"
 )
 
 

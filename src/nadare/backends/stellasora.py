@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..core import graphics, monitors
+from ..core import graphics, mangohud, monitors
 from ..core.backends import PREFIX_HELP, Option
 from ..core.sandboxed import SANDBOX_EXEMPTION_OPTIONS
 from .arknights import ArknightsBackend
@@ -114,6 +114,7 @@ class StellaSoraBackend(GraphicsApiMixin, ArknightsBackend):
         Option("umu_binary", "umu-run binary", "path_file", advanced=True),
         Option("extra_env", "Environment", "env", "One KEY=VALUE per line.", advanced=True),
         monitors.OPTION,
+        mangohud.OPTION,
         Option("process_match", "Process match", "text", advanced=True),
         *SANDBOX_EXEMPTION_OPTIONS,
     )

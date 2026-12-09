@@ -26,7 +26,8 @@ The invariants checked after every query are:
   and the "Nothing matches" line;
 * no widget's enabled/read-only state changes (a disabled row never becomes
   editable);
-* no query raises, and (with 60 games) each query finishes under 50 ms.
+* no query raises, and (with 60 games) each query finishes under 50 ms (250 ms in the
+  always-on smoke run, #2295).
 """
 
 from __future__ import annotations
@@ -763,7 +764,7 @@ def run_world(
                 stats.max_apply_ms_60 = max(stats.max_apply_ms_60, apply_elapsed)
             # The brief's limit is about the search itself, on the largest game set.
             # The event-loop tail is reported too, but a shared host can make it noisy.
-            if world.games == 60 and apply_elapsed >= 50:
+            if world.games == 60 and apply_elapsed >= _filter_limit_ms():
                 raise AssertionError(
                     f"query={query!r} took {apply_elapsed:.1f} ms to filter on 60 games "
                     f"(kind={world.kind}, locale={world.locale})"
@@ -816,6 +817,12 @@ def sim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qapp: QApplication):
     core_i18n._cache.clear()
 
 
+def _filter_limit_ms() -> float:
+    """50 ms in the full NADARE_SIM=1 search; a loose bound in the always-on smoke run,
+    which shared CI runners can push past 50 ms by chance (#2295)."""
+    return 50 if os.environ.get("NADARE_SIM") == "1" else 250
+
+
 def _failures(seeds: list[int] | range, sim) -> list[str]:
     root, locales, app = sim
     failures: list[str] = []
@@ -859,3 +866,11 @@ def test_simulated_search_worlds(sim):
         raise AssertionError(
             f"{len(failures)} failing world(s); first:\n" + "\n".join(failures[:10])
         )
+
+
+def test_filter_limit_is_strict_only_in_the_full_search(monkeypatch: pytest.MonkeyPatch):
+    """The always-on smoke run takes a loose limit; NADARE_SIM=1 keeps 50 ms (#2295)."""
+    monkeypatch.delenv("NADARE_SIM", raising=False)
+    assert _filter_limit_ms() == 250
+    monkeypatch.setenv("NADARE_SIM", "1")
+    assert _filter_limit_ms() == 50

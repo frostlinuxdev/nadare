@@ -14,7 +14,7 @@ import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import download, externalpatch, patches, patchspecs, paths
+from . import download, externalpatch, patches, patchspecs, paths, storage
 from .backends import BackendError
 
 if TYPE_CHECKING:
@@ -47,6 +47,7 @@ def _spec(
 
 
 def _root(backend: GameBackend) -> Path:
+    storage.require_backend(backend)
     root = Path(backend.install_dir())  # type: ignore[attr-defined]
     if not root.is_dir():
         raise BackendError("the game is not installed")

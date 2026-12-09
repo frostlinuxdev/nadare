@@ -37,15 +37,18 @@ from ..core import (
     graphics,
     installedfiles,
     kuropatch,
+    mangohud,
     monitors,
     process,
 )
 from ..core.backends import PREFIX_HELP, BackendError, BackendNotInstalled, Option, Status
 from ..core.config import as_bool, profile_value
-from ..core.events import Cancelled
+from ..core.events import Cancelled, Event
 from ..core.sandboxed import SANDBOX_EXEMPTION_OPTIONS
 from ..core.sources import Fetch, fetch_cancel, patch_list_fetch
 from .direct_display import says_auto_wayland, x11_display_option
+from .direct_leftovers import LeftoverStateMixin
+from .direct_receipt import RECEIPT_LIMIT, update_receipt  # noqa: F401 (re-exported)
 from .wine import profile_setting
 from .winegame import (
     INSTALLED_PREFIX_KEY,
@@ -117,7 +120,7 @@ def _base_version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) if part.isdigit() else 0 for part in base.split("."))
 
 
-class DirectBackend(WineGameBackend):
+class DirectBackend(LeftoverStateMixin, WineGameBackend):
     """Base for the per-game classes below; never registered on its own."""
 
     def _before_sync(self) -> None:
@@ -188,6 +191,7 @@ class DirectBackend(WineGameBackend):
 
     kind = "direct"
     supports_resume = True
+    verify_cancellable = True
     supports_secure_mode = True
     install_size_hint = 20 * 1024**3
     #: The community publishes these without the vendor's blessing.
@@ -254,6 +258,7 @@ class DirectBackend(WineGameBackend):
         ),
         Option("extra_env", "Environment", "env", "One KEY=VALUE per line.", advanced=True),
         monitors.OPTION,
+        mangohud.OPTION,
         Option("process_match", "Process match", "text", advanced=True),
         *SANDBOX_EXEMPTION_OPTIONS,
     )
@@ -324,10 +329,28 @@ class DirectBackend(WineGameBackend):
     def _load_manifest(self) -> directdl.Plan:  # type: ignore[override]
         return self.plan()
 
+    def _verify_progress(self, done: int, total: int) -> None:
+        """Check game files' bar, weighted by bytes so one large file is not a stall (#2281)."""
+        sizes = f"{diskspace.human_size(done)} / {diskspace.human_size(total)}"
+        self.ctx.emit(
+            Event(
+                "progress",
+                f"Checking game files: {sizes}",
+                progress=(done / total) if total > 0 else None,
+                data={"stage": "verify", "done": done, "total": total},
+            )
+        )
+
     def _missing_entries(self, *, verify: bool = True) -> list[Any]:
         plan = self.plan()
         try:
-            files, archives = directdl.plan_missing(plan, self.install_dir(), verify=verify)
+            files, archives = directdl.plan_missing(
+                plan,
+                self.install_dir(),
+                verify=verify,
+                cancel=self.ctx.cancel,
+                byte_progress=self._verify_progress,
+            )
         except directdl.DirectError as exc:
             raise BackendError(f"{self.display_name}: {exc}") from exc
         return [
@@ -338,61 +361,6 @@ class DirectBackend(WineGameBackend):
                 for pkg in directdl.sophon_missing(plan, self.install_dir())
             ),
         ]
-
-    # ---- leftover cleanup state -------------------------------------------
-    def _leftover_state_path(self) -> Path:
-        return self.install_dir() / directdl.STATE_DIR / "leftovers.json"
-
-    def _read_leftover_state(self) -> list[str]:
-        """Retired names this install still owes, or ``[]`` when absent, stale or unsafe."""
-        try:
-            directdl._check_work_dirs(self.install_dir())
-            raw = atomicfile.read_regular_text(
-                self._leftover_state_path(), max_bytes=64 * 1024, errors="replace"
-            )
-        except (OSError, directdl.DirectError):
-            return []
-        try:
-            payload = json.loads(raw)
-        except (TypeError, ValueError):
-            return []
-        if not isinstance(payload, dict):
-            return []
-        version = payload.get("version")
-        names = payload.get("names")
-        valid = isinstance(version, str) and bool(version) and isinstance(names, list)
-        if not valid or not all(isinstance(name, str) and name for name in names):
-            return []
-        record = self._read_version_file()
-        installed = str(record.get("version") or "") if record else ""
-        return names if version == installed else []
-
-    def _write_leftover_state(self, version: str, names: Iterable[str]) -> None:
-        directdl._check_work_dirs(self.install_dir())
-        atomic_write_json(
-            self._leftover_state_path(),
-            {"version": str(version), "names": sorted(set(names))},
-        )
-
-    def _clear_leftover_state(self) -> None:
-        try:
-            directdl._check_work_dirs(self.install_dir())
-            self._leftover_state_path().unlink(missing_ok=True)
-        except (OSError, directdl.DirectError) as exc:
-            log.debug("%s: could not remove leftover state: %s", self.display_name, exc)
-
-    def _leftovers_on_disk(self, names: Iterable[str]) -> list[str]:
-        """The names still present; a link counts (never followed), a real folder not (#1797)."""
-        root = self.install_dir()
-        found: list[str] = []
-        for name in names:
-            try:
-                path = root / directdl.safe_relative_path(name)
-            except directdl.DirectError:
-                continue
-            if os.path.lexists(path) and not (path.is_dir() and not path.is_symlink()):
-                found.append(name)
-        return found
 
     # ---- predownload state and cache --------------------------------------
     def _predownload_state_path(self) -> Path:
@@ -679,6 +647,7 @@ class DirectBackend(WineGameBackend):
     def predownload(self) -> dict[str, Any]:
         """Fetch the next version into its cache while the game stays playable."""
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         self._refuse_if_steam_managed()
         if self.predownload_factory is None:
             raise BackendError(f"{self.display_name} has no predownload")
@@ -771,7 +740,10 @@ class DirectBackend(WineGameBackend):
         # fails before replacing anything. Once a file was replaced (there is no rollback), the
         # marker stays and the page says RESUME, not that the old version still works (#856).
         record = self._read_version_file()
-        was_complete = not marker.exists() and record is not None
+        was_marked = marker.exists() or marker.is_symlink()
+        was_complete = not was_marked and record is not None
+        trusted = self._trusted_installed_files(was_complete, record)
+        trust_kw: dict[str, Any] = {"trusted": trusted} if trusted else {}
         # Say what this sync is, so a restart after it stops can too (#831); resuming an
         # interrupted update keeps its old version and aims at the current one.
         earlier = None if was_complete else self._interrupted_update()
@@ -834,6 +806,7 @@ class DirectBackend(WineGameBackend):
                     cancel=self.ctx.cancel,
                     workers=workers,
                     **size_only,
+                    **trust_kw,
                     changed=changed,
                     chunk_cache=chunk_cache,
                 )
@@ -845,8 +818,12 @@ class DirectBackend(WineGameBackend):
                     cancel=self.ctx.cancel,
                     workers=workers,
                     **size_only,
+                    **trust_kw,
                     changed=changed,
                 )
+        except directdl.InstallBusy as exc:
+            # Another sync's folder: its marker is not ours to drop (#2322).
+            raise BackendError(f"{self.display_name}: {exc}") from exc
         except directdl.DirectError as exc:
             if was_complete and not changed.is_set():
                 marker.unlink(missing_ok=True)
@@ -861,8 +838,9 @@ class DirectBackend(WineGameBackend):
             if was_complete and not changed.is_set():
                 marker.unlink(missing_ok=True)
             raise
-        marker.unlink(missing_ok=True)
+        # Version first: a crash in between leaves "interrupted", not stale-complete (#2322).
         self._record_synced_version(plan)
+        marker.unlink(missing_ok=True)
         if chunk_cache is not None:
             self._clear_predownload_cache()
         else:
@@ -1077,12 +1055,32 @@ class DirectBackend(WineGameBackend):
     def _installed_files(self) -> dict[str, dict[str, Any]]:
         return installedfiles.read(self.install_dir(), self._installed_tag())
 
+    def _trusted_installed_files(
+        self, was_complete: bool, record: Mapping[str, Any] | None
+    ) -> dict[str, dict[str, Any]] | None:
+        """Recorded files an update of a complete install may trust without re-hashing (#2281).
+
+        ``None`` for Repair, interrupted or fresh installs, or missing/mismatched records."""
+        if not was_complete or self._repairing or record is None:
+            return None
+        version = record.get("version")
+        if not isinstance(version, str) or not version:
+            return None
+        return (
+            installedfiles.read(self.install_dir(), self._installed_tag(), version=version) or None
+        )
+
     # ---- lifecycle (same shape as Stella Sora's) --------------------------
     def install(self) -> None:
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         self.ctx.set(INSTALLED_PREFIX_KEY, str(self.prefix()))
         self._ensure_default_runner(strict=False)
-        self._ensure_direct_prefix()
+        self._creating_prefix = True
+        try:
+            self._ensure_direct_prefix()
+        finally:
+            self._creating_prefix = False
         self._ensure_sign_in_runtime()
         self._sync_direct()
 
@@ -1091,6 +1089,7 @@ class DirectBackend(WineGameBackend):
 
     def update(self) -> None:
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         target = self.direct_target()
         if target is None or not target.is_file():
             raise BackendNotInstalled(f"{self.display_name} is not installed")
@@ -1098,13 +1097,40 @@ class DirectBackend(WineGameBackend):
 
     def launch(self) -> int:
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         target = self.direct_target()
         if target is None or not target.is_file():
             raise BackendError(f"game executable not found: {target}")
         self._ensure_default_runner(strict=True)
         self._ensure_sign_in_runtime()
         self._ensure_game_drive()
+        self._note_missing_files()
         return self._launch_direct()
+
+    def _note_missing_files(self) -> list[str]:
+        """Say once when files the last finished sync installed are gone (#2281 item 9).
+
+        Local record only, no network, never blocks Play. Sizes are not compared: a
+        translation patch or the game's own in-game update changes them on purpose.
+        """
+        try:
+            root = self.install_dir()
+            missing = sorted(
+                path for path in self._installed_files() if not (root / path).exists()
+            )
+        except (OSError, ValueError) as exc:  # bookkeeping must never fail a launch
+            log.debug("%s: could not check the installed files: %s", self.display_name, exc)
+            return []
+        if missing:
+            shown = ", ".join(missing[:3]) + (", …" if len(missing) > 3 else "")
+            count = "1 game file is" if len(missing) == 1 else f"{len(missing)} game files are"
+            message = (
+                f"{self.display_name}: {count} missing ({shown}). "
+                "If the game does not start or stops loading, run Check game files."
+            )
+            self.info(message, missing=len(missing))
+            self.ctx.emit(Event("status", message))
+        return missing
 
     def _ensure_game_drive(self) -> None:
         if not self.game_drive_letter:
@@ -1114,32 +1140,6 @@ class DirectBackend(WineGameBackend):
         )
         if letter:
             self.info(f"game folder is drive {letter.upper()}: in the prefix")
-
-
-#: An update this many times the publisher's own size (plus 1 GiB) is reported (#1252).
-RECEIPT_LIMIT = 2
-
-
-def update_receipt(
-    old: str, new: str, *, patch_bytes: int, whole_bytes: int, publisher_bytes: int
-) -> tuple[str, str]:
-    """``(log line, warning or "")`` for an update: what it downloaded vs the publisher's size."""
-    total = patch_bytes + whole_bytes
-    text = (
-        f"update {old} -> {new}: downloaded {diskspace.human_size(total)} "
-        f"(patches {diskspace.human_size(patch_bytes)}, whole files "
-        f"{diskspace.human_size(whole_bytes)})"
-    )
-    if publisher_bytes <= 0:
-        return text, ""
-    text += f"; the publisher's own update is about {diskspace.human_size(publisher_bytes)}"
-    if total > RECEIPT_LIMIT * publisher_bytes + 2**30:
-        return text, (
-            f"this update downloaded {diskspace.human_size(total)}, far more than the "
-            f"publisher's own {diskspace.human_size(publisher_bytes)}. Please send a Support "
-            "report so we can fix it."
-        )
-    return text, ""
 
 
 def game_subdir(name: str) -> Path:
@@ -1160,8 +1160,6 @@ _GAME_EXPORTS = {
         "DnaBackend",
         "EndfieldBackend",
         "GenshinBackend",
-        "Gfl2Backend",
-        "Gfl2HaoplayBackend",
         "Hi3Backend",
         "MongilBackend",
         "NteDirectBackend",
@@ -1177,6 +1175,7 @@ _GAME_EXPORTS = {
     "StrinovaBackend": "direct_strinova",
     "BpsrBackend": "direct_bpsr",
     "PetitPlanetBackend": "direct_petit_planet",
+    **dict.fromkeys(("Gfl2Backend", "Gfl2HaoplayBackend"), "direct_gfl2"),
 }
 
 
@@ -1191,6 +1190,7 @@ def publish_game_exports(module_name: str, names: Mapping[str, Any]) -> None:
 from . import (  # noqa: E402, F401
     direct_bpsr,
     direct_games,
+    direct_gfl2,
     direct_petit_planet,
     direct_r1999,
     direct_strinova,

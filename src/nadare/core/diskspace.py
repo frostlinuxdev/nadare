@@ -22,7 +22,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import paths
+from . import paths, storage
 from .backends import BackendError
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,7 @@ def free_bytes(path: str | os.PathLike[str]) -> int:
     cannot be queried, e.g. the ancestor chosen by :func:`_existing` vanished
     between the ``exists`` check and ``statvfs``.
     """
+    storage.require_path(path)
     candidate = _existing(path)
     try:
         stat = os.statvfs(candidate)
@@ -159,6 +160,7 @@ def check_files(path: str | os.PathLike[str], new_files: int) -> None:
     """
     if new_files <= 0:
         return
+    storage.require_path(path)
     candidate = _existing(path)
     try:
         stat = os.statvfs(candidate)
@@ -229,6 +231,7 @@ def install_space(
     from . import backends as core_backends
     from . import execmount
 
+    storage.guard_install(backend)
     execmount.guard_install(backend)  # games cannot run from a noexec drive (#1861)
     kind = str(getattr(backend, "kind", "") or "")
     folder = getattr(backend, "install_dir", None)

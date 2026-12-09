@@ -11,6 +11,7 @@ from _backend_helpers import make_context, write_exe
 
 from nadare.backends import launcher as launcher_module
 from nadare.backends.launcher import NikkeBackend
+from nadare.core.backends import BackendError
 
 KEYS = launcher_module.nikke_source.LAUNCHER_KEY_FILES
 OLD = {k: b"old " + k.encode() for k in KEYS}
@@ -106,7 +107,7 @@ def test_launcher_mode_never_touches_the_launcher(env, api):
 def test_an_interrupted_launcher_update_is_finished_next_play(env, api):
     backend, launcher = _nikke(env, files=NEW)
     api["fail_install"] = True
-    with pytest.raises(Exception):  # noqa: B017 - BackendError from the cut update
+    with pytest.raises(BackendError):  # from the cut update
         backend._update_launcher_direct(launcher)
     assert backend._launcher_update_marker().exists()
     api["fail_install"] = False

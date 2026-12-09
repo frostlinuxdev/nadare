@@ -52,8 +52,18 @@ class WebView2SignInMixin:
         constant = czn_backend.WEBVIEW2_SHA256
 
         def run_in_prefix(args: list[str]) -> int:
-            cmd, env = self._prefix_command(args, process.installer_env())
-            return stream(cmd, env, on_line=self._on_line, cancel=self.ctx.cancel, cwd=prefix)
+            # Keep the prefix inside the Sandbox when Sandbox is enabled (#2318).
+            sandboxed = self.secure_mode_enabled()
+            if sandboxed:
+                cmd, env = self._prefix_command(args, process.installer_env(), sandboxed=True)
+                cmd, env = self._wrap_prefix_run(cmd, env, args, subject="installer")
+            else:
+                cmd, env = self._prefix_command(args, process.installer_env())
+            try:
+                return stream(cmd, env, on_line=self._on_line, cancel=self.ctx.cancel, cwd=prefix)
+            finally:
+                if sandboxed:
+                    self._cleanup_sandbox()
 
         def verify(path: Path) -> None:
             webview2.verify(

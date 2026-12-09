@@ -265,19 +265,58 @@ def vulkan_info(*, refresh: bool = False) -> VulkanInfo:
 
 #: Trusted directories searched for ``vulkaninfo`` (L10). The process ``PATH``
 #: is deliberately not consulted, so a dropped ``vulkaninfo`` earlier on an
-#: attacker-influenced ``PATH``/cwd cannot be executed.
-_VULKANINFO_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+#: attacker-influenced ``PATH``/cwd cannot be executed. The last entry is the
+#: NixOS system profile, which has no /usr/bin (#2262).
+_VULKANINFO_PATH = (
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/run/current-system/sw/bin"
+)
+_NIX_STORE = "/nix/store/"
+
+
+def _user_name() -> str:
+    import pwd
+
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except (KeyError, OSError):
+        return ""
+
+
+def _vulkaninfo_search_path(environ: Mapping[str, str] | None = None) -> str:
+    """The trusted directories plus the NixOS places a package can put ``vulkaninfo`` (#2262).
+
+    NixOS installs per-user packages under ``/etc/profiles/per-user/NAME/bin``, and a Nix
+    package wrapper puts its tools on ``PATH`` from ``/nix/store``. Both are root-owned and
+    read-only, so they are as safe as /usr/bin; every other ``PATH`` entry stays ignored.
+    """
+    dirs = _VULKANINFO_PATH.split(os.pathsep)
+    name = _user_name()
+    if name:
+        dirs.append(f"/etc/profiles/per-user/{name}/bin")
+    env = os.environ if environ is None else environ
+    for entry in env.get("PATH", "").split(os.pathsep):
+        if (
+            entry.startswith(_NIX_STORE)
+            and len(entry) > len(_NIX_STORE)
+            and os.path.normpath(entry) == entry.rstrip("/")
+            and entry not in dirs
+        ):
+            dirs.append(entry)
+    return os.pathsep.join(dirs)
 
 
 def _vulkaninfo_path() -> str | None:
-    return shutil.which("vulkaninfo", path=_VULKANINFO_PATH)
+    return shutil.which("vulkaninfo", path=_vulkaninfo_search_path())
 
 
-#: Directories holding Vulkan ICD manifests (one JSON per installed driver).
+#: Directories holding Vulkan ICD manifests (one JSON per installed driver). NixOS links the
+#: drivers of the running system under /run/opengl-driver (and -32 for 32-bit) (#2262).
 _ICD_DIRS = (
     "/usr/share/vulkan/icd.d",
     "/usr/local/share/vulkan/icd.d",
     "/etc/vulkan/icd.d",
+    "/run/opengl-driver/share/vulkan/icd.d",
+    "/run/opengl-driver-32/share/vulkan/icd.d",
 )
 #: ICD manifests that are CPU rasterisers, not a GPU.
 _SOFTWARE_ICD_MARKERS = ("lvp", "lavapipe", "swrast", "llvmpipe", "cpu")
@@ -723,15 +762,16 @@ def renderer_env(
 # after-launch renderer diagnostic (/proc/<pid>/maps)
 # ---------------------------------------------------------------------------
 def classify_maps(text: str) -> str:
-    """Classify one or more ``/proc/<pid>/maps`` blobs into a renderer label."""
+    """Classify one ``/proc/<pid>/maps`` blob into a renderer label."""
     low = text.lower()
-    if "dxvk" in low:
-        return "DXVK on Vulkan"
     # Only an actual D3D12 module means VKD3D-Proton. Wine's own
     # ``libvkd3d-shader``/``libvkd3d-utils`` are mapped into most game
     # processes (HLSL compilation) and say nothing about the renderer.
+    # Checked before DXVK because D3D12 games also map DXVK's dxgi/d3d11 (#2284).
     if "d3d12core" in low or "/d3d12.dll" in low or "vkd3d-proton" in low:
         return "VKD3D on Vulkan"
+    if "dxvk" in low:
+        return "DXVK on Vulkan"
     # Proton often copies DXVK into the prefix as plain system32/d3d11.dll etc.,
     # so no "dxvk" in the path. A D3D dll plus the Vulkan loader is DXVK.
     # (libGLX_* is also NVIDIA's Vulkan ICD, so the GL check comes last.)
@@ -835,10 +875,27 @@ def renderer_text(label: str, device: str | None = None) -> str:
     return f"{label}, device {device}" if device else label
 
 
+#: Preference order when picking the game process's renderer across PIDs (#2284).
+_RENDERER_RANK: dict[str, int] = {
+    "unknown": 0,
+    "OpenGL": 1,
+    "Vulkan": 2,
+    "WineD3D on OpenGL": 3,
+    "DXVK on Vulkan": 4,
+    "VKD3D on Vulkan": 5,
+}
+
+
 def detect_renderer(pids: Iterable[int], *, proc_root: str | Path = "/proc") -> str:
-    """Scan the maps of ``pids`` and report the renderer actually in use."""
-    joined = "\n".join(read_maps(pid, proc_root=proc_root) for pid in pids)
-    return classify_maps(joined)
+    """Classify each PID's maps on its own and return the strongest renderer label (#2284)."""
+    best = "unknown"
+    best_rank = 0
+    for pid in pids:
+        label = classify_maps(read_maps(pid, proc_root=proc_root))
+        rank = _RENDERER_RANK.get(label, 0)
+        if rank > best_rank:
+            best, best_rank = label, rank
+    return best
 
 
 class RendererProbe:

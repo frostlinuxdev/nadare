@@ -142,7 +142,7 @@ def test_runner_install_passes_redirect_allowlist(monkeypatch, tmp_path):
     monkeypatch.setattr(
         runners,
         "_release",
-        lambda spec, tag: {
+        lambda spec, tag, **_k: {
             "tag": "t",
             "tar": {
                 "name": "a.tar.gz",

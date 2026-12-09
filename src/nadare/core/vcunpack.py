@@ -191,6 +191,10 @@ def unpack(
     """
     installer = Path(installer)
     system32 = Path(prefix) / "drive_c" / "windows" / "system32"
+    # A game in the Sandbox can replace a prefix folder with a link to a host folder (#2322).
+    for folder in (system32.parent.parent, system32.parent, system32):
+        if folder.is_symlink():
+            raise UnpackError(f"{folder.name} in the prefix is a link; not writing through it")
     if not system32.is_dir():
         raise UnpackError("the prefix has no Windows folder yet")
     sevenz = sevenzip.find()

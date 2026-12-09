@@ -53,6 +53,7 @@ class PersistenceMixin:
             "check_holds": self.check_holds.isChecked(),
             "inhibit_sleep": self.inhibit_sleep.isChecked(),
             "notify_when_done": self.notify_when_done.isChecked(),
+            "keep_in_tray": self.keep_in_tray.isChecked(),
             "steam_deck_mode": self.steam_deck_mode.isChecked(),
             "hide_uninstalled": self.hide_uninstalled.isChecked(),
             "default_monitor": self.default_monitor.currentData(),
@@ -150,6 +151,7 @@ class PersistenceMixin:
         self.check_holds.setChecked(bool(config.data.get("check_holds", True)))
         self.inhibit_sleep.setChecked(bool(config.data.get("inhibit_sleep", True)))
         self.notify_when_done.setChecked(bool(config.data.get("notify_when_done", True)))
+        self.keep_in_tray.setChecked(bool(config.data.get("keep_in_tray", False)))
         self.steam_deck_mode.setChecked(bool(as_bool(config.data.get("steam_deck_mode"), True)))
         self.hide_uninstalled.setChecked(bool(config.data.get("sidebar_hide_uninstalled", False)))
         saved_monitor = config.data.get("default_monitor")
@@ -208,6 +210,7 @@ class PersistenceMixin:
         settings["check_updates"] = bool(self.check_updates.isChecked())
         settings["check_notices"] = bool(self.check_notices.isChecked())
         settings["notify_when_done"] = bool(self.notify_when_done.isChecked())
+        settings["keep_in_tray"] = bool(self.keep_in_tray.isChecked())
         settings["sidebar_hide_uninstalled"] = bool(self.hide_uninstalled.isChecked())
         if self.default_monitor.currentData():
             settings["default_monitor"] = self.default_monitor.currentData()

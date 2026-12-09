@@ -292,6 +292,22 @@ def test_a_sandboxed_run_s_stub_banner_is_read_from_the_prefix(tmp_path: Path) -
     assert "CZN stub banner: stub v2 sandboxed" in _report(config, logs, profiles, home, tmp_path)
 
 
+def test_a_symlinked_stub_log_in_the_prefix_is_not_read_into_the_report(tmp_path: Path) -> None:
+    """#2322 security 7: a game can link its stub log to a host file the player then posts."""
+    import os
+
+    config, logs, profiles, home = _czn_fixture(tmp_path)
+    prefix = Path(config["profiles"]["czn"]["prefix"])
+    prefix.mkdir(parents=True)
+    secret = tmp_path / "host-secret.txt"
+    secret.write_text("HOST-ONLY-LINE\n", encoding="utf-8")
+    (prefix / "czn-czn-stub.log").symlink_to(secret)
+    os.utime(logs / "czn-czn-stub.log", (1, 1))  # the link would be the newer one
+    report = _report(config, logs, profiles, home, tmp_path)
+    assert "HOST-ONLY-LINE" not in report
+    assert "CZN stub banner: stub v1" in report
+
+
 def test_the_newer_stub_log_wins(tmp_path: Path) -> None:
     import os
 

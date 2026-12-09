@@ -121,6 +121,37 @@ def is_setup_failure_line(line: str) -> bool:
     return any(marker in lowered for marker in _SETUP_FAILURE_LINES)
 
 
+#: Shown when umu stopped while setting up the prefix's user folders (#2330).
+PREFIX_HINT = (
+    "umu stopped before starting the program: it could not set up drive_c/users in the Wine "
+    "prefix. Nadare removes a broken link there before each run, but keeps one into a drive "
+    "that is not connected (the log names it): connect that drive, or delete the link. If "
+    "this happens again, use Make prefix again and send the log."
+)
+
+
+def prefix_hint(kept: list[tuple[Path, str]]) -> str:
+    """The prefix hint, naming each users link kept because its drive is away (#2364)."""
+    if not kept:
+        return PREFIX_HINT
+    named = "; ".join(f"{link} -> {target}" for link, target in kept)
+    return (
+        "umu cannot set up drive_c/users in the Wine prefix while it holds a link into a drive "
+        f"that is not connected: {named}. Connect that drive, or delete the link, then press "
+        "Play again."
+    )
+
+
+def is_prefix_failure_line(line: str) -> bool:
+    """Whether ``line`` is umu's FileExistsError while linking drive_c/users (#2330)."""
+    if not line:
+        return False
+    lowered = line.lower()
+    return "file exists" in lowered and (
+        "steamuser" in lowered or "drive_c/users" in lowered
+    )
+
+
 def is_runtime_mismatch_line(line: str) -> bool:
     """Whether ``line`` is umu's "no container runtime for this Proton" error."""
     if not line:
@@ -647,9 +678,11 @@ __all__ = [
     "UMU_TAR_SHA256",
     "UMU_VERSION",
     "UmuError",
+    "prefix_hint",
     "command",
     "ensure_managed",
     "is_runtime_mismatch_line",
+    "is_prefix_failure_line",
     "is_setup_failure_line",
     "main",
     "managed",

@@ -108,17 +108,20 @@ class PrefixToolsMixin:
         browse = self._option_browse.get("prefix")
         if browse is not None:
             browse.setEnabled(not (locked or catalog))
-        self._set_widget_visible(
-            self.change_location_button, catalog and not self._game_active
-        )
-        self.change_location_button.setEnabled(catalog and not self._game_active)
+        # Only show location buttons that sit in the options form; backends without a prefix
+        # option keep them hidden so they never appear as stray widgets or windows (#2288).
+        has_prefix_buttons = self._options_host.isAncestorOf(self.change_location_button)
+        show_change = has_prefix_buttons and catalog and not self._game_active
+        self._set_widget_visible(self.change_location_button, show_change)
+        self.change_location_button.setEnabled(show_change)
         if self._prefix_lock_note is not None:
             self._prefix_lock_note.setText(note or self._LOCKED_NOTE)
             self._set_widget_visible(self._prefix_lock_note, locked)
-        self._set_widget_visible(self.relink_button, locked)
-        self.relink_button.setEnabled(locked and self._game_idle)
-        self._set_widget_visible(self.move_button, locked)
-        self.move_button.setEnabled(locked and self._game_idle and not self._moving)
+        show_locked = has_prefix_buttons and locked
+        self._set_widget_visible(self.relink_button, show_locked)
+        self.relink_button.setEnabled(show_locked and self._game_idle)
+        self._set_widget_visible(self.move_button, show_locked)
+        self.move_button.setEnabled(show_locked and self._game_idle and not self._moving)
         self.move_button.setText(self._move_label())
         self.move_button.setToolTip(
             "Available once Nadare has confirmed the game is not running."
@@ -334,7 +337,8 @@ class PrefixToolsMixin:
         self._refresh_backup_row()
 
     def _make_relink_button(self) -> QPushButton:
-        button = QPushButton("I moved it myself — use the new location…")
+        # Parent to the page so an unplaced button can never become a top-level window (#2288).
+        button = QPushButton("I moved it myself — use the new location…", self)
         button.setAutoDefault(False)
         button.setVisible(False)
         button.clicked.connect(self._relink_prefix)

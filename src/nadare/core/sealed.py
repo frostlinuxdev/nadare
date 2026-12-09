@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import subprocess
+import sys
 from pathlib import Path
 
 from . import atomicfile, paths
@@ -46,9 +47,24 @@ def path_for(account: str) -> Path:
     return folder() / file_name(account)
 
 
+def _host_env() -> dict[str, str]:
+    """The environment for a host ``systemd-creds``: no secrets and no foreign libraries.
+
+    Steam puts its overlay in ``LD_PRELOAD`` for a shortcut, and the AppImage's bootloader puts
+    its own libs in ``LD_LIBRARY_PATH``; neither belongs in a host tool (#2283).
+    """
+    from . import process  # not at import time, as in _creds
+
+    env = process.child_environ()
+    if getattr(sys, "frozen", False):
+        process.restore_host_env(env)
+    env.pop("LD_PRELOAD", None)
+    return env
+
+
 def _creds(verb: str, account: str, data: str) -> str | None:
     # Not at import time: these pull in much of the core, and the keyring store imports this.
-    from . import process, sandbox
+    from . import sandbox
 
     argv = sandbox.host_argv(
         ["systemd-creds", "--user", verb, f"--name={credential_name(account)}", "-", "-"]
@@ -61,7 +77,7 @@ def _creds(verb: str, account: str, data: str) -> str | None:
             text=True,
             timeout=TIMEOUT,
             check=False,
-            env=process.child_environ(),
+            env=_host_env(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         log.info("systemd-creds %s unavailable: %s", verb, type(exc).__name__)

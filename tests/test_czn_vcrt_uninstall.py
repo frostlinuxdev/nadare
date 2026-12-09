@@ -582,6 +582,19 @@ class TestLaunchStartupHeartbeat:
         log.write_text("listening\n*** game connected on pipe\n")
         assert czn_backend.CznBackend._stub_connected(log) is True
 
+    def test_stub_connected_does_not_follow_a_link_or_block_on_a_fifo(self, tmp_path):
+        # #2322 security 11: the stub log lives in the game-writable prefix.
+        import os
+
+        real = tmp_path / "real.log"
+        real.write_text("*** game connected on pipe\n")
+        link = tmp_path / "link.log"
+        link.symlink_to(real)
+        assert czn_backend.CznBackend._stub_connected(link) is False
+        fifo = tmp_path / "fifo.log"
+        os.mkfifo(fifo)
+        assert czn_backend.CznBackend._stub_connected(fifo) is False
+
 
 class TestRotationLock:
     """#28: two processes must not rotate the same refresh chain at once."""

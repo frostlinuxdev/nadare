@@ -197,7 +197,7 @@ def test_runner_info_offline_is_unknown(
     runner = _make_runner(fake_runners_dir, "GE-Proton11-7", version="GE-Proton11-7")
 
     def _boom(*a, **k):
-        raise RuntimeError("offline")
+        raise runners.download.DownloadError("offline")
 
     monkeypatch.setattr(runners.download, "fetch_json", _boom)
     info = runners.runner_info(runner)
@@ -593,3 +593,129 @@ def test_malformed_release_json_is_a_runner_error_not_a_crash(
     monkeypatch.setattr(runners.download, "fetch_json", lambda *a, **k: payload)
     with pytest.raises(runners.RunnerError):
         runners._release(runners._spec("ge"), None)
+
+
+# ---------------------------------------------------------------------------
+# #2322 arch10: the release and checksum fetches honour Stop and only turn
+# network/data errors into RunnerError
+# ---------------------------------------------------------------------------
+def _release_with_sum(tag: str) -> dict:
+    payload = _release_json(tag, "2026-01-01T00:00:00Z")
+    payload["assets"].append(
+        {
+            "name": f"{tag}-x86_64.sha512sum",
+            "browser_download_url": (
+                f"https://github.com/nadare-test/{tag}/releases/download/{tag}/{tag}-x86_64.sha512sum"
+            ),
+        }
+    )
+    return payload
+
+
+def test_install_hands_stop_to_the_release_and_checksum_fetches(
+    fake_runners_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nadare.core.events import Cancel
+
+    stop = Cancel()
+    seen: dict[str, object] = {}
+
+    def fake_fetch_json(url: str, **k: object) -> dict:
+        seen["release"] = k.get("cancel")
+        return _release_with_sum("GE-Proton11-7")
+
+    def fake_http_get(url: str, **k: object) -> bytes:
+        seen["sum"] = k.get("cancel")
+        return b"abc  GE-Proton11-7-x86_64.tar.gz\n"
+
+    def stop_here(*a: object, **k: object) -> None:
+        raise RuntimeError("stop before the tarball")
+
+    monkeypatch.setattr(runners.download, "fetch_json", fake_fetch_json)
+    monkeypatch.setattr(runners.download, "http_get", fake_http_get)
+    monkeypatch.setattr(runners.download, "download", stop_here)
+    with pytest.raises(RuntimeError, match="stop before the tarball"):
+        runners.install("ge", latest=True, cancel=stop)
+    assert seen["release"] is stop
+    assert seen["sum"] is stop
+
+
+def test_a_stopped_release_lookup_is_a_cancel_not_a_runner_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nadare.core.events import Cancel, Cancelled
+
+    def no_network(*a: object, **k: object) -> None:
+        raise AssertionError("a stopped lookup must not open a connection")
+
+    monkeypatch.setattr(runners.download, "http_open", no_network)
+    stop = Cancel()
+    stop.cancel()
+    with pytest.raises(Cancelled):
+        runners._release(runners._spec("ge"), None, cancel=stop)
+    with pytest.raises(Cancelled):
+        runners._published_sha512(
+            {"browser_download_url": "https://github.com/o/r/releases/download/v1/x.sha512sum"},
+            cancel=stop,
+        )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        runners.download.DownloadError("HTTP 500"),
+        OSError("network is unreachable"),
+        ValueError("bad JSON"),
+    ],
+)
+def test_network_and_data_errors_still_become_runner_errors(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def fail(*a: object, **k: object) -> None:
+        raise error
+
+    monkeypatch.setattr(runners.download, "fetch_json", fail)
+    monkeypatch.setattr(runners.download, "http_get", fail)
+    with pytest.raises(runners.RunnerError, match="cannot query"):
+        runners._release(runners._spec("ge"), None)
+    with pytest.raises(runners.RunnerError, match="cannot fetch .sha512sum"):
+        runners._published_sha512(
+            {"browser_download_url": "https://github.com/o/r/releases/download/v1/x.sha512sum"}
+        )
+
+
+def test_a_programming_error_is_not_reported_as_a_network_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*a: object, **k: object) -> None:
+        raise TypeError("unexpected keyword argument")
+
+    monkeypatch.setattr(runners.download, "fetch_json", broken)
+    monkeypatch.setattr(runners.download, "http_get", broken)
+    with pytest.raises(TypeError):
+        runners._release(runners._spec("ge"), None)
+    with pytest.raises(TypeError):
+        runners._published_sha512(
+            {"browser_download_url": "https://github.com/o/r/releases/download/v1/x.sha512sum"}
+        )
+
+
+def test_stop_also_reaches_the_lookup_made_with_a_github_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nadare.core.events import Cancel
+
+    monkeypatch.setenv("NADARE_GITHUB_TOKEN", "tok")
+    stop = Cancel()
+    seen: list[tuple[bool, object]] = []
+
+    def fake_fetch_json(url: str, *, headers: dict, **k: object) -> dict:
+        with_token = "Authorization" in headers
+        seen.append((with_token, k.get("cancel")))
+        if with_token:
+            raise runners.download.DownloadError("HTTP 401")
+        return _release_json("GE-Proton11-7", "2026-01-01T00:00:00Z")
+
+    monkeypatch.setattr(runners.download, "fetch_json", fake_fetch_json)
+    runners._release(runners._spec("ge"), None, cancel=stop)
+    assert seen == [(True, stop), (False, stop)]  # the token try and the anonymous retry

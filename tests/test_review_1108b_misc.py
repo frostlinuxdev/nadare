@@ -305,6 +305,7 @@ def test_the_wine_launch_stops_the_relay_if_it_fails_before_streaming(tmp_path, 
     backend._runner = lambda: None
     backend.info = fail_info
     backend._run_vcredist = lambda: None
+    backend._require_storage = lambda: None  # #2331 guard; not what this test is about
     backend._stop_link_relay = lambda: (
         setattr(relay, "stopped", True),
         setattr(backend, "_link_relay", None),

@@ -22,16 +22,25 @@ import json
 import os
 import re
 import shlex
-import shutil
 import stat
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
-from ..core import atomicfile, diskspace, download, launchenv, process, sandbox, sources
+from ..core import (
+    atomicfile,
+    diskspace,
+    download,
+    launchenv,
+    process,
+    sandbox,
+    sources,
+    squashfs,
+    storage,
+)
 from ..core.backends import BackendError, GameBackend, Option, Status
 from ..core.config import profile_value
+from ..core.directdl import DirectError
 from ..core.events import Cancelled, Event, mask
 from ..core.runners import _github_asset_host_allowed
 from ..core.sources import osu as osu_source
@@ -204,7 +213,7 @@ class OsuBackend(GamePidsMixin, GameBackend):
                 return str(saved["version"])
         except (OSError, ValueError, AttributeError):
             pass
-        version = _read_appimage_version(path, self.install_dir())
+        version = _read_appimage_version(path)
         if version:
             try:
                 atomicfile.write(
@@ -216,8 +225,24 @@ class OsuBackend(GamePidsMixin, GameBackend):
                 pass
         return version
 
+    def _storage_problem(self) -> storage.StorageProblem | None:
+        return storage.check_profile_storage(
+            self.ctx.profile,
+            install_dir=self.install_dir(),
+            profile_name=self.ctx.name,
+            data_dir=self.ctx.data_path(),
+        )
+
+    def _require_storage(self) -> None:
+        problem = self._storage_problem()
+        if problem is not None:
+            raise BackendError(problem.message)
+
     # ---- contract ----------------------------------------------------------
     def status(self) -> Status:
+        problem = self._storage_problem()
+        if problem is not None:
+            return storage.missing_status(problem)
         data: dict[str, object] = {"can_install": True, "can_update": False}
         path = self.appimage()
         if not path.is_file():
@@ -233,8 +258,18 @@ class OsuBackend(GamePidsMixin, GameBackend):
 
     def install(self) -> None:
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         if self._pids():
             raise BackendError("osu! is running; stop it before installing again")
+        try:
+            release = self._fetch_appimage()
+        except (DirectError, download.DownloadError, OSError) as exc:
+            # A lookup, download or file error is a failed install, not a crash (#2322 arch 11).
+            raise BackendError(f"osu! could not be installed: {exc}") from exc
+        self.info(f"osu! {release.version} is installed")
+
+    def _fetch_appimage(self) -> osu_source.Release:
+        """Look up the current release and download its AppImage, made executable."""
         with sources.fetch_cancel(self.ctx.cancel):
             release = osu_source.resolve()
         destination = self.appimage()
@@ -252,7 +287,7 @@ class OsuBackend(GamePidsMixin, GameBackend):
         )
         mode = destination.stat().st_mode
         destination.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        self.info(f"osu! {release.version} is installed")
+        return release
 
     def update(self) -> None:
         raise BackendError(
@@ -261,6 +296,7 @@ class OsuBackend(GamePidsMixin, GameBackend):
 
     def launch(self) -> int:
         self.ctx.cancel.raise_if_cancelled()
+        self._require_storage()
         path = self._require_appimage()
         env = process.drop_secret_env(launchenv.inherit(os.environ, self.ctx.profile))
         configured = profile_value(self.ctx.profile, "extra_env")
@@ -369,38 +405,17 @@ _VERSION_MEMBER = "usr/bin/sq.version"
 _VERSION_RE = re.compile(r"<version>\s*([^<\s]{1,64})\s*</version>")
 
 
-def _read_appimage_version(appimage: Path, workdir: Path) -> str | None:
-    """Extract only the manifest from ``appimage`` and return its version; never raises.
+def _read_appimage_version(appimage: Path) -> str | None:
+    """Read ``usr/bin/sq.version`` from ``appimage``'s payload; ``None`` when unreadable.
 
-    Runs the AppImage's own ``--appimage-extract`` (no FUSE, nothing started) in a scratch
-    folder next to the game, on the host when Nadare is a Flatpak.
+    Nothing is run: asking the AppImage (``--appimage-extract``) ran its code from a status
+    check, before Play and outside the Sandbox (#2322 security 8).
     """
     try:
-        scratch = Path(tempfile.mkdtemp(prefix=".version-", dir=workdir))
-    except OSError:
+        raw = squashfs.read_member(appimage, _VERSION_MEMBER)
+    except (squashfs.SquashfsError, OSError):  # a read error too: status never raises
         return None
-    try:
-        argv = sandbox.host_argv(
-            [str(appimage), "--appimage-extract", _VERSION_MEMBER], cwd=str(scratch)
-        )
-        subprocess.run(
-            argv,
-            cwd=scratch,
-            env=process.child_environ(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=20,
-            check=False,
-        )
-        text = (scratch / "squashfs-root" / _VERSION_MEMBER).read_text(
-            encoding="utf-8", errors="replace"
-        )
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
-    match = _VERSION_RE.search(text)
+    match = _VERSION_RE.search(raw.decode("utf-8", errors="replace"))
     return match.group(1) if match else None
 
 

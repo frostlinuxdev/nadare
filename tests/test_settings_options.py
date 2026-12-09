@@ -470,3 +470,83 @@ def test_zzz_new_install_shows_content_packs_checked_and_default_save_stores_not
     finally:
         page.deleteLater()
         qapp.processEvents()
+
+
+@pytest.mark.parametrize(
+    ("kind", "game_tag"),
+    [("direct-gfl2", "gfl2"), ("direct-gfl2-haoplay", "gfl2-haoplay")],
+)
+def test_gfl2_old_install_shows_all_voices_and_preserves_them_on_save_and_restore(
+    tmp_path, qapp, kind, game_tag
+):
+    """#2080 follow-up: an existing GFL2 install without gfl2_voice defaults to all voices."""
+    install_dir = tmp_path / game_tag
+    install_dir.mkdir()
+    config = _config(tmp_path, kind, name="gfl2", install_dir=str(install_dir))
+    create("gfl2", config)._write_version_file("1.0.0", game_tag)
+    assert create("gfl2", config).plan_kwargs() == {"voice": "all"}
+
+    page = SettingsPage()
+    try:
+        page.load(config, "gfl2")
+        combo = page.option_widget("gfl2_voice")
+        assert combo is not None
+        # Old install, key unset: Settings shows what the plan actually uses ("all").
+        assert combo.currentData() == "all"
+
+        # Saving without changes keeps the key unset and preserves all voices.
+        page.save()
+        assert "gfl2_voice" not in config.profile("gfl2")
+        assert create("gfl2", config).plan_kwargs() == {"voice": "all"}
+
+        # Explicitly choosing Japanese (the fresh-install default) must persist "jp".
+        jp_index = combo.findData("jp")
+        assert jp_index >= 0
+        combo.setCurrentIndex(jp_index)
+        page.save()
+        assert config.profile("gfl2")["gfl2_voice"] == "jp"
+        assert create("gfl2", config).plan_kwargs() == {"voice": "jp"}
+
+        # Reloading shows the saved value as is.
+        page.load(config, "gfl2")
+        combo = page.option_widget("gfl2_voice")
+        assert combo.currentData() == "jp"
+
+        # Restore defaults on an old install returns to "all", not "jp".
+        page._restore_option_defaults()
+        assert combo.currentData() == "all"
+    finally:
+        page.deleteLater()
+        qapp.processEvents()
+
+
+def test_gfl2_new_install_shows_jp_default_and_saves_explicit_choice(tmp_path, qapp):
+    """#2080 follow-up: a fresh GFL2 install keeps jp as default and unset on save."""
+    install_dir = tmp_path / "GF2Exilium"
+    config = _config(tmp_path, "direct-gfl2", name="gfl2", install_dir=str(install_dir))
+    assert create("gfl2", config).plan_kwargs() == {"voice": "jp"}
+
+    page = SettingsPage()
+    try:
+        page.load(config, "gfl2")
+        combo = page.option_widget("gfl2_voice")
+        assert combo is not None
+        assert combo.currentData() == "jp"
+
+        # Saving without changes keeps the key unset.
+        page.save()
+        assert "gfl2_voice" not in config.profile("gfl2")
+
+        # Choosing another language persists it, and Restore defaults returns to "jp".
+        cn_index = combo.findData("cn")
+        assert cn_index >= 0
+        combo.setCurrentIndex(cn_index)
+        page.save()
+        assert config.profile("gfl2")["gfl2_voice"] == "cn"
+        assert create("gfl2", config).plan_kwargs() == {"voice": "cn"}
+
+        page._restore_option_defaults()
+        assert combo.currentData() == "jp"
+    finally:
+        page.deleteLater()
+        qapp.processEvents()

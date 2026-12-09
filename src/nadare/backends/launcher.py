@@ -32,10 +32,12 @@ from pathlib import Path
 from typing import Any
 
 from ..core import (
+    atomicfile,
     directdl,
     endfield_shim,
     gamefacts,
     graphics,
+    mangohud,
     monitors,
     paths,
     process,
@@ -304,6 +306,7 @@ class LauncherBackend(WineGameBackend):
         ),
         Option("extra_env", "Environment", "env", "One KEY=VALUE per line.", advanced=True),
         monitors.OPTION,
+        mangohud.OPTION,
         Option("process_match", "Process match", "text", advanced=True),
         *SANDBOX_EXEMPTION_OPTIONS,
     )
@@ -592,6 +595,7 @@ class NikkeBackend(LauncherBackend):
         self.ctx.cancel.cancel()
 
     def launch(self) -> int:
+        self._require_storage()
         if self._launcher_pids() and self._idle_in_tray():
             # Closed to the tray (its default Minimize) and idle: a Play starts it cleanly
             # instead of refusing (launcherless, #1388) or starting a second launcher.
@@ -677,8 +681,7 @@ class NikkeBackend(LauncherBackend):
         }
         try:
             path = self._client_latest_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(latest), encoding="utf-8")
+            atomicfile.write(path, json.dumps(latest), make_parent=True)  # #2322
         except OSError as exc:
             log.debug("NIKKE: could not cache the client version: %s", exc)
         return latest
@@ -747,6 +750,7 @@ class NikkeBackend(LauncherBackend):
             raise BackendError(f"Stop the game before {doing} NIKKE", 8)
 
     def repair(self) -> None:
+        self._require_storage()
         if not self._launcherless_wanted():
             return super().repair()
         if not self._client_exe().is_file():
@@ -860,6 +864,7 @@ class NikkeBackend(LauncherBackend):
             log.debug("NIKKE: could not refresh the client version: %s", exc)
 
     def update(self) -> None:
+        self._require_storage()
         if not self._launcherless_wanted():
             super().update()  # the launcher updates the game
             return
@@ -1010,8 +1015,7 @@ class NikkeBackend(LauncherBackend):
         }
         try:
             path = self._launcher_latest_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(latest), encoding="utf-8")
+            atomicfile.write(path, json.dumps(latest), make_parent=True)  # #2322
         except OSError as exc:
             log.debug("NIKKE: could not cache the launcher version: %s", exc)
         return latest
@@ -1261,6 +1265,10 @@ class NikkeBackend(LauncherBackend):
 
     def status(self) -> Status:
         result = super().status()
+        if result.data.get("storage_missing"):
+            result.data["can_login"] = False
+            result.data["login_label"] = "Log in with Google"
+            return result
         try:
             logged_in = any(
                 nikke_sail.has_cache(cache) or _non_empty(cache / "intl_auth.txt")

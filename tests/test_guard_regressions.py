@@ -80,7 +80,7 @@ def test_a_failed_swap_leaves_the_old_download_in_place(
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(dl.os, "replace", broken)
-    with pytest.raises(Exception):  # noqa: B017 - whichever error type download() wraps it in
+    with pytest.raises(dl.DownloadError, match="not enough disk space"):
         dl.download("http://example.invalid/g", dest, expected_size=len(body), retries=1)
     assert dest.read_bytes() == b"old complete file"
 

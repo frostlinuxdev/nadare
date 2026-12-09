@@ -929,3 +929,30 @@ def test_load_keeps_four_valid_earlier_markers(tori, switch):
     good = tuple(_sha(bytes([n])) for n in range(6))
     ep.save_record(tori.root, dataclasses.replace(record, earlier_markers=("bad", 7, *good)))
     assert ep.load_record(tori.root, CPDD.id).earlier_markers == good[:4]
+
+
+class _CrashingGame(Game):
+    def __call__(self, args):
+        if args[args.index("--cli") + 1] == "install":
+            return 1, ""
+        return super().__call__(args)
+
+
+def test_the_last_good_torikushiii_crashing_blames_the_setup_2327(tori, tmp_path):
+    cache = tmp_path / "cache" / "external" / TORI.id
+    ep.save_history(TORI, cache, ep.ToolHistory(last_good="v1.7.7"))
+    tori.game = _CrashingGame(tori.root)
+    with pytest.raises(BackendError) as info:
+        externalops.run(tori, TORI.id, consent=True, **_fakes(tmp_path))
+    assert "1.7.7 started here before" in str(info.value)
+    history = ep.load_history(TORI, cache)
+    assert history.bad == {} and history.last_good == "v1.7.7"
+
+
+def test_a_torikushiii_crash_with_no_good_run_is_still_recorded_2327(tori, tmp_path):
+    cache = tmp_path / "cache" / "external" / TORI.id
+    tori.game = _CrashingGame(tori.root)
+    with pytest.raises(BackendError) as info:
+        externalops.run(tori, TORI.id, consent=True, **_fakes(tmp_path))
+    assert "crashed at start" in str(info.value)
+    assert set(ep.load_history(TORI, cache).bad) == {"v1.7.7"}

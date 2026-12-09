@@ -18,6 +18,7 @@ from pathlib import Path
 from ....core import (
     atomicfile,
     paths,
+    storage,
     vcredist,
     webview2,
 )
@@ -142,6 +143,9 @@ class PrereqsMixin:
     # ---- install / update --------------------------------------------------
     def _ensure_prefix(self) -> None:
         prefix = self.prefix()
+        storage.require_path(prefix, kind="prefix")
+        if not self._creating_prefix:
+            self._require_storage()
         if (prefix / "drive_c").is_dir():
             return
         # Only a tree this call creates is cleaned up on failure: an existing prefix (even a
@@ -203,7 +207,8 @@ class PrereqsMixin:
     def _stub_connected(log: Path) -> bool:
         """True once the stub reports the game opened the launcher pipe."""
         try:
-            text = log.read_text(errors="replace")
+            # The stub log can be in the game-writable prefix: no link, FIFO or huge file (#2322).
+            text = atomicfile.read_regular_text(log, max_bytes=4 * 1024 * 1024, errors="replace")
         except OSError:
             return False
         return "game connected" in text or "heartbeats started" in text

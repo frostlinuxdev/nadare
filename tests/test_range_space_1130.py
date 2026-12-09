@@ -15,7 +15,8 @@ from nadare.core.events import Cancel, Cancelled
 def _bytes_on_disk(folder):
     total = 0
     for entry in folder.iterdir():
-        if entry.is_file() and not entry.name.endswith(".ranges.json"):
+        # The resume record and its temp copy (atomicfile: .<name>.<random>.tmp) are not data.
+        if entry.is_file() and ".ranges.json" not in entry.name:
             total += entry.stat().st_size
     return total
 

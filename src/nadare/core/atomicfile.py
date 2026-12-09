@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import errno
 import os
 import stat
 import tempfile
@@ -100,12 +101,22 @@ def sync_filesystem(folder: str | os.PathLike[str]) -> bool:
         os.close(fd)
 
 
+#: Largest .reg file read for an edit; a bigger one is refused, never cut short (#2360).
+#: Here, not in winereg: the sign-in window ships atomicfile but not winereg.
+REG_READ_LIMIT = 1024 * 1024 * 1024
+
 def read_regular_text(
-    path: str | os.PathLike[str], *, max_bytes: int = 1024 * 1024, errors: str = "strict"
+    path: str | os.PathLike[str],
+    *,
+    max_bytes: int = 1024 * 1024,
+    errors: str = "strict",
+    whole: bool = False,
 ) -> str:
     """Read ``path`` without following a symlink or blocking on a FIFO (#2267).
 
-    Raises ``OSError`` when ``path`` is a link, missing, or not a regular file.
+    Raises ``OSError`` when ``path`` is a link, missing, or not a regular file. Reads at
+    most ``max_bytes``; with ``whole=True`` a longer file raises ``OSError`` (EFBIG)
+    instead, for callers that write the text back (#2360).
     """
     flags = (
         os.O_RDONLY
@@ -122,4 +133,7 @@ def read_regular_text(
     with handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise OSError("not a regular file")
-        return handle.read(max_bytes).decode("utf-8", errors)
+        data = handle.read(max_bytes + 1 if whole else max_bytes)
+        if whole and len(data) > max_bytes:
+            raise OSError(errno.EFBIG, f"larger than {max_bytes} bytes", os.fspath(path))
+        return data.decode("utf-8", errors)

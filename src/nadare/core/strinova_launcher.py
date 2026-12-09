@@ -11,11 +11,13 @@ Nadare installed so the launcher offers START instead of a download.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
 import stat
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -58,6 +60,8 @@ _INSTALLER_TEMP = "$PLUGINSDIR"
 
 #: Sibling folder the payload is staged in before it is copied into ``C:\Strinova``.
 _STAGE_DIR = ".Strinova.nadare-tmp"
+
+log = logging.getLogger(__name__)
 
 
 class StrinovaLauncherError(RuntimeError):
@@ -198,12 +202,43 @@ def _extract(
     return outdir
 
 
+def _refuse_symlink_dir(path: Path) -> None:
+    """Refuse a symlinked directory inside the prefix (#2321)."""
+    if path.is_symlink():
+        log.warning("strinova_launcher: refusing symlinked folder %s", path)
+        raise StrinovaLauncherError(f"Refusing to use symlinked folder {path} in the prefix")
+
+
+def _check_prefix_dirs(prefix: Path) -> None:
+    """Refuse symlinked ``drive_c`` or ``drive_c/Strinova`` in the prefix (#2321)."""
+    _refuse_symlink_dir(prefix / "drive_c")
+    _refuse_symlink_dir(launcher_dir(prefix))
+
+
+def _copy_tree_safe(src_dir: Path, dst_dir: Path) -> None:
+    """Recursively copy ``src_dir`` into ``dst_dir`` without following symlinks (#2321)."""
+    _refuse_symlink_dir(dst_dir)
+    dst_dir.mkdir(exist_ok=True)
+    for child in sorted(src_dir.iterdir(), key=lambda p: p.name):
+        if child.is_symlink():
+            continue
+        target = dst_dir / child.name
+        if child.is_dir():
+            _copy_tree_safe(child, target)
+        else:
+            if target.is_symlink():
+                log.warning("strinova_launcher: refusing symlinked file %s", target)
+                raise StrinovaLauncherError(f"Refusing to write through symlinked file {target}")
+            shutil.copy2(child, target)
+
+
 def _copy_payload(src: Path, dest: Path) -> None:
     """Copy the staged launcher into ``dest``, writing ``Strinova.exe`` last.
 
     If the copy is interrupted before the executable lands, the next Play sees no
     launcher and unpacks again instead of trusting a half-copied folder.
     """
+    _refuse_symlink_dir(dest)
     staged_exe = dest / (LAUNCHER_EXE + ".nadare-tmp")
     try:
         dest.mkdir(parents=True, exist_ok=True)
@@ -212,14 +247,17 @@ def _copy_payload(src: Path, dest: Path) -> None:
             key=lambda entry: (entry.name == LAUNCHER_EXE, entry.name),
         )
         for entry in entries:
-            if entry.name == LAUNCHER_EXE:
+            if entry.name == LAUNCHER_EXE or entry.is_symlink():
                 continue
             target = dest / entry.name
-            if target.is_symlink():
-                target.unlink()
-            if entry.is_dir() and not entry.is_symlink():
-                shutil.copytree(entry, target, dirs_exist_ok=True)
+            if entry.is_dir():
+                _copy_tree_safe(entry, target)
             else:
+                if target.is_symlink():
+                    log.warning("strinova_launcher: refusing symlinked file %s", target)
+                    raise StrinovaLauncherError(
+                        f"Refusing to write through symlinked file {target}"
+                    )
                 shutil.copy2(entry, target)
         exe = dest / LAUNCHER_EXE
         if exe.is_symlink():
@@ -593,6 +631,10 @@ def _merge_config(path: Path, version: str, *, verified: bool = False) -> bool:
 
     Returns whether the file was written.
     """
+    # Refuse symlinked parent directories before reading or writing config.ini (#2321).
+    _refuse_symlink_dir(path.parent)
+    if path.parent.name == LAUNCHER_DIR.name and path.parent.parent.name == "drive_c":
+        _refuse_symlink_dir(path.parent.parent)
     version = _clean_version(version)
     lines, encoding, bom = _config_lines(path)
     state = _state_from_lines(lines)
@@ -675,6 +717,7 @@ def ensure_launcher(
     _refuse_launcher_overlap(prefix, game_dir)
     launcher = launcher_path(prefix)
     try:
+        _check_prefix_dirs(prefix)
         if not (prefix / "drive_c").is_dir():
             # Never create the prefix here: a failed first launch would otherwise leave a
             # drive_c without system.reg that later looks like a complete prefix. The
@@ -714,18 +757,17 @@ def ensure_launcher(
             )
             _check_cancel(cancel)
             _step(emit, "Installing the Strinova launcher")
-            stage = launcher_dir(prefix).with_name(_STAGE_DIR)
-            try:
-                shutil.rmtree(stage, ignore_errors=True)
-                payload = _extract(sevenz, cache, stage, run_it)
+            # Extract outside the game-writable prefix so a planted stage link is ignored (#2321).
+            with tempfile.TemporaryDirectory(
+                prefix="strinova-stage-", dir=cache.parent
+            ) as tmp_stage:
+                payload = _extract(sevenz, cache, Path(tmp_stage), run_it)
                 if not (payload / LAUNCHER_EXE).is_file():
                     raise StrinovaLauncherError(
                         f"the official installer does not contain {LAUNCHER_EXE}"
                     )
                 _check_cancel(cancel)
                 _copy_payload(payload, launcher_dir(prefix))
-            finally:
-                shutil.rmtree(stage, ignore_errors=True)
             if not launcher.is_file():
                 raise StrinovaLauncherError(
                     f"the official installer did not install {LAUNCHER_EXE}"

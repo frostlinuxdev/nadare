@@ -20,6 +20,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from ..core import atomicfile
+
 log = logging.getLogger(__name__)
 
 
@@ -113,8 +115,7 @@ class ReportDialog(QDialog):
         if not path:
             return
         try:
-            target = Path(path)
-            target.write_text(self.text.toPlainText(), encoding="utf-8")
-            target.chmod(0o600)
+            # Private from the start: no window where the file exists with the umask's mode.
+            atomicfile.write(Path(path), self.text.toPlainText(), mode=0o600)
         except OSError as exc:
             QMessageBox.critical(self, "Save report", f"Could not save report: {exc}")

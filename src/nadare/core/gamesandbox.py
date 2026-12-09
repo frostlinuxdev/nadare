@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import (
+    atomicfile,
     diewithparent,
     fstype,
     hostlibs,
@@ -562,18 +563,23 @@ def _read_pins() -> dict[str, str] | None:
     return {str(k): str(v) for k, v in value.items() if isinstance(v, str)}
 
 
+def _write_pins(pins: Mapping[str, str]) -> None:
+    """Replace the record durably: a unique temp file, fsync, then the folder (#2322).
+
+    A fixed ``.tmp`` name and no fsync could leave a 0-byte record after a power loss or two
+    launches at once, and a damaged record trusts nothing.
+    """
+    atomicfile.write(pins_path(), json.dumps(dict(pins), indent=1), make_parent=True, sync_dir=True)
+
+
 def _record_runtime_copies() -> dict[str, str]:
     pins = {copy: digest for copy in runtime_copies() if (digest := _sha256(copy))}
     if not pins:
         # Nothing on disk yet (umu has not downloaded its runtime): record nothing, so the copy
         # that arrives is recorded at the next start instead of being refused forever.
         return pins
-    target = pins_path()
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temp = target.with_name(target.name + ".tmp")
-        temp.write_text(json.dumps(pins, indent=1), encoding="utf-8")
-        os.replace(temp, target)
+        _write_pins(pins)
     except OSError:
         pass  # nothing recorded: the next start asks again, and no copy is run without a record
     return pins
@@ -667,11 +673,7 @@ def trust_runtime_copies(copies: Iterable[str]) -> list[str]:
             recorded.append(copy)
     if not recorded:
         return []
-    target = pins_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temp = target.with_name(target.name + ".tmp")
-    temp.write_text(json.dumps(pins, indent=1), encoding="utf-8")
-    os.replace(temp, target)
+    _write_pins(pins)
     _READY_CACHE.clear()
     return recorded
 
@@ -758,7 +760,15 @@ def works(binary: str = BINARY) -> tuple[bool, str]:
     """
     try:
         done = subprocess.run(  # noqa: S603 - fixed argv
-            [binary, "--die-with-parent", "--unshare-user", "--ro-bind", "/", "/", "/bin/true"],
+            [
+                binary,
+                "--die-with-parent",
+                "--unshare-user",
+                "--ro-bind",
+                "/",
+                "/",
+                process.true_binary(),
+            ],
             env=process.child_environ(),
             capture_output=True,
             text=True,

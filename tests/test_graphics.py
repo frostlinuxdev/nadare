@@ -299,10 +299,13 @@ def test_vulkaninfo_uses_a_pinned_search_path(monkeypatch: pytest.MonkeyPatch) -
         return "/usr/bin/vulkaninfo"
 
     monkeypatch.setattr(graphics.shutil, "which", fake_which)
+    monkeypatch.setenv("PATH", "/tmp/evil:.:/home/someone/bin")
     assert graphics._vulkaninfo_path() == "/usr/bin/vulkaninfo"
     assert seen["name"] == "vulkaninfo"
-    assert seen["path"] == graphics._VULKANINFO_PATH
+    assert str(seen["path"]).startswith(graphics._VULKANINFO_PATH)
     assert "/usr/bin" in str(seen["path"])
+    for entry in ("/tmp/evil", ".", "/home/someone/bin"):
+        assert entry not in str(seen["path"]).split(":")
 
 
 def test_vulkan_info_probes_once_under_concurrency(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from nadare.core import diskspace, hostlibs
+from nadare.core.backends import BackendError
 
 try:
     from PyQt6.QtWidgets import QApplication, QMessageBox
@@ -147,7 +148,7 @@ def test_the_cli_install_checks_the_game_size_before_installing(tmp_path, monkey
             called.append("install")
 
     monkeypatch.setattr(diskspace, "free_bytes", lambda path: 1 * 2**30)
-    with pytest.raises(Exception) as caught:
+    with pytest.raises(BackendError) as caught:
         app._check_install_space(Backend())
     assert "space" in str(caught.value).lower() or "room" in str(caught.value).lower()
     monkeypatch.setattr(diskspace, "free_bytes", lambda path: 500 * 2**30)

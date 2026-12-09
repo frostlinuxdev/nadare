@@ -18,21 +18,26 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import logging
+import math
 import os
 import re
 import shutil
 import stat
 import time
 import zipfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from . import atomicfile, download, gameversion
+from . import atomicfile, download, gameversion, paths, updatecheck
 from .diskspace import human_size
 from .events import Event
+
+log = logging.getLogger(__name__)
 
 STATE_DIR = ".nadare-external"
 STATE_NAME = "state.json"
@@ -52,6 +57,23 @@ class ExternalToolError(RuntimeError):
 
 class ReleaseLookupError(ExternalToolError):
     """GitHub could not be asked for the newest release (offline, DNS, rate limit)."""
+
+
+class RateLimitError(ReleaseLookupError):
+    """GitHub's anonymous hourly API limit for this internet address is used up (#2329)."""
+
+    def __init__(self, message: str, *, reset_at: float | None = None) -> None:
+        super().__init__(message)
+        self.reset_at = reset_at
+
+
+#: Cached release list per tool, under ``paths.cache_dir() / "external" / tool.id`` (#2329).
+RELEASES_CACHE_NAME = "releases.json"
+#: How long a good release list is reused without asking the GitHub API again.
+RELEASES_FRESH_SECONDS = 15 * 60
+#: How long to leave the GitHub API alone after a failure (capped at 1 h for rate limits).
+RELEASES_BACKOFF_SECONDS = 15 * 60
+_MAX_BACKOFF_SECONDS = 3600
 
 
 #: A tool that exits non-zero this soon after its command started, changed no game file and
@@ -462,31 +484,289 @@ def _relabel_progress(tool: ExternalTool, emit: Callable[[Event], None]) -> Call
     return forward
 
 
+def _parse_reset(headers: Mapping[str, str]) -> float | None:
+    raw = (headers.get("x-ratelimit-reset") or "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _local_hhmm(reset_at: float | None) -> str:
+    if reset_at is None:
+        return ""
+    try:
+        return datetime.fromtimestamp(reset_at).astimezone().strftime("%H:%M")
+    except (OSError, OverflowError, ValueError):
+        return ""
+
+
+def _rate_limit_error(reset_at: float | None) -> RateLimitError:
+    hhmm = _local_hhmm(reset_at)
+    if hhmm:
+        msg = (
+            "GitHub's hourly limit for this internet address is used up; "
+            f"try again after {hhmm}"
+        )
+    else:
+        msg = "GitHub's hourly limit for this internet address is used up; try again later"
+    return RateLimitError(msg, reset_at=reset_at)
+
+
+def _lookup_error(tool: ExternalTool, exc: Exception) -> ReleaseLookupError:
+    if isinstance(exc, download.HTTPStatusError) and exc.status in (403, 429):
+        if (exc.headers.get("x-ratelimit-remaining") or "").strip() == "0":
+            return _rate_limit_error(_parse_reset(exc.headers))
+    return ReleaseLookupError(f"could not look up the latest {tool.short} release: {exc}")
+
+
+def _backoff_until(now: float, exc: ReleaseLookupError) -> float:
+    if isinstance(exc, RateLimitError) and exc.reset_at is not None and exc.reset_at > now:
+        return min(exc.reset_at, now + _MAX_BACKOFF_SECONDS)
+    return now + RELEASES_BACKOFF_SECONDS
+
+
+def _in_backoff(entry: dict[str, Any], now: float) -> bool:
+    failed_at = entry.get("failed_at")
+    until = entry.get("backoff_until")
+    return (
+        isinstance(failed_at, (int, float))
+        and not isinstance(failed_at, bool)
+        and isinstance(until, (int, float))
+        and not isinstance(until, bool)
+        and failed_at <= now < until
+        and until - failed_at <= _MAX_BACKOFF_SECONDS + 60
+    )
+
+
+def _serialize_release(release: Release) -> dict[str, str]:
+    return {
+        "tag": release.tag,
+        "exe_url": release.exe_url,
+        "sums_url": release.sums_url,
+        "sha256": release.sha256,
+    }
+
+
+def _deserialize_releases(raw: Any, tool: ExternalTool) -> list[Release]:
+    if not isinstance(raw, list):
+        return []
+    out: list[Release] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return []
+        tag = item.get("tag")
+        exe_url = item.get("exe_url")
+        sums_url = item.get("sums_url", "")
+        sha = item.get("sha256", "")
+        if not _is_version_tag(tool, tag):
+            return []
+        if not isinstance(exe_url, str) or not _github_only(exe_url):
+            return []
+        if not isinstance(sums_url, str) or (sums_url and not _github_only(sums_url)):
+            return []
+        if not isinstance(sha, str) or (sha and not _HASH_RE.fullmatch(sha.lower())):
+            return []
+        if tool.zip_asset and not sha:
+            return []
+        if not tool.zip_asset and not (sums_url or sha):
+            return []
+        out.append(Release(tag=tag, exe_url=exe_url, sums_url=sums_url, sha256=sha.lower()))
+    return out
+
+
+def _read_releases_cache(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_releases_cache(path: Path, entry: dict[str, Any]) -> None:
+    try:
+        atomicfile.write(
+            path, json.dumps(entry, indent=2, sort_keys=True) + "\n", make_parent=True
+        )
+    except OSError:
+        log.debug("could not write %s release cache", path, exc_info=True)
+
+
+def _releases_cache_path(tool: ExternalTool, cache_dir: Path | None) -> Path:
+    folder = cache_dir if cache_dir is not None else (paths.cache_dir() / "external" / tool.id)
+    return folder / RELEASES_CACHE_NAME
+
+
+def _cached_failure_error(tool: ExternalTool, entry: dict[str, Any]) -> ReleaseLookupError:
+    if entry.get("rate_limited"):
+        reset_at = entry.get("rate_limit_reset")
+        if not isinstance(reset_at, (int, float)) or isinstance(reset_at, bool):
+            reset_at = None
+        return _rate_limit_error(reset_at)
+    reason = entry.get("error")
+    if isinstance(reason, str) and reason:
+        return ReleaseLookupError(reason)
+    return ReleaseLookupError(
+        f"could not look up the latest {tool.short} release: waiting before retrying"
+    )
+
+
+def _release_from_redirect(
+    tool: ExternalTool,
+    redirect: Callable[[str], str | None],
+) -> Release | None:
+    """Build one release from ``releases/latest`` (sums-file tools only, #2329)."""
+    if tool.zip_asset or not tool.sums_asset:
+        return None
+    owner, sep, repo = tool.repo.partition("/")
+    if not owner or not sep or not repo:
+        return None
+    found = updatecheck._github_latest_tag(owner, repo, redirect)
+    if found is None:
+        return None
+    tag = found[0]
+    if not _is_version_tag(tool, tag):
+        return None
+    base = f"https://github.com/{tool.repo}/releases/download/{tag}/"
+    return Release(
+        tag=tag,
+        exe_url=base + tool.exe_asset,
+        sums_url=base + tool.sums_asset,
+    )
+
+
+def _releases_from_index(tool: ExternalTool) -> list[Release] | None:
+    from . import externalindex
+
+    return externalindex.load_releases(tool)
+
+
 def fetch_releases(
     tool: ExternalTool,
     *,
-    fetch_json: Callable[..., Any] = download.fetch_json,
+    fetch_json: Callable[..., Any] | None = None,
+    fetch_conditional: Callable[..., download.JsonResponse] | None = None,
+    redirect: Callable[[str], str | None] | None = None,
+    index_releases: Callable[[ExternalTool], list[Release] | None] | None = None,
+    cache_dir: Path | None = None,
+    now: float | None = None,
 ) -> list[Release]:
-    """The usable releases, newest first (the first is what :func:`fetch_release` returns)."""
-    try:
-        data = fetch_json(
-            f"https://api.github.com/repos/{tool.repo}/releases?per_page=30",
-            redirect_allowed=_github_only,
+    """The usable releases, newest first (the first is what :func:`fetch_release` returns).
+
+    Order of sources (#2329): fresh disk cache (15 min) -> GitHub API with ``If-None-Match``
+    (skipped during failure backoff) -> ``releases/latest`` redirect (sums-file tools only)
+    -> signed Nadare index document -> raises :class:`ReleaseLookupError` (or
+    :class:`RateLimitError`) so the caller may run a verified cached exe offline.
+    Passing a custom ``fetch_json`` bypasses the cache and fallbacks (for callers/tests).
+    """
+    api_url = f"https://api.github.com/repos/{tool.repo}/releases?per_page=30"
+    if fetch_json is not None:
+        try:
+            data = fetch_json(api_url, redirect_allowed=_github_only)
+        except (download.DownloadError, OSError, ValueError) as exc:
+            raise _lookup_error(tool, exc) from exc
+        releases = usable_releases(data if isinstance(data, list) else [], tool)
+        if not releases:
+            raise ExternalToolError(f"no usable {tool.short} release was found")
+        return releases
+
+    moment = time.time() if now is None else now
+    cache_path = _releases_cache_path(tool, cache_dir)
+    entry = _read_releases_cache(cache_path)
+    cached = _deserialize_releases(entry.get("releases"), tool)
+    stored_etag = entry.get("etag") if isinstance(entry.get("etag"), str) else ""
+
+    if cached and updatecheck._within(entry.get("ok_at"), moment, RELEASES_FRESH_SECONDS):
+        log.debug(
+            "external %s: using fresh cached release list (%d releases)", tool.id, len(cached)
         )
-    except (download.DownloadError, OSError, ValueError) as exc:
-        raise ReleaseLookupError(
-            f"could not look up the latest {tool.short} release: {exc}"
-        ) from exc
-    releases = usable_releases(data if isinstance(data, list) else [], tool)
-    if not releases:
-        raise ExternalToolError(f"no usable {tool.short} release was found")
-    return releases
+        return cached
+
+    api_error: ReleaseLookupError | None = None
+    if _in_backoff(entry, moment):
+        log.debug("external %s: skipping GitHub API during failure backoff", tool.id)
+        api_error = _cached_failure_error(tool, entry)
+    else:
+        cond = fetch_conditional or download.fetch_json_conditional
+        try:
+            resp = cond(
+                api_url,
+                etag=stored_etag if cached else "",
+                redirect_allowed=_github_only,
+            )
+        except (download.DownloadError, OSError, ValueError) as exc:
+            api_error = _lookup_error(tool, exc)
+            _write_releases_cache(
+                cache_path,
+                {
+                    "ok_at": entry.get("ok_at"),
+                    "etag": stored_etag,
+                    "releases": [_serialize_release(r) for r in cached],
+                    "failed_at": moment,
+                    "backoff_until": _backoff_until(moment, api_error),
+                    "rate_limited": isinstance(api_error, RateLimitError),
+                    "rate_limit_reset": (
+                        api_error.reset_at if isinstance(api_error, RateLimitError) else None
+                    ),
+                    "error": str(api_error),
+                },
+            )
+            log.debug("external %s: GitHub API failed (%s); trying fallbacks", tool.id, api_error)
+        else:
+            if resp.status == 304 and cached:
+                _write_releases_cache(
+                    cache_path,
+                    {
+                        "ok_at": moment,
+                        "etag": resp.etag or stored_etag,
+                        "releases": [_serialize_release(r) for r in cached],
+                    },
+                )
+                log.debug(
+                    "external %s: GitHub API returned 304; reusing cached release list (%d)",
+                    tool.id,
+                    len(cached),
+                )
+                return cached
+            releases = usable_releases(resp.data if isinstance(resp.data, list) else [], tool)
+            if not releases:
+                raise ExternalToolError(f"no usable {tool.short} release was found")
+            _write_releases_cache(
+                cache_path,
+                {
+                    "ok_at": moment,
+                    "etag": resp.etag,
+                    "releases": [_serialize_release(r) for r in releases],
+                },
+            )
+            log.debug("external %s: fetched %d releases from GitHub API", tool.id, len(releases))
+            return releases
+
+    assert api_error is not None
+    from_redirect = _release_from_redirect(tool, redirect or updatecheck._github_latest_redirect)
+    if from_redirect is not None:
+        log.debug("external %s: using releases/latest redirect (%s)", tool.id, from_redirect.tag)
+        return [from_redirect]
+    if not tool.zip_asset and tool.sums_asset:
+        log.debug("external %s: releases/latest redirect did not yield a release", tool.id)
+
+    from_index = (index_releases or _releases_from_index)(tool)
+    if from_index:
+        log.debug(
+            "external %s: using signed index document (%d releases)", tool.id, len(from_index)
+        )
+        return from_index
+    log.debug("external %s: signed index document unavailable", tool.id)
+    raise api_error
 
 
 def fetch_release(
     tool: ExternalTool,
     *,
-    fetch_json: Callable[..., Any] = download.fetch_json,
+    fetch_json: Callable[..., Any] | None = None,
 ) -> Release:
     return fetch_releases(tool, fetch_json=fetch_json)[0]
 
@@ -519,12 +799,25 @@ def fetch_exe(
         return _fetch_zip_exe(
             tool, release, cache_dir, download_file=download_file, emit=emit, cancel=cancel
         )
-    if not (_github_only(release.exe_url) and _github_only(release.sums_url)):
+    if not _github_only(release.exe_url):
         raise ExternalToolError(f"the {tool.short} download is not on GitHub, so it was not used")
-    try:
-        expected = parse_sums(get_text(release.sums_url), tool.exe_asset)
-    except (download.DownloadError, OSError) as exc:
-        raise ExternalToolError(f"could not read the {tool.short} checksum file: {exc}") from exc
+    if release.sums_url:
+        if not _github_only(release.sums_url):
+            raise ExternalToolError(
+                f"the {tool.short} download is not on GitHub, so it was not used"
+            )
+        try:
+            expected = parse_sums(get_text(release.sums_url), tool.exe_asset)
+        except (download.DownloadError, OSError) as exc:
+            raise ExternalToolError(
+                f"could not read the {tool.short} checksum file: {exc}"
+            ) from exc
+    else:
+        expected = release.sha256.lower()
+        if not _HASH_RE.fullmatch(expected):
+            raise ExternalToolError(
+                f"the {tool.short} download has no usable checksum, so it was not used"
+            )
     dest = Path(cache_dir) / release.tag / tool.exe_asset
     try:
         if dest.is_file() and sha256_file(dest) == expected:
@@ -623,6 +916,11 @@ def cached_exe(
 #: last one that did (#2131). Missing or corrupt means "nothing recorded", never a failed run.
 VERSIONS_NAME = "versions.json"
 
+#: How long a crash at start keeps a release skipped (#2327). A crash can come from the player's
+#: setup (a prefix Wine refuses, a drive back with another owner) rather than the release; the
+#: record then must not pin the player to an old release until upstream ships a newer one.
+BAD_RECORD_SECONDS = 3 * 24 * 3600
+
 
 @dataclass(frozen=True)
 class ToolHistory:
@@ -633,18 +931,28 @@ class ToolHistory:
     #: Release tag -> the newest release tag at the time it crashed at start. A newer release
     #: than that stops the skip, so a version can start working again after an upstream fix.
     bad: dict[str, str] = field(default_factory=dict)
+    #: Release tag -> when it crashed at start (epoch seconds). A record older than
+    #: :data:`BAD_RECORD_SECONDS` no longer skips the release (#2327).
+    bad_at: dict[str, float] = field(default_factory=dict)
 
-    def skipped(self, tool: ExternalTool, newest: str) -> tuple[str, ...]:
-        """The recorded-bad tags still worth skipping: none once a newer release exists."""
+    def skipped(
+        self, tool: ExternalTool, newest: str, *, now: float | None = None
+    ) -> tuple[str, ...]:
+        """The recorded-bad tags still worth skipping: none once a newer release exists,
+        and none recorded more than :data:`BAD_RECORD_SECONDS` ago."""
         if not self.bad:
             return ()
+        moment = time.time() if now is None else now
+        recent = {
+            tag: seen
+            for tag, seen in self.bad.items()
+            if moment - self.bad_at.get(tag, 0.0) < BAD_RECORD_SECONDS
+        }
         if not _is_version_tag(tool, newest):
-            return tuple(self.bad)
+            return tuple(recent)
         newest_key = _version_key(newest, tool.tag_prefix)
         return tuple(
-            tag
-            for tag, seen in self.bad.items()
-            if _version_key(seen, tool.tag_prefix) >= newest_key
+            tag for tag, seen in recent.items() if _version_key(seen, tool.tag_prefix) >= newest_key
         )
 
 
@@ -671,25 +979,42 @@ def load_history(tool: ExternalTool, cache_dir: Path) -> ToolHistory:
     if not isinstance(data, dict):
         return ToolHistory()
     raw = data.get("bad")
+    raw_at = data.get("bad_at")
+    dates = raw_at if isinstance(raw_at, dict) else {}
     bad: dict[str, str] = {}
+    bad_at: dict[str, float] = {}
     if isinstance(raw, dict):
         for tag, seen in raw.items():
-            if _is_version_tag(tool, tag) and _is_version_tag(tool, seen):
+            when = dates.get(tag)
+            # An undated record (from before #2327) is dropped: it may be a broken setup's.
+            if (
+                _is_version_tag(tool, tag)
+                and _is_version_tag(tool, seen)
+                and isinstance(when, (int, float))
+                and not isinstance(when, bool)
+            ):
                 bad[tag] = seen
+                bad_at[tag] = float(when)
     last_good = data.get("last_good")
     return ToolHistory(
         last_good=last_good if _is_version_tag(tool, last_good) else "",
         bad=bad,
+        bad_at=bad_at,
     )
 
 
 def save_history(tool: ExternalTool, cache_dir: Path, history: ToolHistory) -> None:
-    """Write the release record; a folder Nadare cannot write must not fail the run."""
+    """Write the release record; a folder Nadare cannot write must not fail the run.
+
+    A bad release without a date is dated now.
+    """
+    now = time.time()
+    bad_at = {tag: history.bad_at.get(tag, now) for tag in history.bad}
     try:
         atomicfile.write(
             Path(cache_dir) / VERSIONS_NAME,
             json.dumps(
-                {"last_good": history.last_good, "bad": history.bad},
+                {"last_good": history.last_good, "bad": history.bad, "bad_at": bad_at},
                 indent=2,
                 sort_keys=True,
             )
@@ -706,7 +1031,19 @@ def mark_good(tool: ExternalTool, cache_dir: Path, tag: str) -> None:
         return
     history = load_history(tool, cache_dir)
     bad = {bad_tag: seen for bad_tag, seen in history.bad.items() if bad_tag != tag}
-    save_history(tool, cache_dir, ToolHistory(last_good=tag, bad=bad))
+    bad_at = {bad_tag: when for bad_tag, when in history.bad_at.items() if bad_tag in bad}
+    save_history(tool, cache_dir, ToolHistory(last_good=tag, bad=bad, bad_at=bad_at))
+
+
+def forget_crashes(tool: ExternalTool, cache_dir: Path) -> None:
+    """Drop every crash record and keep the last good release (#2327).
+
+    Called when a release known to start in this setup crashes at start: the setup is broken,
+    so the crashes recorded before it may be the setup's too.
+    """
+    history = load_history(tool, cache_dir)
+    if history.bad:
+        save_history(tool, cache_dir, ToolHistory(last_good=history.last_good))
 
 
 def mark_crashed_at_start(
@@ -718,8 +1055,9 @@ def mark_crashed_at_start(
     history = load_history(tool, cache_dir)
     bad = dict(history.bad)
     bad[tag] = newest if _is_version_tag(tool, newest) else tag
+    bad_at = {**history.bad_at, tag: time.time()}
     last_good = "" if history.last_good == tag else history.last_good
-    save_history(tool, cache_dir, ToolHistory(last_good=last_good, bad=bad))
+    save_history(tool, cache_dir, ToolHistory(last_good=last_good, bad=bad, bad_at=bad_at))
 
 
 def prune_cache(tool: ExternalTool, cache_dir: Path, *, keep: str | tuple[str, ...]) -> int:

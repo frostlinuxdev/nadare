@@ -196,7 +196,7 @@ class AccountsMixin:
         notice = self._remember_notice.pop(profile, "")
         if notice:
             data = self.config.profiles.get(profile)
-            usable = secrets.SecretStore(allow_fallback=False).secure
+            usable = secrets.SecretStore(allow_fallback=False, sealed=True).secure
             if data and data.get("remember_me") and not usable:
                 # Nothing can be saved, so a ticked box would only mislead.
                 if self._undo_remember(profile):

@@ -18,6 +18,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -253,7 +254,7 @@ def test_a_diff_that_does_not_match_its_md5_downloads_the_whole_pak(installed):
     server.objects["/assets/" + md5(PATCH)] = PATCH[:-1] + bytes([PATCH[-1] ^ 0xFF])
     outcome = lastdiff.apply(update, root)
     assert outcome.applied == 0 and outcome.skipped == 1
-    assert "hash mismatch" in outcome.notes[0]
+    assert re.search("(md5|hash) mismatch", outcome.notes[0])
     assert (root / PAK).read_bytes() == OLD
     assert not (root / dd.STATE_DIR / lastdiff.STAGING).exists()
     assert dd.sync(update, root) == {"downloaded": 1, "skipped": 2}

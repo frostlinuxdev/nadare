@@ -25,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from ...core import hosting, paths, process
+from ...core import atomicfile, hosting, paths, process
 from ...core.download import IntegrityError, download, hash_file
 from ...core.events import Cancel, Cancelled, Event, emitter
 from .lepton import LeptonError, LeptonFgo
@@ -120,7 +120,7 @@ def _write_stamp(dest: Path, pin: InstallerPin) -> None:
     """Record the pin so reuse can verify it; best-effort (worst case: redownload)."""
     stamp = {"tarball_sha256": pin.sha256, "tree_sha256": _tree_sha256(dest)}
     try:
-        (dest / _STAMP).write_text(json.dumps(stamp) + "\n", encoding="utf-8")
+        atomicfile.write(dest / _STAMP, json.dumps(stamp) + "\n")  # #2322
     except OSError:
         pass
 
@@ -218,14 +218,27 @@ def ensure_installer(
         if not (top / "install.sh").is_file():
             raise LeptonError("lepton-fgo installer tarball has no install.sh")
 
+        # The working copy steps aside first and comes back if the new one cannot take its
+        # place, as runners.py does (#2322): a failure never leaves no installer at all.
+        old = dest.with_name(dest.name + ".nadare-old")
         try:
+            if old.is_symlink() or old.is_file():
+                old.unlink()
+            elif old.exists():
+                shutil.rmtree(old)
             if dest.is_symlink():
                 dest.unlink()
             elif dest.exists():
-                shutil.rmtree(dest)
-            os.replace(top, dest)
+                os.replace(dest, old)
+            try:
+                os.replace(top, dest)
+            except OSError:
+                if old.exists() and not dest.exists():
+                    os.replace(old, dest)
+                raise
         except OSError as exc:
             raise LeptonError(f"could not place the lepton-fgo installer at {dest}: {exc}") from exc
+        shutil.rmtree(old, ignore_errors=True)
         _write_stamp(dest, pin)
         return dest
     finally:

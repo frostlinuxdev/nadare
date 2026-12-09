@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import shutil
 import socketserver
 import threading
 import urllib.parse
@@ -386,3 +387,74 @@ def test_yostar_uses_plan_default_and_profile_only_caps(tmp_path, monkeypatch):
     backend.ctx.profile["download_workers"] = 8
     backend.install()
     assert seen == [24, 24, 8]
+
+
+def test_a_finished_install_whose_folder_vanishes_reads_as_missing_storage_2331(
+    cdn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A drive that goes away after an install must not look like "Not installed" (#2331)."""
+    from nadare.core import storage
+
+    # This machine's own mounts must not decide: /tmp is often a tmpfs (#2362).
+    info = tmp_path / "mountinfo"
+    info.write_text("22 1 0:20 / / rw,relatime - ext4 /dev/sda1 rw\n", encoding="utf-8")
+    fstab = tmp_path / "fstab"
+    fstab.write_text("", encoding="utf-8")
+    monkeypatch.setattr(storage, "MOUNTINFO", info)
+    monkeypatch.setattr(storage, "FSTAB", fstab)
+    storage.clear_cache()
+    cdn.files.update(GAME)
+    drive = tmp_path / "drive"
+    game = drive / "Nadare" / "Arknights"
+    backend = ArknightsBackend(
+        make_context(
+            tmp_path,
+            ak.KIND,
+            {
+                "manifest_file": str(_manifest(tmp_path, "Arknights_EN", GAME, cdn.base)),
+                "install_dir": str(game / "install"),
+            },
+            "ak",
+        )
+    )
+    backend.install()
+    recorded = backend.ctx.profile["installed_paths"]
+    assert recorded["install_dir"] == str(backend.install_dir()) == str(game / "install")
+
+    # Game files on a second drive, the prefix at home. Unplugged: the mount point is
+    # left empty (#2360).
+    shutil.rmtree(drive)
+    drive.mkdir()
+    status = backend.status()
+    assert status.state == "error"
+    assert status.data["storage_missing"] is True
+    assert status.data["can_install"] is False
+
+
+def test_a_game_folder_deleted_from_nadares_own_folder_reads_as_not_installed_2360(
+    cdn, tmp_path: Path
+) -> None:
+    """b33 offered Install again; the home drive is there, so this is not a lost drive."""
+    cdn.files.update(GAME)
+    backend = _ak(tmp_path, _manifest(tmp_path, "Arknights_EN", GAME, cdn.base))
+    backend.install()
+
+    shutil.rmtree(backend.install_dir())
+    status = backend.status()
+    assert not status.data.get("storage_missing")
+    assert status.state != "error"
+
+
+def test_a_first_install_that_failed_part_way_is_not_a_missing_drive_2331(
+    cdn, tmp_path: Path
+) -> None:
+    cdn.files.update(GAME)
+    cdn.missing.update(GAME)
+    backend = _ak(tmp_path, _manifest(tmp_path, "Arknights_EN", GAME, cdn.base))
+    with pytest.raises(BackendError):
+        backend.install()
+    assert "installed_paths" not in backend.ctx.profile
+    shutil.rmtree(backend.install_dir(), ignore_errors=True)
+    status = backend.status()
+    assert not status.data.get("storage_missing")
+    assert status.state != "error"

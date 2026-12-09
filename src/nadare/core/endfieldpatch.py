@@ -395,6 +395,14 @@ def describe(outcome: Outcome) -> str:
     return text
 
 
+def _fsync_file(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _md5_of(path: Path, cancel: Any = None) -> str:
     digest = hashlib.md5()  # noqa: S324 - the publisher's own file checksum
     with open(path, "rb") as handle:
@@ -469,10 +477,43 @@ def _clear_work(root: Path, keep: Path | None = None) -> None:
                 child.unlink(missing_ok=True)
 
 
+def _write_bytes(root: Path, entries: list[Mapping[str, Any]]) -> int:
+    """Bytes the apply step writes beside the old files before any of them is removed (#2371).
+
+    Every new file is written before the delete list runs, so the disk holds the old game, the
+    download and all the new files at once. A file already at its new size is counted as done
+    (the apply checks its md5 and rewrites it only if it differs). Room for the largest diff while
+    it is unpacked is added. Files the apply leaves to the full download are not counted.
+    """
+    total = 0
+    largest_diff = 0
+    for entry in entries:
+        steps = entry.get("patch")
+        if entry.get("diffType") != APPLIED_TYPE or not (steps or entry.get("local_path")):
+            continue
+        try:
+            size = int(entry.get("size"))
+            target = directdl._safe_destination_path(
+                root, directdl.safe_relative_path(entry.get("name")), directory=False
+            )
+        except (TypeError, ValueError, directdl.DirectError):
+            continue  # the apply refuses this file too
+        if _regular_size(target) == size:
+            continue
+        total += max(0, size)
+        if steps and isinstance(steps, list) and isinstance(steps[0], Mapping):
+            try:
+                largest_diff = max(largest_diff, int(steps[0].get("patch_size")))
+            except (TypeError, ValueError):
+                continue
+    return total + largest_diff
+
+
 def _download_parts(
     info: PatchInfo,
     work: Path,
     *,
+    writes: int,
     download: Download,
     free_bytes: Callable[[Path], int],
     emit: Any,
@@ -484,14 +525,19 @@ def _download_parts(
             size = _regular_size(candidate)
             if size is not None:
                 held += min(size, int(part.size or 0))
-    need = max(0, info.total_size - held) + SPARE_BYTES
+    # The publisher's total may or may not cover what the files unpack to; the larger of it and
+    # the download plus the new files counted from the list is the peak (#2371).
+    need = (
+        max(info.total_size - held, info.package_size - held + writes, 0) + SPARE_BYTES
+    )
     try:
         free = free_bytes(work.parent)
     except Exception as exc:  # noqa: BLE001 - an unknown free space is no patch
         raise PatchUnavailable(f"free space unknown ({exc})") from None
     if free < need:
         raise PatchUnavailable(
-            f"not enough free space for the patch ({free} bytes free, {need} needed)"
+            f"not enough free space for the patch ({free} bytes free, {need} needed:"
+            f" the download and {writes} bytes of new files written before the old ones go)"
         )
     paths: list[Path] = []
     fetched = 0
@@ -628,6 +674,7 @@ class _Applier:
             got = self.archive.extract(member, staged, cancel=self.cancel)
             if got != size or _md5_of(staged, self.cancel) != md5:
                 raise PatchUnavailable("the new file does not match its md5")
+            _fsync_file(staged)  # on disk before it replaces the live file (#2322)
             os.replace(staged, target)
         finally:
             staged.unlink(missing_ok=True)
@@ -675,6 +722,7 @@ def apply(
         paths, fetched = _download_parts(
             info,
             work,
+            writes=_write_bytes(root, entries),
             download=download or directdl._download_remote,
             free_bytes=free_bytes or disk_free,
             emit=emit,

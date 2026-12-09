@@ -31,6 +31,7 @@ from ...core import (
     shortcuts,
 )
 from ...core.config import Config
+from ..i18n import tr
 from ..workers import CallTask
 
 log = logging.getLogger("nadare.gui.main_window")
@@ -42,6 +43,7 @@ def _removal_reason_text(reason: str) -> str:
     fixed = {
         "is a symlink": "it is a link to another folder",
         "is a mount point": "it is a separate disk or drive",
+        "is an unmounted mount point": "its drive is not mounted",
         "is home or an ancestor of home": "it contains your home folder",
         "is inside nadare's own directories": "it is inside Nadare's own folder",
     }
@@ -103,6 +105,20 @@ class RemovalMixin:
         )
         if note:
             info = f"{info}\n\n{note}"
+        snap_status = (
+            self._snapshot(profile).get("status") if hasattr(self, "_snapshot") else None
+        )
+        storage_missing = bool(
+            isinstance(getattr(snap_status, "data", None), dict)
+            and snap_status.data.get("storage_missing") is True
+        )
+        if storage_missing:
+            missing_note = tr(
+                "This game's drive or folder is not available. Removing it only removes the "
+                "profile, shortcuts and saved sign-in from Nadare; your game files on the "
+                "unmounted drive are left untouched."
+            )
+            info = f"{info}\n\n{missing_note}"
         box.setInformativeText(info)
         # One idea per line, the path on a line of its own: a single long line made the box
         # wider than the screen and cut the end off (b23-rc4 click-through).
@@ -162,7 +178,10 @@ class RemovalMixin:
         def name_the_action() -> None:
             # Say what the click will do: deleting game files is an uninstall (#951).
             ticked = any(check.isChecked() for check in tree_boxes.values())
-            confirm.setText("Uninstall" if ticked else "Remove")
+            label = (
+                "Uninstall" if ticked else (tr("Remove anyway") if storage_missing else "Remove")
+            )
+            confirm.setText(label)
 
         for check in tree_boxes.values():
             check.toggled.connect(name_the_action)
@@ -188,14 +207,24 @@ class RemovalMixin:
                 )
                 if answer != QMessageBox.StandardButton.Yes:
                     return
-            self._remove_game(profile, delete_data.isChecked(), chosen)
+            self._remove_game(
+                profile,
+                delete_data.isChecked(),
+                chosen,
+                allow_missing_storage=storage_missing,
+            )
         finally:
             # Parented to the window, the box would otherwise stay alive (hidden) after the
             # dialog closes and pile up; let the event loop reap it.
             box.deleteLater()
 
     def _remove_game(
-        self, profile: str, delete_data: bool, delete_trees: list[str] | None = None
+        self,
+        profile: str,
+        delete_data: bool,
+        delete_trees: list[str] | None = None,
+        *,
+        allow_missing_storage: bool = False,
     ) -> None:
         """Run the slow cleanup off the GUI thread, then drop the profile here."""
         from ...core import removal
@@ -243,6 +272,7 @@ class RemovalMixin:
                 delete_trees=delete_trees or (),
                 drop_profile=False,
                 save=False,
+                allow_missing_storage=allow_missing_storage,
                 desktop_dir=shortcuts.desktop_dir(),
             )
 

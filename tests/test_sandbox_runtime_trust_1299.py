@@ -328,3 +328,29 @@ def test_a_damaged_record_is_not_offered_for_trust(tmp_path, rig):
     gamesandbox.pins_path().parent.mkdir(parents=True, exist_ok=True)
     gamesandbox.pins_path().write_text("not json")
     assert gamesandbox.untrusted_runtime_copies() == []
+
+
+def test_the_record_is_written_durably_with_a_unique_temp_file(tmp_path, rig, monkeypatch):
+    """#2322 reliability 2: a fixed .tmp and no fsync could leave a 0-byte record."""
+    from nadare.core import atomicfile
+
+    calls = []
+    real = atomicfile.write
+
+    def spy(path, data, **kw):
+        calls.append((Path(path), kw))
+        return real(path, data, **kw)
+
+    monkeypatch.setattr(atomicfile, "write", spy)
+    first = _copy(tmp_path)
+    rig.append(str(first))
+    assert gamesandbox.trusted_runtime_copies() == [str(first)]
+    second = _copy(tmp_path, rt="steamrt4")
+    rig.append(str(second))
+    assert gamesandbox.trust_runtime_copies([str(second)]) == [str(second)]
+    assert [path for path, _ in calls] == [gamesandbox.pins_path()] * 2
+    assert all(kw.get("sync_dir") for _, kw in calls)
+    assert json.loads(gamesandbox.pins_path().read_text()) == {
+        str(first): _sha(first),
+        str(second): _sha(second),
+    }

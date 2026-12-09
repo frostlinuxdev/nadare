@@ -296,3 +296,25 @@ def test_without_a_keyring_a_login_is_kept_only_where_sealing_works(tmp_path, mo
 def test_with_a_keyring_secure_needs_no_probe(tmp_path, creds, keyring_):
     assert _store(tmp_path).secure is True
     assert creds.argvs == []
+
+
+@pytest.mark.parametrize("collection", [False, None, True])
+def test_czn_logout_removes_the_sealed_copy_even_without_a_keyring_collection(
+    tmp_path, monkeypatch, creds, keyring_, collection
+):
+    # #2322 security 6: with no default keyring collection (Gaming Mode, a fresh desktop), logging
+    # out of CZN skipped the delete, so the sealed login signed the player back in next start.
+    from types import SimpleNamespace
+
+    from nadare.backends.czn.backend_parts import credentials
+
+    monkeypatch.setattr(core_secrets.paths, "config_dir", lambda: tmp_path)
+    store = credentials.credential_store()
+    store.set("default", '{"refresh_token": "r1"}')
+    monkeypatch.setattr(core_secrets, "default_collection_exists", lambda: collection)
+    keyring_.calls = 0
+    me = SimpleNamespace(ctx=SimpleNamespace(name="default"), _store=lambda: store)
+    assert credentials.CredentialsMixin._delete_credential(me) is True
+    assert sealed.unseal("token:default") is None
+    if collection is False:
+        assert keyring_.calls == 0  # a keyring call would pop a new-keyring dialog

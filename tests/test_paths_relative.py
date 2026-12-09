@@ -127,19 +127,19 @@ def test_a_hostile_repr_does_not_change_the_exception_type(func, error):
 
 
 @pytest.mark.parametrize(
-    ("func", "bad"),
+    ("func", "bad", "error"),
     [
-        (directdl.safe_relative_path, "a/../b"),
-        (sophon._safe_relative_path, "a//b"),
-        (yostar.safe_relative_path, "../b"),
+        (directdl.safe_relative_path, "a/../b", directdl.DirectError),
+        (sophon._safe_relative_path, "a//b", SophonError),
+        (yostar.safe_relative_path, "../b", ManifestError),
     ],
     ids=["direct", "sophon", "yostar"],
 )
-def test_a_rejected_path_is_formatted_once_and_an_accepted_one_never(func, bad):
+def test_a_rejected_path_is_formatted_once_and_an_accepted_one_never(func, bad, error):
     _CountingStr.calls = 0
     func(_CountingStr("a/b"))
     assert _CountingStr.calls == 0
-    with pytest.raises(Exception):  # noqa: B017, PT011 - each validator has its own type
+    with pytest.raises(error):
         func(_CountingStr(bad))
     assert _CountingStr.calls == 1
 

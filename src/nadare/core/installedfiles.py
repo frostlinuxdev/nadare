@@ -50,9 +50,10 @@ def _entry(entry: Any) -> dict[str, Any] | None:
     return None
 
 
-def read(root: Path, game: str) -> dict[str, dict[str, Any]]:
-    """``{path: {size, md5 | crc64}}``; empty when absent, a link, too big, damaged or another
-    game's. An entry with an unsafe path or no usable size and hash is left out."""
+def read(root: Path, game: str, *, version: str | None = None) -> dict[str, dict[str, Any]]:
+    """``{path: {size, md5 | crc64}}``; empty when absent, a link, too big, damaged, another
+    game's, or (when ``version`` is given) another version's. An entry with an unsafe path or
+    no usable size and hash is left out."""
     try:
         fd = os.open(record_path(root), os.O_RDONLY | os.O_NOFOLLOW)
     except OSError:
@@ -68,6 +69,8 @@ def read(root: Path, game: str) -> dict[str, dict[str, Any]]:
     except (OSError, ValueError):
         return {}
     if not isinstance(payload, dict) or payload.get("game") != game:
+        return {}
+    if version is not None and (not version or payload.get("version") != version):
         return {}
     files = payload.get("files")
     if not isinstance(files, dict):

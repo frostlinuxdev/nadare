@@ -434,11 +434,51 @@ class SandboxMixin:
         self._stop_link_relay()
         self._cleanup_sandbox_scratch()
 
+    def _wrap_prefix_run(
+        self,
+        cmd: list[str],
+        env: dict[str, str],
+        argv: Iterable[str],
+        *,
+        subject: str = "prefix tool",
+    ) -> tuple[list[str], dict[str, str]]:
+        """Wrap a prefix helper command in the Sandbox with its input files read-only (#2318)."""
+        return self._secure_wrap(
+            cmd,
+            env,
+            subject=subject,
+            read_only=prefix_read_only_paths(argv),
+            links=False,
+        )
+
     def _stop_link_relay(self) -> None:
         relay, self._link_relay = self._link_relay, None
         if relay is not None:
             relay.stop()
         self._cleanup_sandbox_scratch()
+
+
+def prefix_read_only_paths(argv: Iterable[str]) -> tuple[Path, ...]:
+    """Existing host files named in ``argv`` (POSIX or ``Z:\\``) to bind read-only (#2318)."""
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for raw in argv:
+        text = str(raw)
+        if text.startswith(("Z:\\", "z:\\", "Z:/", "z:/")):
+            candidate = Path(text[2:].replace("\\", "/"))
+        elif text.startswith("/"):
+            candidate = Path(text)
+        else:
+            continue
+        if candidate in seen:
+            continue
+        try:
+            if candidate.is_file():
+                seen.add(candidate)
+                found.append(candidate)
+        except OSError:
+            continue
+    return tuple(found)
 
 
 def _inside_command(

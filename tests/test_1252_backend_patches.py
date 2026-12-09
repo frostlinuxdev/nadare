@@ -9,6 +9,7 @@ from _backend_helpers import make_context
 from nadare.backends import direct
 from nadare.core import directdl as dd
 from nadare.core import kuropatch
+from nadare.core.backends import BackendError
 from nadare.core.events import Cancelled
 
 GROUP = kuropatch.Group(dd.RemoteFile("g.krpdiff", "https://x/g", 1, "0" * 32), (), ())
@@ -86,7 +87,7 @@ def test_a_broken_patch_step_still_syncs_whole_files(tmp_path, calls, monkeypatc
 def test_a_failed_sync_retires_nothing(tmp_path, calls, monkeypatch):
     monkeypatch.setattr(dd, "sync", lambda *a, **k: (_ for _ in ()).throw(dd.DirectError("net")))
     backend = _backend(tmp_path)
-    with pytest.raises(Exception):  # noqa: B017 - BackendError from the sync
+    with pytest.raises(BackendError, match="net"):  # from the sync
         backend._sync_direct()
     assert (backend.install_dir() / "old.pak").exists()
 

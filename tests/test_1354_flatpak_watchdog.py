@@ -95,15 +95,38 @@ def test_not_armed_when_nadare_is_not_visible(tmp_path):
     assert "-k" not in _calls(tmp_path)
 
 
+def _fake_stat(start: str) -> str:
+    """A ``/proc/<pid>/stat`` line of a living process: field 22 is the start time."""
+    return "4242 (nadare (x)) S " + " ".join(["0"] * 18) + f" {start} 0 0\n"
+
+
 def test_a_reused_pid_does_not_keep_the_game_alive(tmp_path):
-    """Only the very process counts: a dead Nadare whose PID is reused still ends the game."""
-    nadare = subprocess.Popen(["sleep", "60"])
-    start = gamesandbox.process_start_time(nadare.pid)
-    wrapper = _wrapper(tmp_path, nadare.pid, start, _game(tmp_path))
-    time.sleep(1)
-    nadare.kill()
-    nadare.wait()
-    assert wrapper.wait(timeout=15) == 7
+    """Only the very process counts: once Nadare's PID belongs to another living process
+    (same PID, other start time), the game is ended (#2322 tests 6).
+
+    A real PID cannot be reused on demand, so the script reads a fake ``/proc`` here.
+    """
+    proc = tmp_path / "proc"
+    (proc / "4242").mkdir(parents=True)
+    stat_file = proc / "4242" / "stat"
+    stat_file.write_text(_fake_stat("1000"))
+    script = gamesandbox._WAIT_FOR_WINE  # noqa: SLF001
+    assert script.count("/proc/$me/stat") == 1
+    wineserver = _fake_wineserver(tmp_path)
+    env = dict(os.environ, STEAM_COMPAT_DATA_PATH=str(tmp_path / "prefix"))
+    argv = ["/bin/sh", "-c", script.replace("/proc/$me/stat", f"{proc}/$me/stat"),
+            "nadare-wait", str(wineserver), "4242", "1000", *_game(tmp_path)]
+    wrapper = subprocess.Popen(argv, env=env)
+    try:
+        time.sleep(1)
+        assert wrapper.poll() is None  # armed, and Nadare still counts as alive
+        assert not (tmp_path / "wineserver.log").exists()
+        stat_file.write_text(_fake_stat("2000"))  # the PID now belongs to someone else
+        assert wrapper.wait(timeout=15) == 7
+        assert "-k" in _calls(tmp_path)
+    finally:
+        wrapper.kill()
+        wrapper.wait()
 
 
 def test_the_flatpak_command_passes_nadare_pid_and_start(tmp_path):

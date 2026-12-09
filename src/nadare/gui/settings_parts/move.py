@@ -150,7 +150,8 @@ class MoveMixin:
                 return
 
     def _make_move_button(self) -> QPushButton:
-        button = QPushButton("Move to another folder…")
+        # Parent to the page so an unplaced button can never become a top-level window (#2288).
+        button = QPushButton("Move to another folder…", self)
         button.setAutoDefault(False)
         button.setVisible(False)
         button.clicked.connect(self._move_prefix)
