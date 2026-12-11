@@ -270,7 +270,7 @@ def pp():
     return module
 
 
-INSTALLER_TAGS = ("nikke-installer", "endfield-installer")
+INSTALLER_TAGS = ("nikke-installer", "endfield-installer", "silverpalace-installer")
 
 
 @pytest.mark.parametrize("tag", (*INSTALLER_TAGS, "bd2"))

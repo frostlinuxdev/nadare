@@ -50,6 +50,7 @@ def _marker_version(version: str) -> str:
     """A version as the marker can hold it: no whitespace, at most 64 characters."""
     return re.sub(r"\s", "_", str(version))[:64]
 
+
 #: Written after a successful direct sync: the manifest version actually installed.
 #: (``VERSION_FILE`` is owned by :mod:`nadare.core.gameversion`.)
 
@@ -80,7 +81,9 @@ class VersionsMixin:
         atomicfile.write(self._install_marker_path(), text, mode=0o600, make_parent=True)
 
     def _install_incomplete(self) -> bool:
-        return self._install_marker_path().is_file()
+        # The game can write its folder: a link there is not Nadare's marker.
+        marker = self._install_marker_path()
+        return marker.is_file() and not marker.is_symlink()
 
     def _interrupted_update(self) -> tuple[str, str] | None:
         """``(old, new)`` when the incomplete sync was an update of a finished install (#831).

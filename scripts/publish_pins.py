@@ -41,7 +41,7 @@ UNCHANGED = 3
 #: streamed (trust on first use): it still stops a later swap on the CDN, but it cannot prove
 #: the first copy was genuine. Every other game needs the publisher's md5 on each part.
 FIRST_USE_GAMES = frozenset(
-    {"gfl2", "bd2", "nikke-installer", "endfield-installer"}
+    {"gfl2", "bd2", "nikke-installer", "endfield-installer", "silverpalace-installer"}
 )
 #: Tags whose URL never changes, so an existing pin must be hashed again every run.
 ALWAYS_REPIN = frozenset({"nikke-installer"})
@@ -84,6 +84,7 @@ def resolver_for(tag: str) -> Callable[[], Any]:
         "hi3": lambda: hoyo.resolve("bh3_global"),
         "nikke-installer": lambda: installerpins.resolve("nikke-installer"),
         "endfield-installer": lambda: installerpins.resolve("endfield-installer"),
+        "silverpalace-installer": lambda: installerpins.resolve("silverpalace-installer"),
     }
     resolver = resolvers.get(tag)
     if resolver is None:

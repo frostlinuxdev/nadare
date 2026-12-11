@@ -221,6 +221,7 @@ class LaunchingMixin:
         """
         seen = False
         missing_since = None
+        patching_since = None
         query = self._started_query() if query is None else query
         while not self.ctx.cancel.cancelled and not done.wait(1.0):
             if self.ctx.cancel.cancelled:
@@ -234,11 +235,25 @@ class LaunchingMixin:
                 now = time.monotonic()
                 if missing_since is None:
                     missing_since = now
-                elif now - missing_since >= 3.0:
+                elif now - missing_since >= self.game_closed_grace_seconds:
+                    if self._launcher_patching(query):
+                        # Stopping now would kill the publisher's patcher mid-file (#1979):
+                        # wait until it is done, up to a limit for one that hangs.
+                        patching_since = now if patching_since is None else patching_since
+                        if now - patching_since < self.launcher_patch_wait_seconds:
+                            missing_since = now
+                            continue
                     self.info(f"{self.display_name}: the game closed; closing the launcher")
                     self.stop()
                     closed.set()
                     return
+
+    def _launcher_patching(self, query) -> bool:
+        """Whether one of ``launcher_patcher_names`` runs in this prefix."""
+        names = tuple(getattr(self, "launcher_patcher_names", ()) or ())
+        if not names:
+            return False
+        return bool(scan_pids(dataclasses.replace(query, names=names, require_name=True)))
 
     def _started_query(self):
         """The processes that mean the game has started: the game's (or its launcher's)

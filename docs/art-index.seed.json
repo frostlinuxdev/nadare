@@ -1003,6 +1003,24 @@
           "height": 1440
         }
       ]
+    },
+    "direct-silverpalace": {
+      "cover": [
+        {
+          "url": "https://s.elementagames.com/uploads/file/20260624/3ae4043903b25b0ac443b70209ce4c06.jpg",
+          "orientation": "wide",
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "wide": [
+        {
+          "url": "https://s.elementagames.com/uploads/file/20260624/3ae4043903b25b0ac443b70209ce4c06.jpg",
+          "orientation": "wide",
+          "width": 1920,
+          "height": 1080
+        }
+      ]
     }
   }
 }

@@ -77,6 +77,8 @@ ALLOWED_HOSTS: dict[str, tuple[str, ...]] = {
         "webusstatic.yo-star.com",
         "launcher-pkg-azupro-jp.yo-star.com",
     ),
+    # The publisher's site key art (#1979).
+    "direct-silverpalace": ("s.elementagames.com",),
     # Official osu! assets (#2127).
     "native-osu": ("assets.ppy.sh", "osu.ppy.sh"),
 }

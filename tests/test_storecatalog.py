@@ -20,6 +20,7 @@ from nadare.core.directkinds import (
     TIER_EXPERIMENTAL,
     TIER_HELP,
     TIER_VERIFIED,
+    gated_off_kinds,
 )
 from nadare.core.diskspace import human_size
 from nadare.core.storecatalog import StoreEntry, entries
@@ -41,9 +42,13 @@ def test_entries_cover_catalog_once_and_sort_verified_first() -> None:
     assert len(kinds) == len(set(kinds))
     steam_tiles = {kind for kind in kinds if steamstore.app_id_of(kind)}
     assert steam_tiles  # Steam games are tiles of their own (see test_steamstore.py)
-    assert set(kinds) - steam_tiles == (set(CATALOG_KINDS) | LEGACY_KINDS | NATIVE_KINDS) - set(
-        backends.unavailable()
-    ) - HELD_BACK_KINDS
+    assert (
+        set(kinds) - steam_tiles
+        == (set(CATALOG_KINDS) | LEGACY_KINDS | NATIVE_KINDS)
+        - set(backends.unavailable())
+        - HELD_BACK_KINDS
+        - gated_off_kinds()
+    )
     assert [entry.tier == TIER_VERIFIED for entry in result] == sorted(
         [entry.tier == TIER_VERIFIED for entry in result], reverse=True
     )
@@ -189,8 +194,11 @@ def _notice_kinds_with_a_size() -> list[str]:
 
 
 @pytest.mark.parametrize("kind", _notice_kinds_with_a_size())
-def test_every_size_in_a_page_notice_is_a_declared_hint_in_one_unit(kind) -> None:
+def test_every_size_in_a_page_notice_is_a_declared_hint_in_one_unit(kind, monkeypatch) -> None:
     """One unit everywhere: each page size is ``human_size`` of a declared hint."""
+    if kind in gated_off_kinds():
+        # A gated kind is checked as the Store shows it once its gate is open.
+        monkeypatch.setenv("NADARE_SILVERPALACE", "1")
     text = backends.page_notice(kind)[0]
     declared = _declared_size_strings(kind)
     found = _SIZE_IN_TEXT.findall(text)

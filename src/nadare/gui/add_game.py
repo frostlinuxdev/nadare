@@ -45,6 +45,8 @@ from ..core.directkinds import (
     NATIVE_KINDS,
     NATIVE_WIZARD,
     TIER_HELP,
+    direct_help,
+    gated_off_kinds,
     hoyo_visible,
     tier_of,
 )
@@ -128,10 +130,7 @@ _CATALOG: tuple[GameType, ...] = (
             install_root=root,
             exes=(exe,),
             badge=tier_of(kind),
-            badge_help=(
-                "Installs straight from the publisher's servers, without their launcher. "
-                + TIER_HELP[tier_of(kind)]
-            ),
+            badge_help=f"{direct_help(kind)} {TIER_HELP[tier_of(kind)]}",
         )
         for kind, title, root, subdir, exe in DIRECT_WIZARD
     ),
@@ -210,8 +209,9 @@ LEPTON_KINDS = frozenset({"fgo-lepton"})
 
 
 def available_catalog() -> tuple[GameType, ...]:
-    """The catalog minus kinds this build could not load (e.g. no FGO), held-back and HoYo games."""
-    missing = set(backends.unavailable()) | HELD_BACK_KINDS
+    """The catalog minus kinds this build could not load (e.g. no FGO), held back, gated
+    off and the HoYo games."""
+    missing = set(backends.unavailable()) | HELD_BACK_KINDS | gated_off_kinds()
     if not hoyo_visible():
         missing |= HOYO_KINDS
     return tuple(g for g in _catalog() if g.kind not in missing)

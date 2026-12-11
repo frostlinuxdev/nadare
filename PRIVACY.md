@@ -52,6 +52,7 @@ Links Nadare only opens in your browser when you click them — the community Di
 - **Heaven Burns Red (EN), Azur Promilia (JP), Arknights, Stella Sora**: `yo-star.com`, `arknights.global`, `stellasora.global`
 - **NIKKE**: `nikke-en.com`, `playerinfinite.com`, `jupiterlauncher.com`
 - **Fate/Grand Order (NA)**: `fate-go.us`
+- **Silver Palace**: `elementagames.com`, `silverpalacegame.com` (the publisher's CDN: Nadare downloads the game files from there)
 
 Nadare does not read other launchers' cookies or saved logins.
 

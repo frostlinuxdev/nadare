@@ -171,6 +171,12 @@ class WineGameBackend(
     install_subdir: Path = DEFAULT_INSTALL_SUBDIR
     launcher_names: tuple[str, ...] = LAUNCHER_NAMES
     game_process_names: tuple[str, ...] = ()
+    #: How long the game must stay gone before its launcher is closed after Play.
+    game_closed_grace_seconds: float = 3.0
+    #: Programs of a publisher launcher that patch the game; while one runs after the game
+    #: closed, the launcher is not closed yet (at most ``launcher_patch_wait_seconds``).
+    launcher_patcher_names: tuple[str, ...] = ()
+    launcher_patch_wait_seconds: float = 4 * 3600.0
     #: The game itself for the launch sheet's first-frame gate (#1821 round 3). Kept apart
     #: from ``game_process_names``, which also drives the Flatpak run lock and the auto-stop.
     #: Empty means ``game_process_names``.

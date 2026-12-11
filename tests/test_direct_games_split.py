@@ -16,6 +16,7 @@ GAME_MODULES = (
     "direct_gfl2",
     "direct_petit_planet",
     "direct_r1999",
+    "direct_silverpalace",
     "direct_strinova",
     "direct_tof",
     "direct_wuwa",
@@ -89,12 +90,13 @@ def test_both_module_import_orders_work():
         "missing = [n for n in names if n not in vars(direct)]; "
         "assert not missing, missing; "
         "from nadare.backends import direct_bpsr, direct_games, direct_gfl2, direct_petit_planet, "
-        "direct_r1999, direct_strinova, direct_tof, direct_wuwa; "
+        "direct_r1999, direct_silverpalace, direct_strinova, direct_tof, direct_wuwa; "
         "mods = {'direct_games': direct_games, 'direct_gfl2': direct_gfl2, "
         "'direct_petit_planet': direct_petit_planet, "
         "'direct_wuwa': direct_wuwa, "
         "'direct_tof': direct_tof, 'direct_r1999': direct_r1999, "
-        "'direct_strinova': direct_strinova, 'direct_bpsr': direct_bpsr}; "
+        "'direct_strinova': direct_strinova, 'direct_bpsr': direct_bpsr, "
+        "'direct_silverpalace': direct_silverpalace}; "
         "assert all(vars(direct)[n] is getattr(mods[h], n) for n, h in names.items()); "
         "assert direct.WutheringWavesBackend is direct_wuwa.WutheringWavesBackend; "
         "assert 'WutheringWavesBackend' in dir(direct)"

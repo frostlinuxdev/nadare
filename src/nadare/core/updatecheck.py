@@ -211,19 +211,28 @@ class _StopAtRedirect(urllib.request.HTTPRedirectHandler):
         raise _Redirect(urljoin(req.full_url, newurl))
 
 
-def _github_latest_redirect(page: str, timeout: int = 10) -> str | None:
-    """Where GitHub's ``releases/latest`` page redirects to, without following it.
+def redirect_location(url: str, timeout: int = 10) -> str | None:
+    """Where ``url`` redirects to, without following it; ``None`` when it does not redirect.
 
-    The web page is not behind the API's rate limit.
+    Network errors are raised to the caller.
     """
     opener = urllib.request.build_opener(
         _StopAtRedirect(), urllib.request.HTTPSHandler(context=tls.ssl_context())
     )
     try:
-        with opener.open(download._request(page), timeout=timeout):  # noqa: S310
+        with opener.open(download._request(url), timeout=timeout):  # noqa: S310
             return None
     except _Redirect as found:
         return found.url
+
+
+def _github_latest_redirect(page: str, timeout: int = 10) -> str | None:
+    """Where GitHub's ``releases/latest`` page redirects to, without following it.
+
+    The web page is not behind the API's rate limit.
+    """
+    try:
+        return redirect_location(page, timeout)
     except Exception:  # noqa: BLE001 - this is only a fallback
         return None
 

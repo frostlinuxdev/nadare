@@ -65,12 +65,12 @@ def test_plain_cards_with_art_placeholder_and_official_link(page, monkeypatch):
     widget, downloads = page
     assert not widget.upcoming_row.isHidden()
     assert [card.item.title for card in widget._upcoming_cards] == [
-        "Silver Palace",
+        "Silver Lantern",
         "Star Garden",
         "Moon Voyage",
     ]
     labels = [label.text() for label in widget.upcoming_row.findChildren(QLabel)]
-    for text in ("Coming soon", "Silver Palace", "Silver Studio", "Q1 2027", "Moon Studio"):
+    for text in ("Coming soon", "Silver Lantern", "Silver Studio", "Q1 2027", "Moon Studio"):
         assert text in labels
     assert downloads == [("https://cdn2.unrealengine.com/sample.jpg", upcoming.art_hosts())]
     assert widget._upcoming_cards[0]._art_source is not None
@@ -124,12 +124,12 @@ def test_catalog_title_is_hidden_even_with_a_search(page, monkeypatch):
     monkeypatch.setattr(
         store,
         "store_games",
-        lambda **kw: [*real(**kw), StoreGame(" silver PALACE ", game.entries)],
+        lambda **kw: [*real(**kw), StoreGame(" silver LANTERN ", game.entries)],
     )
     widget.search.setText("does not match any real game")
     QApplication.instance().processEvents()
     titles = [card.item.title for card in widget._upcoming_cards]
-    assert "Silver Palace" not in titles
+    assert "Silver Lantern" not in titles
     assert titles == ["Star Garden", "Moon Voyage"]
     assert not widget.upcoming_row.isHidden()
     assert widget.results.currentWidget() is widget.scroll

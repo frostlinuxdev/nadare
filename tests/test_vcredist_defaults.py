@@ -11,6 +11,7 @@ from nadare.core import backends
 
 SKIPPED = (
     "launcher-nikke",
+    "direct-silverpalace",
     "direct-nte",
     "direct-endfield",
     "direct-genshin",

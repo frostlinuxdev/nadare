@@ -253,3 +253,36 @@ def test_install_has_the_focus_not_the_notice_link(qapp):
     finally:
         dialog.close()
         dialog.deleteLater()
+
+
+def test_silver_palace_delivery_line_names_its_launcher(qapp, monkeypatch):
+    """Silver Palace downloads directly but starts through the publisher's launcher (#1979):
+    its install dialog must not say it installs without that launcher."""
+    monkeypatch.setenv("NADARE_SILVERPALACE", "1")
+    facts = facts_for("direct-silverpalace")
+    assert facts.delivery == "Direct download"
+    dialog = QuickInstallDialog("Silver Palace", notice="", describe=_describe, facts=facts)
+    try:
+        text = dialog.delivery_label.text()
+        assert text.startswith("Direct download")
+        assert "without their launcher" not in text
+        assert "launcher starts it" in text
+    finally:
+        dialog.deleteLater()
+
+
+def test_other_direct_games_keep_the_without_launcher_line(qapp):
+    dialog = QuickInstallDialog("Duet Night Abyss", notice="", describe=_describe,
+                                facts=facts_for("direct-dna"))
+    try:
+        assert "without their launcher" in dialog.delivery_label.text()
+    finally:
+        dialog.deleteLater()
+
+
+def test_add_game_wizard_help_for_silver_palace_names_its_launcher():
+    from nadare.gui.add_game import _CATALOG
+
+    sp = next(g for g in _CATALOG if g.kind == "direct-silverpalace")
+    assert "without their launcher" not in sp.badge_help
+    assert "launcher starts it" in sp.badge_help

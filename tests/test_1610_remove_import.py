@@ -8,7 +8,7 @@ import pytest
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton
 
 from nadare.core.config import Config
-from nadare.core.directkinds import HELD_BACK_KINDS
+from nadare.core.directkinds import HELD_BACK_KINDS, gated_off_kinds
 from nadare.gui.add_game import CATALOG, AddGameDialog
 from nadare.gui.main_window import MainWindow
 from nadare.gui.quick_install import QuickInstallDialog
@@ -31,7 +31,12 @@ def test_quick_install_has_no_import_controls(qapp):
 
 @pytest.mark.parametrize(
     "kind",
-    [g.kind for g in CATALOG if g.group == "Games" and g.kind not in HELD_BACK_KINDS],
+    # A kind still behind its feature switch (#1979) is not offered by the dialog.
+    [
+        g.kind
+        for g in CATALOG
+        if g.group == "Games" and g.kind not in HELD_BACK_KINDS | gated_off_kinds()
+    ],
 )
 def test_catalog_dialog_has_no_import_mode_or_direct_prefix_picker(tmp_path, qapp, kind):
     dialog = AddGameDialog(Config.load(tmp_path / "config.json"), kind=kind)

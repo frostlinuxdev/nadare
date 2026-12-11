@@ -60,6 +60,12 @@ def yostar_index_url() -> str:
     return f"{base}yostar/index.json" if base else ""
 
 
+def silverpalace_index_url() -> str:
+    """Published Silver Palace file list index (``""`` when the index is disabled)."""
+    base = index_base()
+    return f"{base}silverpalace/index.json" if base else ""
+
+
 def czn_index_url() -> str:
     """Default CZN latest-version pointer (``""`` when the index is disabled)."""
     base = index_base()

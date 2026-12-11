@@ -2,7 +2,8 @@
 # Copyright (C) 2026 Nadare contributors
 """Published block pins for the installers Nadare downloads and runs.
 
-The NIKKE miniloader and the Endfield launcher installer come from rolling publisher
+The NIKKE miniloader, the Endfield launcher installer and the Silver Palace
+launcher installer come from rolling publisher
 URLs with no published hash. An index node pins each one (trust on first use) under its
 own ``catalog/archive-pins/<tag>.json``; a client only uses the pin when it names the
 exact URL it is downloading, and refuses an installer with no pin (or a malformed one)
@@ -94,6 +95,7 @@ def resolve(
     *,
     fetch_json: Callable[[str], object] | None = None,
     head: Callable[[str], int | None] | None = None,
+    redirect: Callable[[str], str | None] | None = None,
 ) -> directdl.Plan:
     """Resolve the current installer URL for ``tag`` and make its plan."""
     get_json = download.fetch_json if fetch_json is None else fetch_json
@@ -103,6 +105,10 @@ def resolve(
             from .sources import nikke
 
             url = nikke.MINILOADER_URL
+        elif tag == "silverpalace-installer":
+            from .sources import silverpalace
+
+            url = silverpalace.resolve_installer_url(redirect)
         elif tag == "endfield-installer":
             from . import endfield_shim
 

@@ -157,6 +157,13 @@ _DIRECT: dict[str, tuple[str, str, str, str, str]] = {
         "PetitPlanet",
         "PetitPlanet.exe",
     ),
+    "direct-silverpalace": (
+        "SilverPalaceBackend",
+        "Silver Palace",
+        "drive_c/Games",
+        "SilverPalace",
+        "SilverPalaceClient.exe",
+    ),
 }
 
 #: kind -> (class name in ``nadare.backends.launcher``, title, install root, sub-folder,
@@ -185,6 +192,7 @@ RETIRED_KINDS: dict[str, tuple[str, str]] = {
     "launcher-strinova": ("Strinova", "direct-strinova"),
     "launcher-nte": ("Neverness to Everness", "direct-nte"),
     "launcher-gfl2-haoplay": ("Girls' Frontline 2", "direct-gfl2-haoplay"),
+    "launcher-silverpalace": ("Silver Palace", "direct-silverpalace"),
 }
 
 #: Steam app id (or ``None``) whose store art a catalog game uses; the publisher's own page
@@ -212,6 +220,7 @@ ART: dict[str, int | None] = {
     "direct-zzz": 4162040,
     "direct-petit-planet": None,
     "launcher-nikke": None,
+    "direct-silverpalace": None,
 }
 
 DIRECT_KINDS = frozenset(_DIRECT)
@@ -337,6 +346,21 @@ def hoyo_visible() -> bool:
     return os.environ.get("NADARE_HIDE_HOYO") != "1"
 
 
+#: Silver Palace: offered like any catalog game since its announcement (#1979);
+#: ``NADARE_SILVERPALACE=0`` hides it from new installs again.
+SILVERPALACE_KINDS: frozenset[str] = frozenset({"direct-silverpalace"})
+
+
+def silverpalace_visible() -> bool:
+    """True when Silver Palace should be offered (unless ``NADARE_SILVERPALACE=0``)."""
+    return os.environ.get("NADARE_SILVERPALACE") != "0"
+
+
+def gated_off_kinds() -> frozenset[str]:
+    """Catalog kinds registered but switched off; ``NADARE_SILVERPALACE=0`` hides Silver Palace."""
+    return frozenset() if silverpalace_visible() else SILVERPALACE_KINDS
+
+
 def tier_of(kind: str) -> str:
     """The support tier of a catalog ``kind``."""
     return TIER_VERIFIED if kind in VERIFIED_KINDS else TIER_EXPERIMENTAL
@@ -352,5 +376,18 @@ TIER_HELP = {
 
 #: Friendly labels for cards and pages.
 DIRECT_LABEL = "Direct download"
+#: What a direct download means, said once for the Store dialog and the Add Game wizard.
+DIRECT_HELP = "Installs straight from the publisher's servers, without their launcher."
+#: Direct kinds whose game only starts through the publisher's launcher (#1979).
+DIRECT_HELP_BY_KIND: dict[str, str] = {
+    "direct-silverpalace": (
+        "Downloads the game from the publisher's servers; the publisher's launcher starts it."
+    ),
+}
+
+
+def direct_help(kind: str) -> str:
+    """The one-line delivery explanation for direct kind ``kind``."""
+    return DIRECT_HELP_BY_KIND.get(kind, DIRECT_HELP)
 LAUNCHER_LABEL = "Publisher's launcher"
 NATIVE_LABEL = "Official download"

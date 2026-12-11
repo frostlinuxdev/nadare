@@ -87,11 +87,14 @@ def test_every_catalog_game_has_art_in_the_seed():
 
     from nadare.core import artindex
     from nadare.core import backends as core_backends
+    from nadare.core.directkinds import gated_off_kinds
 
     seed = json.loads(
         (Path(__file__).resolve().parents[1] / "docs" / "art-index.seed.json").read_text("utf-8")
     )["games"]
-    missing = sorted(set(core_backends.CATALOG_KINDS) - set(seed))
+    # A gated-off game is not offered, so the public seed carries no art for it yet.
+    offered = set(core_backends.CATALOG_KINDS) - gated_off_kinds()
+    missing = sorted(offered - set(seed))
     assert not missing, f"no art in docs/art-index.seed.json for {missing}"
-    for kind in core_backends.CATALOG_KINDS:
+    for kind in offered:
         assert artindex.parse({"schema": 1, "games": {kind: seed[kind]}}).get(kind), kind

@@ -1119,6 +1119,14 @@ def _running_problem_for(backend: Any) -> str | None:
         return f"could not check whether the game is running ({exc}); nothing was deleted"
     if gamefacts.is_running(status):
         return "the game is running (stop it first); nothing was deleted"
+    # A publisher launcher open in the prefix patches it too (#1979).
+    launcher_running = getattr(backend, "_launcher_running", None)
+    if callable(launcher_running):
+        try:
+            if launcher_running():
+                return "the game's launcher is open (close it first); nothing was deleted"
+        except Exception as exc:  # noqa: BLE001 - unknown means do not delete
+            return f"could not check whether the launcher is open ({exc}); nothing was deleted"
     return None
 
 

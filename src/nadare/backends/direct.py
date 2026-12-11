@@ -1148,9 +1148,7 @@ def game_subdir(name: str) -> Path:
 
 __all__ = ["DirectBackend"]
 
-# Per-game backends live in separate modules (#1601). These names stay
-# importable from here: each of those modules calls publish_game_exports when it has
-# finished, so the names are set whichever module is imported first.
+# Per-game backends live in separate modules (#1601); each re-exports its names here when done.
 _GAME_EXPORTS = {
     name: "direct_games"
     for name in (
@@ -1175,6 +1173,7 @@ _GAME_EXPORTS = {
     "StrinovaBackend": "direct_strinova",
     "BpsrBackend": "direct_bpsr",
     "PetitPlanetBackend": "direct_petit_planet",
+    "SilverPalaceBackend": "direct_silverpalace",
     **dict.fromkeys(("Gfl2Backend", "Gfl2HaoplayBackend"), "direct_gfl2"),
 }
 
@@ -1193,6 +1192,7 @@ from . import (  # noqa: E402, F401
     direct_gfl2,
     direct_petit_planet,
     direct_r1999,
+    direct_silverpalace,
     direct_strinova,
     direct_tof,
     direct_wuwa,

@@ -484,8 +484,8 @@ def test_tiers_mark_only_the_launched_games_as_verified():
     not_verified = sorted(k for k in dk.CATALOG_KINDS if dk.tier_of(k) != dk.TIER_VERIFIED)
     # New Experimental games: list each here on purpose.
     assert not_verified == [
-        "direct-bpsr", "direct-dna", "direct-petit-planet", "direct-r1999", "direct-snowbreak",
-        "direct-strinova", "direct-tof",
+        "direct-bpsr", "direct-dna", "direct-petit-planet", "direct-r1999",
+        "direct-silverpalace", "direct-snowbreak", "direct-strinova", "direct-tof",
     ]
     assert dk.tier_of("direct-bd2") == "Verified"
     assert dk.tier_of("direct-endfield") == "Verified"

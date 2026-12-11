@@ -78,6 +78,7 @@ SHORT_NAMES: dict[str, str] = {
     "direct-gfl2-haoplay": "gfl2-hp",
     "native-osu": "osu",
     "launcher-nikke": "nikke",
+    "direct-silverpalace": "silverpalace",
 }
 
 

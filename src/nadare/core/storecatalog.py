@@ -21,6 +21,7 @@ from .directkinds import (
     TIER_EXPERIMENTAL,
     TIER_HELP,
     TIER_VERIFIED,
+    gated_off_kinds,
     hoyo_visible,
     tier_of,
 )
@@ -100,6 +101,7 @@ def unavailable_games() -> list[tuple[str, str]]:
     store catalog.
     """
     unavailable = set(backends.unavailable()) - backends.OPTIONAL_KINDS - HELD_BACK_KINDS
+    unavailable -= gated_off_kinds()
     if not hoyo_visible():
         unavailable -= HOYO_KINDS
     return [
@@ -121,7 +123,7 @@ def entries(
     tier: str | None = None,
 ) -> list[StoreEntry]:
     """Build the available store entries, optionally filtered by title and tier."""
-    unavailable = set(backends.unavailable()) | HELD_BACK_KINDS
+    unavailable = set(backends.unavailable()) | HELD_BACK_KINDS | gated_off_kinds()
     if not hoyo_visible():
         unavailable.update(HOYO_KINDS)
 

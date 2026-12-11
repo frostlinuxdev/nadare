@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core import libraries
+from ..core.directkinds import DIRECT_HELP, DIRECT_HELP_BY_KIND, DIRECT_LABEL
 from .dialog_layout import fit_dialog, make_scroll_body
 from .theme import apply_theme
 
@@ -33,7 +34,7 @@ VARIANT_CHANGED = 2
 
 #: One line on what each way of delivering a game means (was on the Store detail page).
 DELIVERY_FACTS = {
-    "Direct download": "Installs straight from the publisher's servers, without their launcher.",
+    DIRECT_LABEL: DIRECT_HELP,
     "Publisher's launcher": (
         "Runs the publisher's own launcher under Wine/Proton. "
         "Anti-cheat or launcher updates can break it."
@@ -52,6 +53,8 @@ class StoreFacts:
     delivery: str = ""
     #: ``(text, url)`` or ``(text, url, link label)``: the game's own notice.
     notice: tuple[str, ...] | None = None
+    #: The game's own delivery explanation, in place of the generic one (#1979).
+    delivery_help: str = ""
 
 
 def facts_for(kind: str) -> StoreFacts:
@@ -61,7 +64,13 @@ def facts_for(kind: str) -> StoreFacts:
     entry = next((e for e in entries() if e.kind == kind), None)
     if entry is None:
         return StoreFacts()
-    return StoreFacts(entry.tier, entry.tier_help, entry.delivery_label, entry.notice)
+    return StoreFacts(
+        entry.tier,
+        entry.tier_help,
+        entry.delivery_label,
+        entry.notice,
+        DIRECT_HELP_BY_KIND.get(kind, ""),
+    )
 
 
 def _elide_middle(text: str, limit: int = 64) -> str:
@@ -230,7 +239,7 @@ class QuickInstallDialog(QDialog):
         self.tier_help_label = self._label(facts.tier_help)
         self.tier_help_label.setVisible(bool(facts.tier_help))
         layout.addWidget(self.tier_help_label)
-        explanation = DELIVERY_FACTS.get(facts.delivery)
+        explanation = facts.delivery_help or DELIVERY_FACTS.get(facts.delivery)
         delivery = f"{facts.delivery} — {explanation}" if explanation else facts.delivery
         self.delivery_label = self._label(delivery)
         self.delivery_label.setVisible(bool(delivery))

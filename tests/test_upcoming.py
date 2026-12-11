@@ -14,7 +14,7 @@ ALLOWED_ART_HOSTS = sorted({host for hosts in artindex.ALLOWED_HOSTS.values() fo
 
 def row(**changes):
     return {
-        "title": "Silver Palace",
+        "title": "Silver Lantern",
         "publisher": "Silver Studio",
         "when": "Q1 2027",
         "link": "https://silver.example/",
@@ -26,7 +26,7 @@ def test_sample_is_parsed_and_text_is_cleaned():
     sample = json.loads((Path(__file__).parent / "fixtures/upcoming.json").read_text())
     items = upcoming.parse(sample)
     assert [(item.title, item.publisher, item.when) for item in items] == [
-        ("Silver Palace", "Silver Studio", "Q1 2027"),
+        ("Silver Lantern", "Silver Studio", "Q1 2027"),
         ("Star Garden", "Garden Studio", "2027"),
         ("Moon Voyage", "Moon Studio", "To be announced"),
     ]
@@ -58,7 +58,7 @@ def test_bad_entries_are_skipped_and_the_card_count_is_capped():
 
 def test_link_is_optional_and_a_bad_link_only_drops_the_button():
     [item] = upcoming.parse({"upcoming": [dict(row(), link=None)]})
-    assert item.title == "Silver Palace" and item.link is None
+    assert item.title == "Silver Lantern" and item.link is None
     for link in (
         "",
         "http://silver.example/",
@@ -70,7 +70,7 @@ def test_link_is_optional_and_a_bad_link_only_drops_the_button():
         " https://silver.example/",
     ):
         [item] = upcoming.parse({"upcoming": [row(link=link)]})
-        assert item.title == "Silver Palace", link
+        assert item.title == "Silver Lantern", link
         assert item.link is None, link
 
 
@@ -88,7 +88,7 @@ def test_art_uses_the_cover_allowlist():
         "https://[broken",
     ):
         [item] = upcoming.parse({"upcoming": [row(art=art)]})
-        assert item.title == "Silver Palace"
+        assert item.title == "Silver Lantern"
         assert item.art is None
 
 

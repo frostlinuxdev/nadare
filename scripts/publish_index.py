@@ -22,6 +22,10 @@ each direct-download game and a media file pointing at its official cover art
 into ``<index>/catalog``. It is off by default, runs at most once per
 ``--catalog-max-age-hours``, and keeps a game's previously published entry when
 its resolver or image check fails.
+
+Silver Palace's file list (``<index>/silverpalace``) comes from a generator the node keeps
+outside every checkout, named by ``NADARE_SILVERPALACE_GENERATOR``; without it the step is
+skipped. Its output is checked with the client's own parser before it is published (#1979).
 """
 
 from __future__ import annotations
@@ -164,6 +168,94 @@ def publish_yostar(out: Path, env: dict[str, str]) -> bool:
         for tag in missing:
             print(f"yostar {tag}: not refreshed this run, keeping the published entry")
     text = json.dumps(index, indent=2, sort_keys=True) + "\n"
+    if not index_path.exists() or index_path.read_text(encoding="utf-8") != text:
+        _atomic_write_bytes(index_path, text.encode("utf-8"))
+        changed = True
+    return changed
+
+
+SILVERPALACE_TIMEOUT = 600
+
+
+def _silverpalace_generator(env: dict[str, str]) -> Path | None:
+    """The node's generator, or ``None`` (with a reason on stderr) when it cannot be used."""
+    raw = str(env.get("NADARE_SILVERPALACE_GENERATOR", "") or "").strip()
+    if not raw:
+        return None
+    gen = Path(raw)
+    if not gen.is_absolute():
+        print(
+            "silverpalace: NADARE_SILVERPALACE_GENERATOR must be an absolute path", file=sys.stderr
+        )
+        return None
+    resolved = gen.resolve()
+    # It holds the publisher's request material, which never lives in a checkout (#1979).
+    if resolved.is_relative_to(REPO.resolve()):
+        print("silverpalace: the generator must live outside the checkout", file=sys.stderr)
+        return None
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        print(f"silverpalace: no runnable generator at {gen}", file=sys.stderr)
+        return None
+    return resolved
+
+
+def publish_silverpalace(out: Path, env: dict[str, str]) -> bool:
+    """Run the node's generator, check its list, publish it with its SHA-256 (#1979).
+
+    A failed run, "nothing new" (exit 2) or a list the client would refuse keeps the
+    published list as it is; none of them stops the other steps.
+    """
+    gen = _silverpalace_generator(env)
+    if gen is None:
+        return False
+    src = str(REPO / "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    from nadare.core.sources import silverpalace as sp
+
+    with tempfile.TemporaryDirectory(prefix="nadare-silverpalace-") as tmp:
+        try:
+            subprocess.run(
+                [str(gen), "--out", tmp], check=True, env=env, timeout=SILVERPALACE_TIMEOUT
+            )
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode == NOTHING_TO_GENERATE:
+                print("silverpalace: nothing new; keeping the published list", file=sys.stderr)
+            else:
+                print(
+                    f"silverpalace: generator failed (exit {exc.returncode}); keeping the "
+                    "published list",
+                    file=sys.stderr,
+                )
+            return False
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(
+                f"silverpalace: generator did not run ({exc}); keeping the published list",
+                file=sys.stderr,
+            )
+            return False
+        fresh = Path(tmp) / "silverpalace.json"
+        try:
+            data = fresh.read_bytes()
+            manifest = sp._parse(json.loads(data.decode("utf-8")), str(fresh))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, sp.ManifestError) as exc:
+            print(
+                f"silverpalace: refused the new list ({exc}); keeping the published list",
+                file=sys.stderr,
+            )
+            return False
+        out.mkdir(parents=True, exist_ok=True)
+        changed = _merge_file(fresh, out / "silverpalace.json")
+    kept = (out / "silverpalace.json").read_bytes()
+    index = {
+        sp.GAME_TAG: {
+            "version": manifest.version,
+            "url": "silverpalace.json",
+            "sha256": hashlib.sha256(kept).hexdigest(),
+        }
+    }
+    text = json.dumps(index, indent=2, sort_keys=True) + "\n"
+    index_path = out / "index.json"
     if not index_path.exists() or index_path.read_text(encoding="utf-8") != text:
         _atomic_write_bytes(index_path, text.encode("utf-8"))
         changed = True
@@ -433,6 +525,8 @@ def default_catalog_games() -> dict[str, CatalogGame]:
             continue  # NADARE_HIDE_HOYO=1 hides them, like the Add Game wizard
         if kind in dk.HELD_BACK_KINDS:
             continue  # cannot start yet, so not offered (like the Add Game wizard)
+        if kind in dk.SILVERPALACE_KINDS:
+            continue  # its list and version come from the silverpalace step (#1979)
         tag = kind.removeprefix("direct-")
         if kind not in dk._DIRECT or (tag not in modules and tag not in _HOYO_BIZ):
             print(f"catalog {tag}: no resolver for this kind yet, skipping")
@@ -623,6 +717,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-yostar", action="store_true")
     parser.add_argument("--skip-webview2", action="store_true")
     parser.add_argument("--skip-vcredist", action="store_true")
+    parser.add_argument("--skip-silverpalace", action="store_true")
     parser.add_argument("--catalog", action="store_true")
     parser.add_argument("--catalog-force", action="store_true")
     parser.add_argument("--catalog-max-age-hours", type=float, default=6)
@@ -639,6 +734,8 @@ def main(argv: list[str] | None = None) -> int:
         changed |= publish_webview2(args.index / "webview2", env)
     if not args.skip_vcredist:
         changed |= publish_vcredist(args.index / "vcredist", env)
+    if not args.skip_silverpalace:
+        changed |= publish_silverpalace(args.index / "silverpalace", env)
     if args.catalog:
         state_root = Path(env.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
         state = state_root / "nadare-index" / "catalog-checked"
