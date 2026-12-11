@@ -101,14 +101,19 @@ def test_all_letters_taken_means_no_letter(tmp_path):
     assert gamedrive.ensure(prefix, game, "d", exe="EM.exe") is None
 
 
-def test_only_dna_asks_for_a_game_drive():
+def test_only_dna_and_silver_palace_ask_for_a_game_drive():
+    # Silver Palace's first-start unpacker refuses its folder seen through Z: (#2405).
+    from nadare.backends.direct_silverpalace import SilverPalaceBackend
+
     assert direct.DnaBackend.game_drive_letter == "d"
+    assert SilverPalaceBackend.game_drive_letter == "d"
+    allowed = (direct.DnaBackend, SilverPalaceBackend)
     others = [
         cls
         for cls in vars(direct).values()
         if isinstance(cls, type)
         and issubclass(cls, direct.DirectBackend)
-        and cls is not direct.DnaBackend
+        and cls not in allowed
     ]
     assert others
     assert all(cls.game_drive_letter is None for cls in others)

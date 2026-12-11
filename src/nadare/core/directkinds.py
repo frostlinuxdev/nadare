@@ -390,4 +390,4 @@ def direct_help(kind: str) -> str:
     """The one-line delivery explanation for direct kind ``kind``."""
     return DIRECT_HELP_BY_KIND.get(kind, DIRECT_HELP)
 LAUNCHER_LABEL = "Publisher's launcher"
-NATIVE_LABEL = "Official download"
+NATIVE_LABEL = DIRECT_LABEL  # Nadare downloads it itself, as for the direct games

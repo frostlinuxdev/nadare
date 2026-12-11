@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .. import directdl, download, hosting
+from .. import directdl, download, gamedrive, hosting
 
 #: The index pin tag for the launcher installer.
 INSTALLER_PIN_TAG = "silverpalace-installer"
@@ -436,12 +436,48 @@ def read_game_version_floor(install_dir: Path | str | None) -> str | None:
     return found.group(0) if found else None
 
 
-def windows_path(prefix: Path, folder: Path) -> str:
-    """``folder`` as the game sees it: under ``C:`` inside the prefix, else under ``Z:``."""
+def windows_path(prefix: Path, folder: Path, *, drives: bool = True) -> str:
+    """``folder`` as the game sees it.
+
+    Under ``C:`` inside the prefix; else through the deepest drive of the prefix that holds it
+    (the game's own drive, #2405), as Wine names it; else under ``Z:``. ``drives=False`` gives
+    the ``Z:`` form older Nadare wrote.
+    """
     try:
         parts: Sequence[str] = folder.relative_to(prefix / "drive_c").parts
         drive = "C:"
     except ValueError:
-        parts = PurePosixPath(folder).parts[1:]
-        drive = "Z:"
+        held = _drive_holding(prefix, folder) if drives else None
+        if held is not None:
+            drive, parts = held
+        else:
+            parts = PurePosixPath(folder).parts[1:]
+            drive = "Z:"
     return drive + "\\" + "\\".join(parts)
+
+
+def _drive_holding(prefix: Path, folder: Path) -> tuple[str, Sequence[str]] | None:
+    """The deepest ``dosdevices`` drive (not ``C:`` or ``Z:``) whose folder holds ``folder``."""
+    devices = Path(prefix) / "dosdevices"
+    real = Path(os.path.realpath(folder))
+    best: tuple[int, str, Sequence[str]] | None = None
+    try:
+        links = list(devices.iterdir())
+    except OSError:
+        return None
+    for link in links:
+        name = link.name.lower()
+        if len(name) != 2 or name[1] != ":" or not name[0].isalpha() or name[0] in "cz":
+            continue
+        if gamedrive.wine_owns(devices, name[0]):  # Wine rewrites this letter at start (#2406)
+            continue
+        try:
+            if not link.is_symlink() or not link.is_dir():
+                continue
+            root = Path(os.path.realpath(link))
+            parts = real.relative_to(root).parts
+        except (OSError, ValueError):
+            continue
+        if best is None or len(root.parts) > best[0]:
+            best = (len(root.parts), name[0].upper() + ":", parts)
+    return None if best is None else (best[1], best[2])

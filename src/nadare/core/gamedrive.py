@@ -7,6 +7,10 @@ program walks the parent folders of that path on its first run, fails on ``Z:\\h
 and crashes; the game then waits forever. A ``dosdevices`` link makes the game folder a drive of
 its own (Wine picks the deepest drive for a path), so the game runs as ``D:\\EM\\...``.
 
+A letter Wine's mount manager gave to a disk (a ``d::`` device entry beside ``d:``) is Wine's: it
+rewrites that letter's link at every start and removed the game's link on a PC with a second disk
+(#2406). Such letters are skipped.
+
 Only links Nadare can tell are its own are ever changed: one already pointing at the game, one
 whose target is gone, or one pointing at another copy of this game (the folder moved). Anything
 else is somebody's drive and is left alone; the next free letter is used instead.
@@ -48,6 +52,11 @@ def _same(a: Path, b: Path) -> bool:
         return False
 
 
+def wine_owns(devices: Path, letter: str) -> bool:
+    """Wine's mount manager gave ``letter`` to a disk: it rewrites that letter at start (#2406)."""
+    return os.path.lexists(Path(devices) / f"{letter.lower()}::")
+
+
 def _ours(link: Path, exe: str) -> bool:
     """A link Nadare may point elsewhere: its target is gone or holds another copy of the game."""
     target = _target(link)
@@ -79,6 +88,7 @@ def ensure(prefix: Path, game: Path, preferred: str, *, exe: str = "") -> str | 
     letters = [preferred.lower()] + [
         c for c in string.ascii_lowercase if c != preferred.lower() and c not in _RESERVED
     ]
+    letters = [c for c in letters if not wine_owns(devices, c)]
     for letter in letters:
         link = devices / f"{letter}:"
         target = _target(link)

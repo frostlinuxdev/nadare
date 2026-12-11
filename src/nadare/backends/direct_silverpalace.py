@@ -43,6 +43,10 @@ log = logging.getLogger(__name__)
 #: Measured on 1.0.0.0: 1,336 files, downloaded one by one (no archives).
 INSTALLED_BYTES = 45_171_374_458
 
+#: What the game itself downloads into its folder at first start (#2405), measured on
+#: 1.0.0.0 with one voice language: 41 packs. Nadare does not download these.
+GAME_PACK_BYTES = 11_235_216_182
+
 #: The game process the top-level program starts; Play and Stop follow both.
 SHIPPING_EXE = "SilverPalaceClient-Win64-Shipping.exe"
 
@@ -62,6 +66,9 @@ class SilverPalaceBackend(PublisherLauncherGuard, DirectBackend):
     game_closed_grace_seconds = 30.0
     #: Its updater: the launcher is not closed while it patches the game.
     launcher_patcher_names = ("Update.exe",)
+    # The game unpacks its first-start packs under its folder and refuses a destination seen
+    # through Z: (error 108): give the folder a drive of its own (#2405).
+    game_drive_letter = "d"
     #: The launcher and its updater, which patch the game folder while they run.
     launcher_process_names = (
         silverpalace_launcher.LAUNCHER_APP,
@@ -71,7 +78,10 @@ class SilverPalaceBackend(PublisherLauncherGuard, DirectBackend):
     #: Off by default, as with its launcher (#2077): the game runs on the umu path.
     sandbox_default_on = False
     download_size_hint = INSTALLED_BYTES
-    install_size_hint = INSTALLED_BYTES
+    #: The finished folder holds the game's own packs too (#2405); as the peak, it also
+    #: wins over a checked file list's total, which leaves the packs out.
+    install_size_hint = INSTALLED_BYTES + GAME_PACK_BYTES
+    install_space_hint = INSTALLED_BYTES + GAME_PACK_BYTES
     #: Unreal Engine 5 (DX12 through vkd3d); no display workaround verified yet.
     default_display = "x11"
     imported_version_reader = staticmethod(silverpalace.read_game_version)
@@ -86,7 +96,8 @@ class SilverPalaceBackend(PublisherLauncherGuard, DirectBackend):
         ),
     )
     page_notice = (
-        f"About {human_size(INSTALLED_BYTES)}, downloaded from the publisher's servers. Play "
+        f"About {human_size(INSTALLED_BYTES)}, downloaded from the publisher's servers; the "
+        f"game adds about {human_size(GAME_PACK_BYTES)} at first start. Play "
         "opens the publisher's launcher; press Start Game there. The game ships the "
         "publisher's anti-cheat.",
         "https://silverpalace.elementagames.com/",
@@ -158,7 +169,8 @@ class SilverPalaceBackend(PublisherLauncherGuard, DirectBackend):
             named = silverpalace_launcher.bound_folder(self.prefix())
             ours = (
                 silverpalace_launcher.game_folder_path(self.prefix(), self.install_dir()),
-                silverpalace.windows_path(self.prefix(), self.install_dir()),  # older Nadare
+                # the Z: form older Nadare wrote
+                silverpalace.windows_path(self.prefix(), self.install_dir(), drives=False),
             )
         except Exception as exc:  # noqa: BLE001 - bookkeeping must never fail a launch
             log.debug("%s: could not read the launcher's binding: %s", self.display_name, exc)

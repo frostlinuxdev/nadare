@@ -463,6 +463,14 @@ def test_osu_is_offered():
     assert entry.title == "osu!"
     assert entry.size_bytes == backends.download_size_hint("native-osu")
     assert entry.delivery_label == dk.NATIVE_LABEL
+
+
+def test_osu_is_labelled_a_direct_download():
+    # Nadare downloads osu! itself from the game's own releases, as for the other direct games.
+    assert dk.NATIVE_LABEL == dk.DIRECT_LABEL == "Direct download"
+    from nadare.gui.library_cards import backend_label
+
+    assert backend_label("native-osu") == "Direct download"
     assert "native-osu" in {game.kind for game in add_game.available_catalog()}
     assert "native-osu" not in {kind for kind, _title in storecatalog.unavailable_games()}
 
