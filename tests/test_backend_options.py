@@ -49,7 +49,6 @@ def test_every_registered_backend_declares_unique_real_options() -> None:
 def test_expected_backends_are_covered() -> None:
     for kind in (
         "stove-czn",
-        "fgo-lepton",
         "arknights-yostar",
         "stellasora-yostar",
         "wine",

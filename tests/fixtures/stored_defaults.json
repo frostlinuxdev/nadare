@@ -41,8 +41,6 @@
  "backend.direct-wuwa.sandbox_default": true,
  "backend.direct-zzz.default_display": "wayland",
  "backend.direct-zzz.sandbox_default": true,
- "backend.fgo-lepton.default_display": null,
- "backend.fgo-lepton.sandbox_default": false,
  "backend.hbr-yostar.default_display": "x11",
  "backend.hbr-yostar.sandbox_default": true,
  "backend.launcher-nikke.default_display": "x11",

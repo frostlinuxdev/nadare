@@ -57,32 +57,6 @@ prefixes every call with `/api/`. Its chunks (`assets/News-*.js`,
   `$XDG_CACHE_HOME/nadare/news/arknights-yostar.json`, TTL 15 min, stale cache
   served offline. The hero keeps the default (newest with an image).
 
-## Fate/Grand Order NA (Aniplex / Lasengle) — implemented
-
-The NA webview publishes an Atom feed; each entry's link query names its
-category and article path, and the article page carries the event banner.
-
-- Backend: `fgo-lepton` → source `src/nadare/backends/fgo/news.py`.
-- Feed (public, no auth, XML/Atom):
-  `GET https://webview.fate-go.us/iframe/web/feed/news_update.xml`
-  (namespace `http://www.w3.org/2005/Atom`, 10 `<entry>`).
-- Entry fields used: `<title>`, `<updated>` (`MM.DD.YYYY`), and the first
-  `<link href>`.
-  - Category = the `category=` query value, title-cased (`NEWS` → `News`).
-  - Article path = the `article=` query value (e.g.
-    `/iframe/2026/1004_sugoroku_qbpu/`).
-  - Item id = the article path as a slug (`2026-1004_sugoroku_qbpu`).
-- Article page: `https://webview.fate-go.us` + the article path. Its event
-  banner is the first `<img src>` under `/wp-content/uploads/` whose file name
-  starts with `banner_` (`.png`/`.jpg`/`.jpeg`).
-- At most the newest 8 article pages are fetched, in parallel; a failed article
-  keeps the item without an image (`partial`).
-- Public item URL: `https://fate-go.us/news/?category=…&article=…` (https).
-- Image host allowlist: `webview.fate-go.us` (https, no userinfo/port).
-- Hero category is `News`, so the hero is the newest event banner. Cache:
-  `$XDG_CACHE_HOME/nadare/news/fgo-lepton.json`, TTL 15 min, stale cache served
-  offline.
-
 ## HoYoverse (Genshin, Star Rail, ZZZ, Honkai Impact 3rd) — implemented
 
 - Backends: `direct-genshin`, `direct-hsr`, `direct-zzz`, `direct-hi3` → source

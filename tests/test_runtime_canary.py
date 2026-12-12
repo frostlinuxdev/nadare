@@ -184,7 +184,7 @@ def _stub_download(monkeypatch, canary, manifest):
         "_release",
         lambda spec, tag, **kw: {"tar": {"browser_download_url": "https://github.com/x/y.tar.gz"}},
     )
-    monkeypatch.setattr(runners, "_github_asset_host_allowed", lambda url: True)
+    monkeypatch.setattr(runners, "github_asset_host_allowed", lambda url: True)
     monkeypatch.setattr(canary.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"x"))
     monkeypatch.setattr(canary, "read_manifest", lambda stream: manifest)
 

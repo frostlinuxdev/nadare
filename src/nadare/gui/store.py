@@ -123,6 +123,7 @@ class StoreCard(QFrame):
     ) -> None:
         super().__init__(parent)
         self.entry = entry
+        self.setEnabled(entry.available)
         #: The title the cover is looked up by (a game with several builds shows the game's name).
         self.art_title = art_title or entry.title
         #: Which build's cover this card shows (the game's lead build, whatever filter is on).

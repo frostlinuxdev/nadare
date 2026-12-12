@@ -11,7 +11,6 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-from PyQt6 import sip
 from PyQt6.QtCore import QFile, QThreadPool, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
@@ -19,7 +18,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
 )
 
-from ...core import app_uninstall, community, fgo_selinux, flatpakmove, i18n, steamdeck
+from ...core import app_uninstall, community, flatpakmove, steamdeck
 from ...core import runners as runners_core
 from ..library import count_text
 from ..workers import CallTask
@@ -114,11 +113,6 @@ class ExtrasMixin:
         QApplication.quit()
 
     def _uninstall_nadare(self) -> None:
-        remove_module = bool(
-            getattr(self, "remove_fgo_selinux", None) is not None
-            and self.remove_fgo_selinux.isChecked()
-            and not self.remove_fgo_selinux.isHidden()
-        )
         plan = app_uninstall.preview()
         if plan is None:
             QMessageBox.information(
@@ -127,8 +121,6 @@ class ExtrasMixin:
                 f"{app_uninstall.how_to_remove()}\n\n"
                 "Your games, saves, accounts, runners and settings stay where they are.",
             )
-            if remove_module:
-                self._remove_fgo_selinux_module()
             return
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
@@ -153,45 +145,11 @@ class ExtrasMixin:
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Could not uninstall Nadare", str(exc))
             return
-        if remove_module:
-            self._remove_fgo_selinux_module()
         QMessageBox.information(
             self, "AppImage moved to Trash",
             "The AppImage is in Trash. Close Nadare when you have finished any running "
             "games or downloads. You can restore the AppImage from Trash.",
         )
-
-    def _check_fgo_selinux_module(self) -> None:
-        """Keep the module-list subprocess off the GUI thread too."""
-        task = CallTask(fgo_selinux.available)
-        task.signals.done.connect(self._fgo_selinux_available)
-        self._fgo_selinux_probe = task
-        QThreadPool.globalInstance().start(task)
-
-    def _fgo_selinux_available(self, available: object) -> None:
-        # A bound page method disconnects when Qt deletes its receiver.
-        self._set_widget_visible(self.remove_fgo_selinux, bool(available))
-
-    def _remove_fgo_selinux_module(self) -> None:
-        """Run the password prompt for FGO's policy module off the GUI thread.
-
-        pkexec waits for the password; on the GUI thread the window would freeze
-        behind the prompt.
-        """
-        task = CallTask(fgo_selinux.remove)
-        task.signals.done.connect(self._fgo_selinux_removed)
-        task.signals.failed.connect(lambda message: self._fgo_selinux_removed((False, message)))
-        self._fgo_selinux_task = task  # keep the signals alive until they fire
-        QThreadPool.globalInstance().start(task)
-
-    def _fgo_selinux_removed(self, result: object) -> None:
-        if sip.isdeleted(self):
-            return
-        ok, message = result if isinstance(result, tuple) else (False, str(result))
-        if ok:
-            QMessageBox.information(self, i18n.translate("FGO SELinux module"), message)
-        else:
-            QMessageBox.warning(self, i18n.translate("FGO SELinux module"), message)
 
     def _open_path(self, path: str, what: str) -> None:
         """Open ``path`` in the desktop's file manager/editor, or say why not."""

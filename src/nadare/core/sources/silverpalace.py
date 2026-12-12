@@ -33,11 +33,12 @@ import re
 import stat
 import urllib.parse
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .. import directdl, download, gamedrive, hosting
+from ..gameversion import version_older
 
 #: The index pin tag for the launcher installer.
 INSTALLER_PIN_TAG = "silverpalace-installer"
@@ -118,6 +119,11 @@ MAX_LAUNCH_ARG = 1024
 GAME_CONF = ("SDKGamedata", "Version", "game.conf.dat")
 #: The real file is a few hundred bytes; anything this large is not it.
 _GAME_CONF_MAX = 64 * 1024
+#: Where the game keeps the packs of its file list; its own patches replace files here (#2405).
+GAME_PACKS_DIR = "SilverPalace/Saved/PersistentDownloadDir/Paks/"
+#: The game's own version file: the list ships it, and the game rewrites it as it patches.
+GAME_VERSION_FILE = "SilverPalace/Saved/Version/Version.txt"
+_GAME_VERSION_MAX = 64
 #: Dotted numbers only ("1.0.0.0"), at most 4 parts of up to 6 digits.
 _VERSION_RE = re.compile(r"\A\d{1,6}(?:\.\d{1,6}){1,3}\Z")
 
@@ -364,16 +370,17 @@ def game_conf_text(version: str, install_path: str, install_date: str) -> str:
     return line + "\n" + hashlib.sha256(line.encode("utf-8")).hexdigest()
 
 
-def read_game_conf(install_dir: Path | str | None) -> dict[str, str] | None:
-    """The fields of the launcher's version file, or ``None`` if absent or not intact.
+def _read_game_file(
+    install_dir: Path | str | None, parts: Sequence[str], limit: int
+) -> bytes | None:
+    """A small regular file under the game folder, or ``None``.
 
-    A link, a folder, an oversized or undecodable file, or a line whose SHA-256 does not
-    match gives ``None``.
+    A link on the way or at the end, a folder, a FIFO or a file over ``limit`` gives ``None``.
     """
     if not install_dir:
         return None
     folder = Path(install_dir)
-    path = folder.joinpath(*GAME_CONF)
+    path = folder.joinpath(*parts)
     # A link on the way (SDKGamedata -> elsewhere) would read a file outside the game folder.
     step = path.parent
     while step != folder:
@@ -390,13 +397,24 @@ def read_game_conf(install_dir: Path | str | None) -> dict[str, str] | None:
         return None
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > _GAME_CONF_MAX:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             return None
-        raw = os.read(fd, _GAME_CONF_MAX + 1)
+        return os.read(fd, limit + 1)
     except OSError:
         return None
     finally:
         os.close(fd)
+
+
+def read_game_conf(install_dir: Path | str | None) -> dict[str, str] | None:
+    """The fields of the launcher's version file, or ``None`` if absent or not intact.
+
+    A link, a folder, an oversized or undecodable file, or a line whose SHA-256 does not
+    match gives ``None``.
+    """
+    raw = _read_game_file(install_dir, GAME_CONF, _GAME_CONF_MAX)
+    if raw is None:
+        return None
     try:
         line, digest = raw.decode("utf-8").split("\n")[:2]
         items = json.loads(line)
@@ -434,6 +452,46 @@ def read_game_version_floor(install_dir: Path | str | None) -> str | None:
     version = (fields or {}).get("gamePackageVersion", "").strip()
     found = re.match(r"\d+(?:\.\d+){1,3}(?![\d.])", version)
     return found.group(0) if found else None
+
+
+def read_patched_version(install_dir: Path | str | None) -> str | None:
+    """The version in the game's own ``Version.txt`` (``1.0.0.17``), or ``None``."""
+    raw = _read_game_file(install_dir, GAME_VERSION_FILE.split("/"), _GAME_VERSION_MAX)
+    try:
+        version = raw.decode("ascii").strip() if raw is not None else ""
+    except UnicodeDecodeError:
+        return None
+    return version if _VERSION_RE.match(version) else None
+
+
+def leave_to_game(
+    plan: directdl.Plan, install_dir: Path | str, *, recorded: str | None
+) -> directdl.Plan:
+    """``plan`` without the files the game took over by patching itself (#2405).
+
+    The game moves its ``Version.txt`` past the version Nadare installed (``recorded``; the
+    list's version without a record) and deletes list files under :data:`GAME_PACKS_DIR` its
+    own packs replace. From then on a missing file there is the game's business, and its
+    ``Version.txt`` is its own while not older than the list's. Present files are still
+    checked; files outside the pack folder are untouched. Left-out paths are never pruned.
+    """
+    found = read_patched_version(install_dir)
+    if found is None or not version_older(recorded or plan.version, found):
+        return plan
+    root = Path(install_dir)
+    keep_version = not version_older(found, plan.version)
+    files: list[directdl.RemoteFile] = []
+    kept: set[str] = set()
+    for rf in plan.files:
+        if rf.path == GAME_VERSION_FILE and keep_version:
+            kept.add(rf.path)
+        elif rf.path.startswith(GAME_PACKS_DIR) and not os.path.lexists(root / rf.path):
+            kept.add(rf.path)
+        else:
+            files.append(rf)
+    if not kept:
+        return plan
+    return replace(plan, files=tuple(files), keep_paths=plan.keep_paths | kept)
 
 
 def windows_path(prefix: Path, folder: Path, *, drives: bool = True) -> str:

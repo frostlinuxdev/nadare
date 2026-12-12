@@ -204,11 +204,5 @@ Known limits:
   tell us if X11 works or fails on yours.
 - Chaos Zero Nightmare may close itself about two minutes into a session if you play over a VPN
   or proxy. Turn the VPN off before you launch the game.
-- FGO (Fate/Grand Order) is **not** in the beta AppImage. Source checkouts, the
-  AUR package and packages built with FGO include it (the add-game wizard lists
-  it when the backend is present). It is experimental, needs podman, zstd and a binderfs
-  kernel, and on SELinux distros (Fedora) it installs a system policy module that
-  stays after you delete Nadare. Remove it with `sudo semodule -r lepton_binder`
-  (or `setup-host-selinux.sh --remove`).
 - The window disappearing while a game runs is intended (see the checklist above):
   Nadare keeps running in the background until the game exits.

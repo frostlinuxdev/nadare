@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Import-direction guard: core <- backends <- gui/app; nothing reaches back."""
+"""Import-direction guard: core <- backends <- gui/app; core <- qtbridge; nothing reaches back."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def _violations(folder: str, forbidden: tuple[str, ...]) -> list[str]:
 
 
 def test_core_does_not_import_backends_gui_or_app():
-    forbidden = ("nadare.backends", "nadare.gui", "nadare.app", "nadare.doctor")
+    forbidden = ("nadare.backends", "nadare.gui", "nadare.app", "nadare.doctor", "nadare.qtbridge")
     assert _violations("core", forbidden) == []
 
 

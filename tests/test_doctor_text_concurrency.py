@@ -27,7 +27,7 @@ def test_overlapping_doctor_runs_keep_their_own_output_and_restore_stdout(monkey
     def run(label: str) -> None:
         started.wait()
         config = type("C", (), {"data": {"label": label}})()
-        results[label] = cli_app._doctor_text(config)
+        results[label] = cli_app.doctor_text(config)
 
     threads = [threading.Thread(target=run, args=(name,)) for name in ("A", "B")]
     for thread in threads:

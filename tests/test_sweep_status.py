@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Regression tests for status truth (#290, #291), FGO disk space (#292) and
+"""Regression tests for status truth (#290, #291) and
 the Steam client install variable (#36)."""
 
 from __future__ import annotations
@@ -10,8 +10,6 @@ from _backend_helpers import make_context, write_exe
 
 from nadare.backends import steam as steam_mod
 from nadare.backends import wine as wine_mod
-from nadare.backends.fgo import readiness
-from nadare.backends.fgo.readiness import Probe
 from nadare.backends.steam import SteamBackend
 from nadare.backends.wine import WineBackend
 
@@ -91,41 +89,6 @@ def test_steam_status_searches_extra_library_folders(tmp_path, monkeypatch):
 
     ctx = make_context(tmp_path, "steam", {"steam_app_id": "999"})
     assert SteamBackend(ctx).status().state == "installed"
-
-
-# ---------------------------------------------------------------------------
-# #292: the disk check measures the lepton prefix and blocks below 30 GiB
-# ---------------------------------------------------------------------------
-def _probe_with_free(free: int) -> Probe:
-    return Probe(free_bytes=lambda: free)
-
-
-def test_disk_check_measures_the_lepton_prefix(tmp_path, monkeypatch):
-    prefix = tmp_path / "lepton-nv"
-    seen: list[Path] = []
-
-    def _free(path: Path) -> int:
-        seen.append(Path(path))
-        return 42
-
-    monkeypatch.setattr(readiness, "_lepton_prefix", lambda: prefix)
-    monkeypatch.setattr(readiness.diskspace, "free_bytes", _free)
-
-    assert Probe().free_bytes() == 42
-    assert seen == [prefix]
-
-
-def test_disk_check_below_30_gib_is_blocking_and_names_both_numbers():
-    check = readiness._disk_check(_probe_with_free(20 * (1 << 30)))
-    assert check.tier == "blocking"
-    assert check.ok is False
-    assert "30" in check.detail and "20.0 GiB" in check.detail
-
-
-def test_disk_check_at_30_gib_passes():
-    check = readiness._disk_check(_probe_with_free(30 * (1 << 30)))
-    assert check.ok is True
-    assert check.tier == "blocking"
 
 
 # ---------------------------------------------------------------------------

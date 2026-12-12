@@ -40,14 +40,14 @@ class ReportTask(QRunnable):
     def run(self) -> None:  # noqa: D102 - QRunnable entry point
         # An exception escaping a pool thread aborts the whole app (PyQt6): answer in the dialog.
         try:
-            from ..app import _doctor_text
+            from .. import doctor
             from ..core.config import Config
             from ..core.report import build_report
 
             text = build_report(
                 self.config,
                 profile_name=self.profile,
-                doctor_text=_doctor_text(Config(data=self.config)),
+                doctor_text=doctor.doctor_text(Config(data=self.config)),
                 config_path=self.config_path,
             )
         except Exception as exc:  # noqa: BLE001 - a message beats a crash

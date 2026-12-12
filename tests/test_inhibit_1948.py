@@ -518,7 +518,9 @@ def test_portal_wire_signature_on_private_dbus(tmp_path: Path):
     )
     client_py = textwrap.dedent(
         """
+        from nadare import qtbridge
         from nadare.core import inhibit
+        qtbridge.install()  # as run_cli does (#2322 architecture 8)
         handle = inhibit.hold("Playing Wire Test")
         handle.release()
         handle.release()

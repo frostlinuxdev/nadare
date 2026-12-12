@@ -20,18 +20,6 @@ Example (`~/.config/nadare/config.json`, one game under `profiles`):
 | `manifest_file` | Alternative download list file (Yostar games) | Arknights, Stella Sora |
 | `media_file` | Alternative media file list | Arknights |
 | `kuro_token` | Kuro download token | Punishing Gray Raven, Wuthering Waves |
-| `repo` | Folder of the lepton-fgo checkout | Fate/Grand Order |
-| `mode` | Lepton installer mode | Fate/Grand Order |
-| `size` | Lepton window size | Fate/Grand Order |
-| `release` | Lepton release to install | Fate/Grand Order |
-| `data_dir` | Where Lepton keeps game data | Fate/Grand Order |
-| `logs_dir` | Where Lepton writes logs | Fate/Grand Order |
-| `desktop_dir` | Where Lepton puts its desktop file | Fate/Grand Order |
-| `cache` | Lepton cache folder | Fate/Grand Order |
-| `adopt` | Use an existing Android context | Fate/Grand Order |
-| `force_update` | Reinstall even when up to date | Fate/Grand Order |
-| `purge_cache` | Delete the cache when uninstalling | Fate/Grand Order |
-| `uninstall_all` | Remove every Lepton context on uninstall | Fate/Grand Order |
 | `wine_binary` | Use this Wine when no runner is chosen for the game (an explicit runner wins) | plain Wine games; not Chaos Zero Nightmare |
 | `umu_binary` | Use this umu-run instead of Nadare's own | Wine games that run through umu; not Chaos Zero Nightmare |
 | `sandbox_share_pid` | Give the game this computer's process list instead of its own (PID namespace). Only for a game that cannot start without it | Sandboxed games |

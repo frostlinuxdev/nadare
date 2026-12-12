@@ -10,7 +10,6 @@ Never imports Qt or backends; safe to run off the GUI thread.
 from __future__ import annotations
 
 import dataclasses
-import json
 import os
 import threading
 import time
@@ -44,7 +43,6 @@ INSTALLED_PATHS_KEY = "installed_paths"
 #: Profile key: folders the user said they removed when an empty folder could also be a drive
 #: that is not connected (#2368). The check does not guess for these paths.
 REMOVED_HERE_KEY = "storage_removed_here"
-_FGO_UPDATE_CHECK_FILE = "fgo-update-check.json"
 #: Manifest written by Add Game when creating a new library game folder.
 # = libraries.MANIFEST_NAME (not imported: libraries imports backends); a test keeps them
 # equal (#2358).
@@ -483,14 +481,6 @@ def _has_external_record(data_dir: Path | None) -> bool:
                 return True
         except OSError:
             continue
-    fgo_file = data_dir / _FGO_UPDATE_CHECK_FILE
-    try:
-        if fgo_file.is_file():
-            blob = json.loads(fgo_file.read_text(encoding="utf-8"))
-            if isinstance(blob, dict) and blob.get("installed"):
-                return True
-    except (OSError, ValueError):
-        pass
     return False
 
 

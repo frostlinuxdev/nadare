@@ -41,6 +41,7 @@ from ..core import (
     monitors,
     paths,
     process,
+    protoncmd,
     railrepo,
     runtimewatch,
     sevenzip,
@@ -1557,6 +1558,7 @@ class NikkeBackend(LauncherBackend):
             sail, extra_env=extra_env, sandboxed=self.secure_mode_enabled()
         )
         process.apply_first_frame_env(env)  # the game command, not the sign-in helper
+        argv = protoncmd.as_game(argv, env)  # its protonfixes run in the Sandbox too (#2380)
         argv, env = self._secure_wrap(argv, env)  # the game, like a launcher launch
         try:
             # After the wrap, so a Sandbox that was skipped records the unsandboxed game it is.

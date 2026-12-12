@@ -21,6 +21,9 @@ from nadare.core import (
     webview2,
     winereg,
 )
+from nadare.core import (
+    sandbox as core_sandbox,
+)
 from tests._backend_helpers import make_context, write_exe
 
 # ---------------------------------------------------------------------------
@@ -542,3 +545,54 @@ def test_strinova_refuses_symlinked_drive_c_and_nested_subdir_2321(
     with pytest.raises(strinova_launcher.StrinovaLauncherError):
         strinova_launcher._copy_payload(src, dest)
     assert list(outside.iterdir()) == []
+
+
+# ---------------------------------------------------------------------------
+# #2357: prefix tools start no link relay inside the Sandbox (mutant M10)
+# ---------------------------------------------------------------------------
+
+
+def _prefix_tool_backend(tmp_path: Path, monkeypatch):
+    backend = direct.MongilBackend(make_context(tmp_path, "direct-mongil", {"secure_mode": True}))
+    backend.prefix().mkdir(parents=True, exist_ok=True)
+    relays: list[object] = []
+    monkeypatch.setattr(
+        backend, "_start_link_relay", lambda *a, **kw: relays.append(a) or tmp_path / "pipe"
+    )
+    return backend, relays
+
+
+def test_wrap_prefix_run_starts_no_link_relay_bwrap_2357(tmp_path: Path, monkeypatch) -> None:
+    backend, relays = _prefix_tool_backend(tmp_path, monkeypatch)
+    fake_bwrap = write_exe(tmp_path / "bin" / "bwrap")
+    monkeypatch.setattr(core_sandbox, "in_flatpak", lambda: False)
+    monkeypatch.setattr(
+        gamesandbox, "locate", lambda: gamesandbox.Located(str(fake_bwrap), found=True)
+    )
+    seen: list[dict] = []
+    monkeypatch.setattr(
+        gamesandbox, "wrap", lambda argv, env, **kw: seen.append(kw) or (["bwrap", *argv], env)
+    )
+
+    backend._wrap_prefix_run(["/usr/bin/wine", "regedit"], {}, ["regedit"])
+
+    assert relays == []
+    assert seen and seen[0]["link_pipe"] is None
+
+
+def test_wrap_prefix_run_starts_no_link_relay_flatpak_2357(tmp_path: Path, monkeypatch) -> None:
+    backend, relays = _prefix_tool_backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(core_sandbox, "in_flatpak", lambda: True)
+    monkeypatch.setattr(gamesandbox, "_flatpak_spawn", lambda: "/usr/bin/flatpak-spawn")
+    monkeypatch.setattr(backend, "_steam_runtime_tree", lambda argv, thing: None)
+    seen: list[dict] = []
+    monkeypatch.setattr(
+        gamesandbox,
+        "wrap_flatpak",
+        lambda argv, env, **kw: seen.append(kw) or (["flatpak-spawn", *argv], env),
+    )
+
+    backend._wrap_prefix_run(["/usr/bin/wine", "regedit"], {}, ["regedit"])
+
+    assert relays == []
+    assert seen and seen[0]["link_pipe"] is None

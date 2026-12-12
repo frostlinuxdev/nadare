@@ -71,7 +71,7 @@ def test_nobody_writes_their_own_running_check():
     }
     offenders = []
     for path in SRC.rglob("*.py"):
-        if path in allowed or "fgo" in path.parts:
+        if path in allowed:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):

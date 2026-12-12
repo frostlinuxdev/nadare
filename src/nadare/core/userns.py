@@ -68,7 +68,7 @@ def restricted(path: str = SYSCTL_PATH) -> bool:
     return value == "1"
 
 
-def _srt_bwrap_paths() -> list[str]:
+def srt_bwrap_paths() -> list[str]:
     """Return the Steam Runtime bwrap copies already downloaded, newest first.
 
     Search Nadare's owned runtime and both shared locations used by older/system umu.

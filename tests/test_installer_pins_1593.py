@@ -3,7 +3,7 @@
 
 A publisher installer Nadare downloads and runs is either pinned by a block pin the index
 publishes (NIKKE's miniloader, Endfield's launcher installer) or by a sha256 in this build
-(the lepton-fgo tarball, NTE's and Tower of Fantasy's launchers, the VC++ and WebView2
+(NTE's and Tower of Fantasy's launchers, the VC++ and WebView2
 redistributables). A missing
 or malformed pin is refused before a single byte is requested. A URL the user typed in the
 profile is not an index entry and keeps working without one.
@@ -19,8 +19,6 @@ import pytest
 from _backend_helpers import make_context
 
 from nadare.backends import launcher
-from nadare.backends.fgo import installer as fgo_installer
-from nadare.backends.fgo import lepton
 from nadare.core import (
     archivepins,
     download,
@@ -208,16 +206,6 @@ def test_tof_refuses_a_malformed_pin_before_download(tmp_path, monkeypatch, sha)
     assert calls == []
 
 
-@pytest.mark.parametrize("sha", ["", "not-a-hash", "a" * 63, "g" * 64])
-def test_fgo_refuses_a_malformed_pin_before_download(tmp_path, sha):
-    calls = []
-    pin = fgo_installer.InstallerPin("1.0", "lepton-fgo-1.0.tar.zst", sha)
-    adapter = lepton.LeptonFgo(prefix=tmp_path / "prefix", repo=None)
-    with pytest.raises(lepton.LeptonError, match="no valid checksum"):
-        fgo_installer.ensure_installer(adapter, pin=pin, fetch=lambda *a: calls.append(a))
-    assert calls == []
-
-
 def test_every_shipped_index_pinned_installer_refuses_without_its_pin(
     tmp_path, monkeypatch
 ):
@@ -230,6 +218,8 @@ def test_every_shipped_index_pinned_installer_refuses_without_its_pin(
 
     index_tags = []
     for kind, title, *_ in storecatalog._catalog_rows():
+        if kind == "fgo":  # The disabled Store card has no installer.
+            continue
         cls = core_backends.get("steam" if kind.startswith("steam-") else kind)
         if cls is None:
             continue
@@ -265,7 +255,6 @@ def test_every_shipped_index_pinned_installer_refuses_without_its_pin(
     assert endfield_shim.INSTALLER_PIN_TAG in index_tags
 
     for digest in (
-        fgo_installer.PIN.sha256,
         nte_launcher.INSTALLER_SHA256,
         nte_launcher.TOF_INSTALLER_SHA256,
         strinova_launcher.INSTALLER_SHA256,
@@ -273,5 +262,3 @@ def test_every_shipped_index_pinned_installer_refuses_without_its_pin(
         webview2.PINNED_SHA256,
     ):
         assert digest and SHA.fullmatch(digest.lower())
-
-

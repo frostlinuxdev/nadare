@@ -182,7 +182,7 @@ def test_gui_task_passes_its_config_path(tmp_path: Path, monkeypatch) -> None:
         return "ok"
 
     monkeypatch.setattr("nadare.core.report.build_report", fake)
-    monkeypatch.setattr("nadare.app._doctor_text", lambda _c: "")
+    monkeypatch.setattr("nadare.doctor.doctor_text", lambda _c: "")
     task = support_report.ReportTask({}, "g", tmp_path / "c.json")
     task.run()
     assert seen["config_path"] == tmp_path / "c.json"

@@ -119,7 +119,7 @@ def _answers(cfg: Config, name: str, text: _Text) -> dict[str, Any]:
                 "relink_inside_other": _call(relink._inside_other, cfg.profiles, PROBE, resolved),
             }
         out[f"q4_{key}"] = {
-            "removal_shared_with": _call(removal._shared_with, cfg.profiles, PROBE, resolved),
+            "removal_shared_with": _call(removal.shared_with, cfg.profiles, PROBE, resolved),
             "libraries_used_folders": _call(
                 lambda r=resolved: r in libraries._used_folders(cfg.profiles)
             ),

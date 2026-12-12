@@ -23,8 +23,7 @@ from nadare.gui.settings import SettingsPage
 DOC = Path(__file__).resolve().parents[1] / "docs" / "CONFIG-ONLY-OPTIONS.md"
 EXPECTED = {
     "installer_url", "installer_sha256", "installer_args", "manifest_index", "manifest_file",
-    "media_file", "kuro_token", "repo", "mode", "size", "release", "data_dir", "logs_dir",
-    "desktop_dir", "cache", "adopt", "force_update", "purge_cache", "uninstall_all",
+    "media_file", "kuro_token",
     "wine_binary", "umu_binary", "sandbox_share_pid", "sandbox_host_tmp", "stop_grace_seconds",
     "sandbox_read_only", "sandbox_bind", "sandbox_symlinks", "sandbox_tmpfs",
 }  # fmt: skip

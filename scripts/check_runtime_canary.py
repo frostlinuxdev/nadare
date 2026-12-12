@@ -131,7 +131,7 @@ def _fetch_appid(family: str, tag: str) -> int | None:
     spec = runners.RUNNERS[family]
     rel = runners._release(spec, tag)  # noqa: SLF001
     url = str(rel["tar"].get("browser_download_url") or "")
-    if not runners._github_asset_host_allowed(url):  # noqa: SLF001
+    if not runners.github_asset_host_allowed(url):
         raise ValueError(f"untrusted download host: {url}")
     request = urllib.request.Request(url, headers={"User-Agent": "nadare-runtime-canary"})
     with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310 - host checked

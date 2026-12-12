@@ -24,7 +24,6 @@ from nadare.core.backends import BackendError
 NO_PREFIX_KINDS = {
     "steam": "Steam starts the game; Nadare only asks it to",
     "script": "the user's own script decides how it runs",
-    "fgo-lepton": "an Android container, not Wine",
     "native-osu": "the game's own Linux AppImage runs on the host, not Wine",
 }
 

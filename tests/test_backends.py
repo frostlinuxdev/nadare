@@ -272,7 +272,6 @@ def test_supports_login_reports_capabilities_safely() -> None:
     from nadare.core.backends import supports_login
 
     assert supports_login("stove-czn") is True
-    assert supports_login("fgo-lepton") is False
     assert supports_login("arknights-yostar") is False
     assert supports_login("stellasora-yostar") is False
     assert supports_login("wine") is False
@@ -292,7 +291,6 @@ def test_kinds_are_sorted_and_unique() -> None:
     # The builtin registry advertises these kinds even before import succeeds.
     for builtin in (
         "stove-czn",
-        "fgo-lepton",
         "wine",
         "steam",
         "script",
@@ -328,16 +326,6 @@ def test_a_builtin_that_fails_to_import_says_why_and_warns_once(monkeypatch, cap
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1
     assert "broken-kind" in warnings[0].getMessage()
-
-
-def test_a_deliberately_omitted_kind_does_not_warn(monkeypatch, caplog):
-    monkeypatch.setitem(backends._BUILTINS, "fgo-lepton", "nadare_no_such_module:Thing")
-    monkeypatch.setattr(backends, "_FAILED_IMPORTS", {})
-    with backends._REGISTRY_LOCK:
-        monkeypatch.delitem(backends._REGISTRY, "fgo-lepton", raising=False)
-    with caplog.at_level("WARNING", logger=backends.log.name):
-        assert not backends.is_available("fgo-lepton")
-    assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
 
 def test_a_non_string_kind_is_a_backend_error_not_a_type_error():

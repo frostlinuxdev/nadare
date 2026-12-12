@@ -36,6 +36,7 @@ def test_the_game_page_has_a_more_menu_with_move_and_remove(qapp):
         "Move game…",
         "Uninstall or remove…",
         "Add to app menu",
+        "Add to desktop",
         "Add to Steam",
     ]
     view.deleteLater()

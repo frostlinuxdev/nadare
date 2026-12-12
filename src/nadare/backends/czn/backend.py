@@ -687,9 +687,9 @@ class CznBackend(
         prefixguard.require_owned(self.prefix())
         # Only this game's folder is restored, so another profile's game in the same prefix
         # would be left in the backup (#919).
-        from ...core.removal import _shared_with
+        from ...core.removal import shared_with
 
-        other = _shared_with(self.ctx.config.profiles, self.ctx.name, self.prefix().resolve())
+        other = shared_with(self.ctx.config.profiles, self.ctx.name, self.prefix().resolve())
         if other:
             raise BackendError(
                 f"refusing to rebuild {self.prefix()}: it is shared with profile {other!r}"

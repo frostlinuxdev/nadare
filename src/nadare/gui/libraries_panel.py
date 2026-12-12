@@ -242,8 +242,7 @@ class LibrariesPanel(QWidget):
     def _snapshot(self) -> Config:
         """A private copy of the settings for a scan on another thread."""
         assert self._config is not None
-        with self._config.locked():
-            return Config(path=self._config.path, data=copy.deepcopy(self._config.data))
+        return self._config.snapshot()
 
     def find_games_later(self, roots: list[Path] | None = None, *, quiet: bool = False) -> None:
         """Look through the libraries on a worker thread, then offer what was found.

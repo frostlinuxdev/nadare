@@ -319,8 +319,7 @@ class SidebarGames(QWidget):
             and status is not None
             and display_state(status).strip().lower() == "not_installed"
             and not _updatable(status)
-            # A running game is never hidden, whatever its state word says (FGO's adapter can
-            # report not_installed while its process runs; #1207 b231).
+            # Keep running games visible even with a stale install state.
             and not _running(status)
         )
 

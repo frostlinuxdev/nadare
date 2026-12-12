@@ -39,13 +39,7 @@ def test_extension_names_follow_flathub():
     assert flatpakgl.extension_name("550.54.14") == "nvidia-550-54-14"
 
 
-def _root(
-    tmp_path: Path, *, nvidia: str | None, gl64: list[str], gl32: list[str], compat: bool = True
-) -> Path:
-    if compat:  # Compat.i386 is mounted at the app's lib/i386-linux-gnu
-        marker = tmp_path / "app" / "lib" / "i386-linux-gnu" / "libc.so.6"
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_bytes(b"")
+def _root(tmp_path: Path, *, nvidia: str | None, gl64: list[str], gl32: list[str] = ()) -> Path:
     if nvidia is not None:
         p = tmp_path / "proc" / "driver" / "nvidia" / "version"
         p.parent.mkdir(parents=True)
@@ -58,12 +52,7 @@ def _root(
 
 
 def test_a_matching_nvidia_setup_is_fine(tmp_path):
-    root = _root(
-        tmp_path,
-        nvidia=OPEN,
-        gl64=["default", "nvidia-615-78-08"],
-        gl32=["default", "nvidia-615-78-08"],
-    )
+    root = _root(tmp_path, nvidia=OPEN, gl64=["default", "nvidia-615-78-08"])
     result = flatpakgl.check(root)
     assert result.ok
     assert "615.78.08" in result.summary
@@ -71,19 +60,11 @@ def test_a_matching_nvidia_setup_is_fine(tmp_path):
 
 def test_a_driver_newer_than_its_flatpak_package_is_reported_with_the_fix(tmp_path):
     """The rolling-release case: the host updated to 615, the Flatpak still has 610."""
-    root = _root(
-        tmp_path,
-        nvidia=OPEN,
-        gl64=["default", "nvidia-610-10-01"],
-        gl32=["default", "nvidia-610-10-01"],
-    )
+    root = _root(tmp_path, nvidia=OPEN, gl64=["default", "nvidia-610-10-01"])
     result = flatpakgl.check(root)
     assert not result.ok
     assert "615.78.08" in result.summary
-    assert result.fix == (
-        "flatpak install flathub org.freedesktop.Platform.GL.nvidia-615-78-08 "
-        "org.freedesktop.Platform.GL32.nvidia-615-78-08"
-    )
+    assert result.fix == "flatpak install flathub org.freedesktop.Platform.GL.nvidia-615-78-08"
     # Most users are not terminal people: the words say what to press, never "use the
     # AppImage" (not a fix) and never a command.
     assert "AppImage" not in result.summary
@@ -92,25 +73,33 @@ def test_a_driver_newer_than_its_flatpak_package_is_reported_with_the_fix(tmp_pa
     assert "Flathub" in result.summary  # a brand-new driver: Flathub adds it soon
 
 
-def test_a_missing_32_bit_nvidia_package_alone_is_reported(tmp_path):
-    root = _root(tmp_path, nvidia=OPEN, gl64=["default", "nvidia-615-78-08"], gl32=["default"])
-    result = flatpakgl.check(root)
-    assert not result.ok
-    assert "32-bit" in result.summary
-    assert result.fix == "flatpak install flathub org.freedesktop.Platform.GL32.nvidia-615-78-08"
+# ---------------------------------------------------------------------------
+# 32-bit packages are no longer checked (#2400): Proton runs 32-bit programs in WoW64 mode
+# ---------------------------------------------------------------------------
+def test_a_missing_32_bit_nvidia_package_is_not_a_problem(tmp_path):
+    root = _root(tmp_path, nvidia=OPEN, gl64=["default", "nvidia-615-78-08"], gl32=[])
+    assert flatpakgl.check(root).ok
 
 
-def test_mesa_needs_the_32_bit_default_package(tmp_path):
+def test_mesa_needs_no_32_bit_package(tmp_path):
     root = _root(tmp_path, nvidia=None, gl64=["default"], gl32=[])
     result = flatpakgl.check(root)
-    assert not result.ok
-    assert "32-bit" in result.summary
-    assert result.fix == "flatpak install flathub org.freedesktop.Platform.GL32.default//26.08"
+    assert result.ok
+    assert result.refs == ()
 
 
-def test_a_complete_mesa_setup_is_fine(tmp_path):
-    root = _root(tmp_path, nvidia=None, gl64=["default"], gl32=["default"])
+def test_missing_32_bit_system_libraries_are_not_a_problem(tmp_path):
+    # No Compat.i386 (no app/lib/i386-linux-gnu/libc.so.6) at all.
+    root = _root(tmp_path, nvidia=OPEN, gl64=["nvidia-615-78-08"])
     assert flatpakgl.check(root).ok
+
+
+def test_only_the_64_bit_package_is_ever_suggested(tmp_path):
+    root = _root(tmp_path, nvidia=OPEN, gl64=["default"])
+    result = flatpakgl.check(root)
+    assert result.refs == ("org.freedesktop.Platform.GL.nvidia-615-78-08",)
+    assert "32-bit" not in result.summary
+    assert "will not start" in result.summary
 
 
 def test_outside_the_flatpak_nothing_is_checked(tmp_path, monkeypatch):
@@ -120,7 +109,7 @@ def test_outside_the_flatpak_nothing_is_checked(tmp_path, monkeypatch):
 
 def test_inside_the_flatpak_a_problem_is_returned(tmp_path, monkeypatch):
     monkeypatch.setattr(flatpakgl.sandbox, "in_flatpak", lambda: True)
-    root = _root(tmp_path, nvidia=OPEN, gl64=["default"], gl32=["default"])
+    root = _root(tmp_path, nvidia=OPEN, gl64=["default"])
     monkeypatch.setattr(flatpakgl, "ROOT", root)
     found = flatpakgl.problem()
     assert found is not None and not found.ok
@@ -183,67 +172,8 @@ def test_no_banner_when_all_is_well(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Compat.i386, and Nadare installing what is missing itself
+# Nadare installing what is missing itself
 # ---------------------------------------------------------------------------
-def test_missing_32_bit_system_libraries_are_reported(tmp_path):
-    root = _root(tmp_path, nvidia=None, gl64=["default"], gl32=["default"], compat=False)
-    result = flatpakgl.check(root)
-    assert not result.ok and "32-bit" in result.summary
-    assert result.refs == ("org.freedesktop.Platform.Compat.i386//26.08",)
-    assert result.fix == "flatpak install flathub org.freedesktop.Platform.Compat.i386//26.08"
-
-
-def test_everything_missing_is_listed_once(tmp_path):
-    root = _root(tmp_path, nvidia=OPEN, gl64=["default"], gl32=[], compat=False)
-    result = flatpakgl.check(root)
-    assert result.refs == (
-        "org.freedesktop.Platform.Compat.i386//26.08",
-        "org.freedesktop.Platform.GL.nvidia-615-78-08",
-        "org.freedesktop.Platform.GL32.nvidia-615-78-08",
-    )
-    assert result.fix == "flatpak install flathub " + " ".join(result.refs)
-
-
-def _sentences(summary: str) -> list[str]:
-    return [s for s in summary.split(". ") if "missing" in s]
-
-
-def test_mesa_missing_32_bit_libraries_and_package_is_said_once(tmp_path):
-    # A video take on Ubuntu 26.04 (11-28) showed the banner say the 32-bit problem twice:
-    # "32-bit system libraries are missing..." and then "32-bit graphics package is missing...".
-    root = _root(tmp_path, nvidia=None, gl64=["default"], gl32=[], compat=False)
-    result = flatpakgl.check(root)
-    assert not result.ok
-    assert len(_sentences(result.summary)) == 1, result.summary
-    assert "32-bit system libraries and 32-bit graphics package" in result.summary
-    assert result.refs == (
-        "org.freedesktop.Platform.Compat.i386//26.08",
-        "org.freedesktop.Platform.GL32.default//26.08",
-    )
-
-
-def test_nvidia_missing_32_bit_libraries_and_package_is_said_once(tmp_path):
-    root = _root(tmp_path, nvidia=OPEN, gl64=["nvidia-615-78-08"], gl32=[], compat=False)
-    result = flatpakgl.check(root)
-    assert not result.ok
-    assert len(_sentences(result.summary)) == 1, result.summary
-    assert "615.78.08" in result.summary
-    assert "Press Install" in result.summary
-    assert result.refs == (
-        "org.freedesktop.Platform.Compat.i386//26.08",
-        "org.freedesktop.Platform.GL32.nvidia-615-78-08",
-    )
-
-
-def test_nvidia_refs_match_the_fix_command(tmp_path):
-    root = _root(tmp_path, nvidia=OPEN, gl64=["default"], gl32=["default"])
-    result = flatpakgl.check(root)
-    assert result.refs == (
-        "org.freedesktop.Platform.GL.nvidia-615-78-08",
-        "org.freedesktop.Platform.GL32.nvidia-615-78-08",
-    )
-
-
 class _Run:
     def __init__(self, codes=(0, 0), raise_on=None):
         self.calls: list[list[str]] = []
@@ -464,17 +394,3 @@ def test_a_failed_install_offers_to_try_again_not_a_command(window):
     win._graphics_install_finished(False, "The packages could not be installed: ...")
     assert win.graphics_banner.action_button.text() == "Try again"
     assert win._graphics_refs == ("x",)  # kept, so Try again installs the same packages
-
-
-def test_the_suggested_refs_use_the_manifest_runtime_version():
-    """The suggested install commands name the manifest's runtime branch (#2309)."""
-    yaml = pytest.importorskip("yaml")
-    manifest_path = (
-        Path(__file__).resolve().parents[1]
-        / "packaging"
-        / "flatpak"
-        / "io.github.frostlinuxdev.Nadare.yml"
-    )
-    manifest = yaml.safe_load(manifest_path.read_text())
-    assert flatpakgl.RUNTIME_BRANCH == manifest["runtime-version"]
-    assert manifest["runtime-version"] == "26.08"

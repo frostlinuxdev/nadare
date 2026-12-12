@@ -413,6 +413,8 @@ QPushButton#Primary:focus {{ border: 1px solid {TEXT}; }}
 QPushButton#Danger:focus {{ border: 1px solid #ffb3b3; }}
 /* Over the hero art a see-through button reads as part of the picture (user sim r2v 015):
    give the hero's buttons a dark backing, disabled ones too. */
+/* The meta line sits on a dark backing over the art (#2427): the page greys are too dim there. */
+QFrame#Hero QLabel#Muted, QFrame#Hero QLabel#Dim {{ color: #b4bccb; }}
 QFrame#Hero QPushButton#GhostButton {{
     background: rgba(10, 14, 22, 0.82);
     border-color: rgba(255, 255, 255, 0.16);
@@ -445,10 +447,11 @@ QPushButton#StopButton:hover {{
 QPushButton#StopButton:focus {{ border: 1px solid {TEXT}; }}
 QPushButton#StopButton:disabled {{ color: {DISABLED_TEXT}; border-color: {LINE_SOFT}; }}
 /* A running game: a state, not an action. Not greyed out when disabled. */
+/* Solid, so PLAYING reads on the brightest key art (#2427). */
 QPushButton#Playing, QPushButton#Playing:disabled {{
-    background: rgba(61, 139, 253, 0.14);
-    border: 1px solid rgba(61, 139, 253, 0.38);
-    color: {ACCENT};
+    background: #0e1f36;
+    border: 1px solid {ACCENT};
+    color: {ACCENT_HI};
     border-radius: 10px;
     padding: 15px;
     font-size: 15px;

@@ -1133,7 +1133,7 @@ def ensure_pinned(
     return found
 
 
-def _github_asset_host_allowed(url: str) -> bool:
+def github_asset_host_allowed(url: str) -> bool:
     """True when ``url`` is an ``https`` GitHub-controlled asset location.
 
     Used as the per-hop ``redirect_allowed`` callback so the ``.sha512sum``
@@ -1154,11 +1154,11 @@ def _published_sha512(sum_asset: Mapping[str, Any], *, cancel: Cancel | None = N
     # The sum URL comes from the same JSON as the artifact, so pin it to a
     # GitHub-controlled host rather than trusting an arbitrary redirect target (L6);
     # every redirect hop must stay on that host too (NV-2).
-    if not _github_asset_host_allowed(url):
+    if not github_asset_host_allowed(url):
         raise RunnerError(f"refusing .sha512sum from untrusted host: {url}")
     try:
         text = download.http_get(
-            url, timeout=30, redirect_allowed=_github_asset_host_allowed, cancel=cancel
+            url, timeout=30, redirect_allowed=github_asset_host_allowed, cancel=cancel
         ).decode("utf-8", "replace")
     except _FETCH_ERRORS as exc:
         raise RunnerError(f"cannot fetch .sha512sum: {exc}") from exc
@@ -1241,7 +1241,7 @@ def install(
     # The artifact URL comes from the same untrusted JSON as the checksum, so
     # pin its host too rather than trusting an arbitrary redirect target (NV-2).
     tar_url = str(tar.get("browser_download_url") or "")
-    if not _github_asset_host_allowed(tar_url):
+    if not github_asset_host_allowed(tar_url):
         raise RunnerError(f"refusing runner tarball from untrusted host: {tar_url}")
 
     # Two installs of the same runner must not share (and unlink) one cache file:
@@ -1267,7 +1267,7 @@ def install(
             headers={"Accept": "application/octet-stream"},
             emit=say,
             cancel=cancel,
-            redirect_allowed=_github_asset_host_allowed,
+            redirect_allowed=github_asset_host_allowed,
         )
 
         try:

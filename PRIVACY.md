@@ -22,10 +22,9 @@ Turn them off in *Settings → Nadare (all games)*: *Check for launcher and game
 | get a Proton, GE or DW runner, or let Nadare set up umu-run | GitHub Releases (`github.com` and its download hosts) | a pinned, checksummed build; also fetched in the background at start when the update check is on. |
 | launch with umu-run for the first time | Valve (`repo.steampowered.com`) | umu-run's download of the Steam Runtime. |
 | need cover art (first view, or `fetch-art`) | the project's curated list, then publisher pages, the Steam store and CDN (`store.steampowered.com`, `steamstatic.com`), SteamGridDB (`steamgriddb.com`, with your own API key) and AniList (`anilist.co`) | the game's title or Steam app id. |
-| use the Flatpak build and fix missing graphics or 32-bit packages | Flathub (`flathub.org`) | the usual Flatpak install requests. |
+| install a missing Flatpak graphics driver | Flathub (`flathub.org`) | the usual Flatpak install requests. |
 | apply an optional translation patch (Azur Promilia: CPDD or torikushiii) | the author's GitHub release page (`github.com`), and `api.nuget.org` for `d3dcompiler_47.dll` when the game has none in its files or cache | the tool, checked against the release's checksums; the DLL is about 2 MB, checked against a pinned size and SHA-256. |
 | run `nadare doctor --tls` | `we-have-a-problem.com` | two test connections a correct certificate store must reject. |
-| install, update or play Fate/Grand Order | whatever `lepton-fgo`'s `install.sh` and CLIs contact: upstream sources, the FGO manifest and APKs, the NVIDIA/Venus stack | Nadare adds no requests. |
 
 Nadare runs a patch tool only after you agree, and without network access when the Sandbox can run here. A patch tool is closed-source software by someone else; Nadare does not vouch for it.
 
@@ -51,7 +50,6 @@ Links Nadare only opens in your browser when you click them — the community Di
 - **osu!**: `ppy.sh` (osu! itself, after launch; Nadare only downloads the AppImage from GitHub)
 - **Heaven Burns Red (EN), Azur Promilia (JP), Arknights, Stella Sora**: `yo-star.com`, `arknights.global`, `stellasora.global`
 - **NIKKE**: `nikke-en.com`, `playerinfinite.com`, `jupiterlauncher.com`
-- **Fate/Grand Order (NA)**: `fate-go.us`
 - **Silver Palace**: `elementagames.com`, `silverpalacegame.com` (the publisher's CDN: Nadare downloads the game files from there)
 
 Nadare does not read other launchers' cookies or saved logins.
@@ -60,7 +58,7 @@ Nadare does not read other launchers' cookies or saved logins.
 
 - Nadare collects no passwords. The one-click window (today Mongil, through Netmarble) shows the publisher's own page, so your password goes to them. A sign-in that moves to your browser comes back over `127.0.0.1`; the browser may ask to allow that.
 - The window needs a web engine; where the system has none (Steam Deck, the Flatpak), Nadare offers to download one once from the project's GitHub release, pinned and checksummed.
-- CZN's sign-in shows a QR code you scan with the STOVE mobile app; FGO's login belongs to the game.
+- CZN's sign-in shows a QR code you scan with the STOVE mobile app.
 - **Remember me** keeps a per-profile token in the system keyring (`nadare-launcher`, `token:<profile>`) when `keyring` and a backend exist. There is no plaintext fallback: without a usable keyring the token stays in memory for the session, and `NADARE_NO_KEYRING=1` turns remembering off.
 - CZN's refresh token is keyring-only; `czn_auth.json` holds non-secret state, and `session.json` is `0600`, next to the stub, and removed when the game exits. See [docs/ACCOUNT-SAFETY.md](docs/ACCOUNT-SAFETY.md).
 - Tokens never reach the log — `core/events.py` masks them before the log file, the CLI or the GUI — and are never written to `config.json`.
@@ -89,8 +87,6 @@ Nadare follows the XDG base directories, under `nadare` (an unstable build uses 
 
 `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` are respected; nothing is hard-coded to `~`. A Steam shortcut you ask Nadare to make is written into Steam's own userdata folder.
 
-`lepton-fgo` keeps its own data (by default `~/.local/share/lepton-nv`) and config; consult its docs. Nadare does not copy it.
-
 ## Deleting your data
 
 ```sh
@@ -99,7 +95,7 @@ rm -rf ~/.local/share/nadare ~/.config/nadare ~/.local/state/nadare ~/.cache/nad
 
 Clear keyring tokens with `secret-tool clear service nadare-launcher token:<profile>`, or remove the `nadare-launcher` service in your credential manager. Current versions never read or write `~/.config/nadare/secrets.json`; a leftover copy from an older beta can be deleted.
 
-Game files installed by a tool (FGO's APKs and assets, the CZN game tree) belong to that tool; see Uninstall in [README.md](README.md).
+Game files installed by a tool (such as the CZN game tree) belong to that tool; see Uninstall in [README.md](README.md).
 
 ## Reporting
 

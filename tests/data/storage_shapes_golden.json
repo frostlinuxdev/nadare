@@ -45,37 +45,6 @@
    "q8_folders_missing": [],
    "q8_has_game_folders": true
   },
-  "FGO": {
-   "q1_gamefinder_recorded_game": "{HOME}/.local/share",
-   "q1_gamefolders_placement": {
-    "folder": "{HOME}/.local/share/lepton-nv",
-    "library": null,
-    "made_by_nadare": false,
-    "stray": {}
-   },
-   "q1_libraries_game_folder": null,
-   "q1_relink_managed_home": null,
-   "q1_removal_wrapper_folders": [],
-   "q2_removal_removable_trees": [
-    {
-     "key": "prefix",
-     "path": "{HOME}/.local/share/lepton-nv",
-     "reason": "Nadare did not create this folder, so it will not delete it (remove it yourself if you want it gone)",
-     "safe": false
-    }
-   ],
-   "q4_prefix": {
-    "gamefinder_used_by_other": true,
-    "libraries_used_folders": true,
-    "prefixguard_unsafe_reason": "already used by FGO",
-    "relink_inside_other": "FGO",
-    "removal_shared_with": "FGO"
-   },
-   "q5_library_of_folder": null,
-   "q5_library_of_game_dir": null,
-   "q8_folders_missing": [],
-   "q8_has_game_folders": true
-  },
   "STELLASORA": {
    "q1_gamefinder_recorded_game": "{MNT}/Games/Stella Sora/YostarGames",
    "q1_gamefolders_placement": {

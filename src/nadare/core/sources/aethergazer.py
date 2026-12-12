@@ -12,13 +12,20 @@ from .. import directdl
 from ..directdl import require_https
 from . import Fetch, default_fetch, ungzip
 
-API_URL = (
-    "https://us-api.yongshigame.com/game-website-server/pass/sdk/"
-    "get_update_version?gameId=1"
-)
+API_URL = "https://us-api.yongshigame.com/game-website-server/pass/sdk/get_update_version?gameId=1"
 _MD5 = re.compile(r"([0-9A-Fa-f]{32})\.zip$", re.IGNORECASE)
 
 
+def _size(info: dict, key: str) -> int | None:
+    """A positive byte count from the update info, else ``None`` (not stated)."""
+    value = info.get(key)
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
 
 
 def resolve(fetch: Fetch | None = None) -> directdl.Plan:
@@ -47,10 +54,16 @@ def resolve(fetch: Fetch | None = None) -> directdl.Plan:
     if md5 is None:
         raise directdl.DirectError("update file name has no md5")
 
-    source = directdl.RemoteFile(path=name, url=url, md5=md5)
+    # Both sizes are 0 in the API today (2026-12): 0 means not stated (#2374).
+    source = directdl.RemoteFile(path=name, url=url, md5=md5, size=_size(info, "zipFileSize"))
     # The zip is named after the version and its MD5: one "client" across versions (#967).
     archive = directdl.Archive(
-        name=name, source=source, unwrap=("zip",), stream=True, slot="client"
+        name=name,
+        source=source,
+        unwrap=("zip",),
+        stream=True,
+        slot="client",
+        installed_size=_size(info, "unzipFileSize") or 0,
     )
     return directdl.Plan(
         game_tag="aethergazer",

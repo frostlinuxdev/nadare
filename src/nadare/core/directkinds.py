@@ -243,7 +243,6 @@ NATIVE_BACKENDS: dict[str, str] = {
 #: All builtin targets. Storage identity never depends on importing these modules.
 BUILTIN_BACKENDS: dict[str, str] = {
     "stove-czn": "nadare.backends.czn.backend:CznBackend",
-    "fgo-lepton": "nadare.backends.fgo.backend:FgoLeptonBackend",
     "wine": "nadare.backends.wine:WineBackend",
     "steam": "nadare.backends.steam:SteamBackend",
     "script": "nadare.backends.script:ScriptBackend",
@@ -257,12 +256,10 @@ BUILTIN_BACKENDS: dict[str, str] = {
 
 #: Each generic profile is a different game; any number of profiles is allowed.
 UNLIMITED_KINDS = frozenset({"wine", "script", "steam"})
-#: Builds may deliberately omit these implementations (doctor reports this separately).
-OPTIONAL_KINDS = frozenset({"fgo-lepton"})
 
 StorageClass = Literal["catalog", "generic"]
 
-# Broader than the Store's CATALOG_KINDS: older CZN/FGO/Yostar kinds and registered
+# Broader than the Store's CATALOG_KINDS: older CZN/Yostar kinds and registered
 # custom games have always used catalog storage too.
 _STORAGE_CLASSES: dict[str, StorageClass] = {
     kind: "generic" if kind in UNLIMITED_KINDS else "catalog" for kind in BUILTIN_BACKENDS

@@ -26,9 +26,7 @@ from .directkinds import (
     tier_of,
 )
 
-CONTAINER_LABEL = "Android container"
-
-#: Older backends the Add Game wizard offers but ``directkinds`` does not list.
+#: Store rows outside ``directkinds``, including the unavailable FGO listing.
 _LEGACY_ROWS: tuple[tuple[str, str, str, str], ...] = (
     ("stove-czn", "Chaos Zero Nightmare", DIRECT_LABEL, TIER_VERIFIED),
     ("arknights-yostar", "Arknights", DIRECT_LABEL, TIER_VERIFIED),
@@ -40,7 +38,7 @@ _LEGACY_ROWS: tuple[tuple[str, str, str, str], ...] = (
         DIRECT_LABEL,
         TIER_EXPERIMENTAL,
     ),
-    ("fgo-lepton", "Fate/Grand Order", CONTAINER_LABEL, TIER_EXPERIMENTAL),
+    ("fgo", "Fate/Grand Order", "Not available yet", TIER_EXPERIMENTAL),
 )
 
 
@@ -61,6 +59,7 @@ class StoreEntry:
     group: str = ""
     #: What this build is, shown in the version picker (``""`` for a game with one build).
     variant: str = ""
+    available: bool = True
 
 
 #: Builds of one game that the catalog lists separately: kind -> (game, what this build is).
@@ -96,11 +95,9 @@ def _catalog_rows() -> list[tuple[str, str, str, str]]:
 def unavailable_games() -> list[tuple[str, str]]:
     """Catalog kinds this build could not load, as ``(kind, title)`` pairs.
 
-    A kind the build leaves out on purpose is not a fault: optional backends and
-    games hidden by ``NADARE_HIDE_HOYO`` are ignored, as are builtins outside the
-    store catalog.
+    A kind the build leaves out on purpose is not a fault: hidden games are skipped.
     """
-    unavailable = set(backends.unavailable()) - backends.OPTIONAL_KINDS - HELD_BACK_KINDS
+    unavailable = set(backends.unavailable()) - HELD_BACK_KINDS
     unavailable -= gated_off_kinds()
     if not hoyo_visible():
         unavailable -= HOYO_KINDS
@@ -140,6 +137,7 @@ def entries(
         result.append(
             StoreEntry(
                 kind=kind,
+                available=kind != "fgo",
                 title=title,
                 tier=game_tier,
                 tier_help=steamstore.TIER_HELP

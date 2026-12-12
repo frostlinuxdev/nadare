@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import threading
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import QTimer, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QApplication,
@@ -141,20 +141,22 @@ class UsernsDialog(QDialog):
     def _start_fix(self) -> None:
         self.fix_button.setEnabled(False)
         self.status.setText(_WAITING)
-        threading.Thread(target=self._run_fix, daemon=True).start()
+        # The thread gets only a plain list, never the dialog: if it held the last reference,
+        # the widget would be destroyed off the GUI thread (a segfault). A timer owned by the
+        # dialog picks the answer up on the GUI thread and dies with the dialog.
+        answer: list[tuple[bool, str]] = []
+        threading.Thread(target=_run_fix, args=(answer,), daemon=True).start()
+        timer = QTimer(self)
+        timer.setInterval(50)
+        timer.timeout.connect(lambda: self._collect_fix(answer, timer))
+        timer.start()
 
-    def _run_fix(self) -> None:
-        try:
-            ok, message = userns.install_profile()
-        except Exception:  # noqa: BLE001 - a background thread must never escape
-            ok = False
-            message = (
-                "Could not start the password prompt. Use Copy fix command instead."
-            )
-        try:
-            self.fixed.emit(ok, message)
-        except RuntimeError:
-            return  # the dialog closed while the prompt was open
+    def _collect_fix(self, answer: list[tuple[bool, str]], timer: QTimer) -> None:
+        if not answer:
+            return
+        timer.stop()
+        timer.deleteLater()
+        self.fixed.emit(*answer[0])
 
     def _on_fixed(self, ok: bool, message: str) -> None:
         if not ok:
@@ -177,3 +179,13 @@ class UsernsDialog(QDialog):
 
 
 __all__ = ["UsernsDialog"]
+
+
+def _run_fix(answer: list[tuple[bool, str]]) -> None:
+    """The password prompt, off the GUI thread. Touches no Qt object."""
+    try:
+        answer.append(userns.install_profile())
+    except Exception:  # noqa: BLE001 - a background thread must never escape
+        answer.append(
+            (False, "Could not start the password prompt. Use Copy fix command instead.")
+        )

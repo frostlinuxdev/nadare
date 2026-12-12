@@ -20,14 +20,11 @@ from pathlib import Path
 from ....core import (
     graphics,
     launchwait,
-    mangohud,
-    monitors,
     prefixguard,
     process,
     protoncmd,
     runlock,
     sandbox,
-    shadercache,
     vcredist,
 )
 from ....core import runners as core_runners
@@ -37,7 +34,6 @@ from ....core.backends import (
 )
 from ....core.events import Event
 from ...wine import ProcessQuery, scan_pids, stop_elsewhere, stop_runner_wineserver
-from .runner import DEFAULT_RUNNER
 from .shared import (
     UPDATE_MODULE,
     _profile_setting,
@@ -229,21 +225,25 @@ class LaunchingMixin:
             {"pass_env": _profile_setting(self.ctx.profile, "pass_env")}
         )
         env["WINEPREFIX"] = str(prefix)
-        env.update(graphics.renderer_env(self.ctx.profile, kind="proton", environ=env))
-        graphics.apply_env(env, self.ctx, report=self.info)
         # CZN is an OpenGL game whose render thread is CPU-bound under Wine. Driver-side
         # GL threading looked helpful on one AMD box (p99 ~140 -> ~50 ms) but the A/B was
         # not controlled, so it is opt-in: ``gl_threading: true`` in the profile.
-        if self.ctx.profile.get("gl_threading", False) is True:
-            env.setdefault("mesa_glthread", "true")  # Mesa (AMD/Intel/nouveau)
-            env.setdefault("__GL_THREADED_OPTIMIZATIONS", "1")  # NVIDIA proprietary
-        monitors.apply_env(env, self.ctx)
-        mangohud.apply_env(env, self.ctx, report=self.info)
-        shadercache.prepare(self.ctx.name, env, self.info, runner=proton)
+        gl_threading = (
+            {"mesa_glthread": "true", "__GL_THREADED_OPTIMIZATIONS": "1"}  # Mesa; NVIDIA
+            if self.ctx.profile.get("gl_threading", False) is True
+            else None
+        )
+        # The layers every Wine/Proton family shares (#2322 architecture 2).
+        protoncmd.layer_game_env(
+            env,
+            self.ctx,
+            kind="proton",
+            runner=proton,
+            info=self.info,
+            defaults=gl_threading,
+            extra_env=extra_env,
+        )
         profile_env = _profile_setting(self.ctx.profile, "extra_env")
-        if isinstance(profile_env, dict):
-            process.apply_extra_env(env, profile_env, reserved=process.LAUNCH_RESERVED_ENV)
-        process.apply_extra_env(env, extra_env, reserved=process.LAUNCH_RESERVED_ENV)
         # umu treats the prefix as Proton's compat-data dir and expects the
         # Wine prefix at <prefix>/pfx; a symlink pfx -> . lets one dir serve both.
         pfx = prefix / "pfx"
@@ -280,16 +280,16 @@ class LaunchingMixin:
             emit=self.ctx.emit,
             cancel=self.ctx.cancel,
         )
-        protoncmd.play_speedups(env, prefix, proton=True, info=self.info)
-        shadercache.log_caches(
-            self.ctx.name,
-            prefix,
+        return argv, protoncmd.finish_game_env(
             env,
-            lambda line: self.info(line),
+            self.ctx,
+            prefix,
+            kind="proton",
+            runner=proton,
+            backend_kind=getattr(self, "kind", None),
             sandboxed=sandboxed,
-        )
-        return argv, process.sanitize_game_env(
-            env, preserve=process.launchenv.explicit_names(self.ctx.profile, extra_env)
+            info=self.info,
+            extra_env=extra_env,
         )
 
     def _runner_note(self, proton: str | os.PathLike[str]) -> str:
@@ -351,14 +351,17 @@ class LaunchingMixin:
         # Keep the prefix inside the Sandbox when Sandbox is enabled (#2318).
         sandboxed = self.secure_mode_enabled()
         if sandboxed:
-            cmd, env = self._prefix_command(args, self._run_env, sandboxed=True)
-            cmd, env = self._wrap_prefix_run(cmd, env, args)
+            inner, inner_env = self._prefix_command(args, self._run_env, sandboxed=True)
+            cmd, env = self._wrap_prefix_run(inner, inner_env, args)
         else:
-            cmd, env = self._prefix_command(args, self._run_env)
+            inner, inner_env = cmd, env = self._prefix_command(args, self._run_env)
         cwd = self.game_dir() if self.game_dir().is_dir() else self.prefix()
         try:
             return self._stream(cmd, env, cwd=cwd)
         finally:
+            # A direct ``proton run`` returns before Wine is done (#2322 architecture 2); the
+            # wait looks for it in the command the Sandbox wrapper hides.
+            protoncmd.wait_for_direct_proton(inner, inner_env, self.info)
             if sandboxed:
                 self._cleanup_sandbox()
 
@@ -483,6 +486,7 @@ class LaunchingMixin:
             if proton:
                 self.info(self._runner_note(proton), **core_runners.launch_facts(proton))
             process.apply_first_frame_env(env)  # the game command, not vcredist/WebView2
+            full = protoncmd.as_game(full, env)  # protonfixes in the Sandbox too (#2380)
             # Set after _prefix_command: its env cleanup drops every CZN_* name, and
             # without this path the stub never logs, so the game never looks started.
             env["CZN_STUB_LOG"] = self._win(log)
@@ -571,7 +575,7 @@ class LaunchingMixin:
         """This profile's Proton, only if already installed: Stop never downloads one."""
         rid = core_runners.profile_runner_value(self.ctx.profile)
         if not rid or rid.lower() in ("wine", "system", "none"):
-            rid = DEFAULT_RUNNER
+            rid = self._default_family()
         try:
             if rid in core_runners.RUNNERS:
                 found = self._installed_pinned(rid)

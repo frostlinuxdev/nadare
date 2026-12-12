@@ -131,7 +131,14 @@ def test_removal_callbacks_ignore_closing_or_deleted_window_2268(window, monkeyp
     assert "alpha" in win.config.profiles
 
     win._closing = False
-    monkeypatch.setattr(removal_part.sip, "isdeleted", lambda _obj: True)
+    # Replace only removal.py's own `sip` name: patching PyQt6.sip.isdeleted itself makes conftest's
+    # QThread guard see every thread as deleted and skip the join; Qt then aborts on a busy host
+    # (#2268).
+    from PyQt6 import sip as real_sip
+
+    real_isdeleted = real_sip.isdeleted
+    monkeypatch.setattr(removal_part, "sip", SimpleNamespace(isdeleted=lambda _obj: True))
+    assert real_sip.isdeleted is real_isdeleted
     win._on_game_removed("alpha", SimpleNamespace(profile_kept=False, warnings=["w"]))
     win._on_remove_failed("alpha", "boom")
     assert dialogs == []

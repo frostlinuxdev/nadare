@@ -29,7 +29,6 @@ from ...core import (
     shortcuts,
 )
 from ...core import runners as core_runners
-from ...core.config import Config
 from ...core.events import Cancel, Cancelled, Event
 from ..library import count_text
 from ..workers import QualityCleanup, QualityCleanupResult
@@ -78,7 +77,7 @@ class CleanupMixin:
                 return
         except OSError:
             return
-        profiles = {name: dict(data) for name, data in self.config.profiles.items()}
+        profiles = self.config.profiles_copy()
 
         argv = shortcuts.launcher_argv()
 
@@ -105,7 +104,7 @@ class CleanupMixin:
         """
         if self.config.notice or not self.config.profiles:
             return
-        profiles = {name: dict(data) for name, data in self.config.profiles.items()}
+        profiles = self.config.profiles_copy()
         # Resolved now, not in the thread: the environment can change before it runs.
         applications = shortcuts.applications_dir()
         home = Path.home()
@@ -140,7 +139,7 @@ class CleanupMixin:
         (:mod:`nadare.core.leftovers`). Installers: only with a trustworthy list of games
         (:mod:`nadare.core.installercache`). Runs in a thread: it walks a few cache folders.
         """
-        profiles = None if self.config.notice else copy.deepcopy(dict(self.config.profiles))
+        profiles = None if self.config.notice else self.config.profiles_copy()
         threading.Thread(
             target=self._run_leftover_sweep, args=(profiles,), name="leftover-sweep", daemon=True
         ).start()
@@ -176,7 +175,7 @@ class CleanupMixin:
         """
         if self.config.notice or not self.config.profiles:
             return
-        profiles = copy.deepcopy(dict(self.config.profiles))
+        profiles = self.config.profiles_copy()
         seen = list(self.config.data.get("sandbox_broad_seen") or [])
         threading.Thread(
             target=self._run_sandbox_broad_check,
@@ -220,7 +219,7 @@ class CleanupMixin:
         """
         if self.config.notice or not self.config.profiles:
             return
-        profiles = copy.deepcopy(dict(self.config.profiles))
+        profiles = self.config.profiles_copy()
         seen = list(self.config.data.get("flatpak_reach_seen") or [])
         threading.Thread(
             target=self._run_flatpak_reach_check,
@@ -267,7 +266,7 @@ class CleanupMixin:
         """
         if self.config.notice or not self.config.profiles:
             return
-        profiles = copy.deepcopy(dict(self.config.profiles))
+        profiles = self.config.profiles_copy()
         threading.Thread(
             target=self._run_sandbox_trust_check,
             args=(profiles,),
@@ -351,7 +350,7 @@ class CleanupMixin:
         cancel = Cancel()
         self._runner_prefetch_cancel = cancel
         with self.config.locked():  # a worker's save resizes these in place
-            profiles = copy.deepcopy(dict(self.config.profiles))
+            profiles = self.config.profiles_copy()
             settings = copy.deepcopy(
                 {k: v for k, v in self.config.data.items() if k != "profiles"}
             )
@@ -415,7 +414,7 @@ class CleanupMixin:
         items = list(changes) if isinstance(changes, list) else []
         if not items:
             return
-        profiles = dict(self.config.profiles)
+        profiles = self.config.profiles_copy()
         offers = [
             name for change in items for name in runnerindex.critical_offers(change, profiles)
         ]
@@ -441,7 +440,7 @@ class CleanupMixin:
         now = {str(p) for p in core_runners.nadare_runners()}
         if not (now - before):
             return  # nothing new was downloaded
-        profiles = dict(self.config.profiles)
+        profiles = self.config.profiles_copy()
         # Usage matching and size measurement must not freeze the window.
         threading.Thread(target=self._measure_stale, args=(profiles,), daemon=True).start()
 
@@ -523,7 +522,8 @@ class CleanupMixin:
         if not hasattr(backend_class, "other_quality_folders"):
             return
         try:
-            backend = core_backends.create(profile, self.config)
+            # The thread only reads: a copy, not the live config a save may rewrite (#2322).
+            backend = core_backends.create(profile, self.config.snapshot())
         except core_backends.BackendError:
             return
 
@@ -554,8 +554,7 @@ class CleanupMixin:
             return
         # Snapshot the settings the dialog was shown for: a Settings save while the slow
         # deletion runs must not change which tier is deleted.
-        with self.config.locked():
-            worker_config = Config(path=self.config.path, data=copy.deepcopy(self.config.data))
+        worker_config = self.config.snapshot()
         only = tuple(str(tier[0]) for tier in tiers)
         # A controller operation like an install (#1474): one per game, the cross-process
         # operation lock, busy on the page, and counted when quitting. A game that is busy

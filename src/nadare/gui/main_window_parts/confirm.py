@@ -47,7 +47,7 @@ UNOFFICIAL_OPERATIONS = frozenset({"install", "login", "launch"})
 def download_folder(kind: str, data: Mapping[str, Any]) -> str:
     """The folder a fresh install's files go to, for the free-space question (#1229).
 
-    Prefix games (CZN, FGO, launcher games such as NIKKE) keep their files in the prefix;
+    Prefix games (CZN, launcher games such as NIKKE) keep their files in the prefix;
     the others in their game folder; without either, Nadare's own folder. A configured
     folder goes through the backend, which knows where it really installs (#W4-F8).
     """
@@ -282,7 +282,10 @@ class ConfirmMixin:
             live = getattr(backend, "published_install_sizes", None)
             sizes = live() if callable(live) else None
             if sizes is not None and sizes[0] > 0:
-                size, space = sizes  # the resolved plan the background check weighed (#1967)
+                # The resolved plan the background check weighed (#1967). Free space stays the
+                # install check's figure, which keeps a declared peak when larger (#2374).
+                size = sizes[0]
+                space = max(int(space or 0), sizes[1])
             elif core_backends.install_choice(kind) is not None:
                 size = space  # the profile's quality, not the generic hint, is the download
         show_unofficial = core_backends.unofficial_notice(kind) and not self._unofficial_accepted()

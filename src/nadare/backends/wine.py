@@ -59,7 +59,6 @@ from ..core import (
     protoncmd,
     runlock,
     runners,
-    shadercache,
     storage,
     vcredist,
 )
@@ -955,6 +954,11 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             runner_path = self._runner_for_build(runner)
             env["PROTONPATH"] = str(runner_path)
             env["STEAM_COMPAT_DATA_PATH"] = str(prefix)
+            # Say so when this runner will upgrade the prefix first (#1422), as the other
+            # Wine/Proton backends do (#2322 architecture 2).
+            protoncmd.note_prefix_upgrade(
+                self, prefix, runner_path, name=self.ctx.name, emit=self.ctx.emit
+            )
             # Native Wayland keeps Wine in charge of its own child windows so
             # launcher dialogs/updaters behave (see the stella launcher notes).
             env.setdefault("PROTON_ENABLE_WAYLAND", "1")
@@ -983,33 +987,19 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
                 overrides.append("mscoree,mshtml=")
             env["WINEDLLOVERRIDES"] = ";".join(overrides)
         kind = "proton" if runner else "wine"
-        env.update(graphics.renderer_env(self.ctx.profile, kind=kind, environ=env))
-        graphics.apply_env(env, self.ctx, report=self.info)
-        monitors.apply_env(env, self.ctx)
-        mangohud.apply_env(env, self.ctx, report=self.info)
-        shadercache.prepare(
-            self.ctx.name,
-            env,
-            self.info,
-            runner=runner_path if runner else None,
+        # The layers every Wine/Proton family shares (#2322 architecture 2).
+        protoncmd.layer_game_env(
+            env, self.ctx, kind=kind, runner=runner_path if runner else None, info=self.info
         )
-        extra_env = profile_setting(self.ctx.profile, "extra_env")
-        process.apply_extra_env(
+        return argv, protoncmd.finish_game_env(
             env,
-            extra_env if isinstance(extra_env, dict) else None,
-            reserved=process.LAUNCH_RESERVED_ENV,
-        )
-        # After the profile's Environment, so a value the user set is kept (#1448).
-        protoncmd.play_speedups(env, prefix, proton=kind == "proton", info=self.info)
-        shadercache.log_caches(
-            self.ctx.name,
+            self.ctx,
             prefix,
-            env,
-            lambda line: self.info(line),
+            kind=kind,
+            runner=runner_path if runner else None,
+            backend_kind=getattr(self, "kind", None),
             sandboxed=sandboxed,
-        )
-        return argv, process.sanitize_game_env(
-            env, preserve=process.launchenv.explicit_names(self.ctx.profile)
+            info=self.info,
         )
 
     def build(self) -> tuple[list[str], dict[str, str], Path, Path]:
@@ -1019,6 +1009,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         target = self._target()
         argv, env = self._prefix_command([str(target), *args], sandboxed=self.secure_mode_enabled())
         process.apply_first_frame_env(env)  # the game only, not wineboot or an installer
+        argv = protoncmd.as_game(argv, env)  # its protonfixes run in the Sandbox too (#2380)
         argv, env = self._secure_wrap(argv, env)
         return argv, env, self._prefix(), target
 
@@ -1032,15 +1023,18 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         # Keep the prefix inside the Sandbox when Sandbox is enabled (#2318).
         sandboxed = self.secure_mode_enabled()
         if sandboxed:
-            cmd, env = self._prefix_command(list(argv), sandboxed=True)
-            cmd, env = self._wrap_prefix_run(cmd, env, argv)
+            inner, inner_env = self._prefix_command(list(argv), sandboxed=True)
+            cmd, env = self._wrap_prefix_run(inner, inner_env, argv)
         else:
-            cmd, env = self._prefix_command(list(argv))
+            inner, inner_env = cmd, env = self._prefix_command(list(argv))
         try:
             return stream(
                 cmd, env, on_line=lambda line: self.info(mask(line)), cancel=self.ctx.cancel
             )
         finally:
+            # A direct ``proton run`` returns before Wine is done (#2322 architecture 2); the
+            # wait looks for it in the command the Sandbox wrapper hides.
+            protoncmd.wait_for_direct_proton(inner, inner_env, self.info)
             if sandboxed:
                 self._cleanup_sandbox()
 

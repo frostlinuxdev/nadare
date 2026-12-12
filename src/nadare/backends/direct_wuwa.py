@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import json
 import os
 from collections.abc import Iterable, Mapping
@@ -14,7 +15,10 @@ from typing import Any
 
 from ..core import (
     diskspace,
+    flatpakgl,
     installlock,
+    paths,
+    prefixfonts,
     removal,
 )
 from ..core.backends import BackendError, Option, Status
@@ -223,6 +227,7 @@ class WutheringWavesBackend(GraphicsApiMixin, DirectBackend):
         folder) must not stop the launch.
         """
         super()._ensure_sign_in_runtime()
+        self._ensure_fonts()
         root = self.install_dir()
         try:
             if not (root / self.THIRDPARTY).is_dir():
@@ -235,6 +240,25 @@ class WutheringWavesBackend(GraphicsApiMixin, DirectBackend):
             pass  # the file is already there: its contents are left as they are
         except OSError as exc:
             log.debug("%s: could not write the WebView bitmap flag: %s", self.display_name, exc)
+
+    def _ensure_fonts(self) -> None:
+        """Inside the Flatpak, put the runner fix's fonts in the prefix ourselves (#2400).
+
+        The fix installs them through winetricks, which fails under WoW64 on the direct
+        path; with the verbs recorded in the prefix it skips them. A failure (offline) only
+        leaves the fix to try, and never stops the launch.
+        """
+        if not flatpakgl.wow64_needed():
+            return
+        fetch = functools.partial(
+            prefixfonts.github_fetch, emit=self.ctx.emit, cancel=self.ctx.cancel
+        )
+        try:
+            prefixfonts.ensure_cjk_fonts(
+                self.prefix(), cache=paths.cache_dir() / "fonts", fetch=fetch
+            )
+        except OSError as exc:
+            log.warning("%s: could not add the Chinese fonts: %s", self.display_name, exc)
 
     launch_extra_args_before_user = True
 

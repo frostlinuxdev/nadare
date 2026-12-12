@@ -31,7 +31,8 @@ ROOT = Path(__file__).resolve().parent.parent
 #: sha256 of ``nadare.gui.theme.STYLESHEET`` on the tree before the stylesheet moved.
 # sha256 of the pre-split STYLESHEET with the absolute icon folder replaced by "<ICONS>"
 # (the urls embed the checkout path, which differs between machines).
-STYLESHEET_SHA256 = "49729ad73f226b7c131d5d6ca5a8950eacbc81162850416d13901e99c30bd2c3"
+# Updated on purpose for the solid PLAYING state and the hero meta greys (#2427).
+STYLESHEET_SHA256 = "ebae94ba6502296a3dd88a52521a1610a0d8a4e9d82cef43aed0b7e68bcef9b7"
 
 MOVED_TO_CARDS = (
     "FlowLayout",

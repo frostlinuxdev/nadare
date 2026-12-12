@@ -38,6 +38,11 @@ TABLE: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
         ("vulkan", "Vulkan", ("-force-vulkan",)),
         ("dx11", "DirectX 11", ("-force-d3d11",)),
     ),
+    # Silver Palace is Unreal 5; both APIs are built in, and DX12 is the game's own default.
+    "direct-silverpalace": (
+        ("dx11", "DirectX 11", ("-dx11",)),
+        ("dx12", "DirectX 12", ("-dx12",)),
+    ),
     # ZZZ reads its own switches, not Unity's.
     "direct-zzz": (
         ("dx11", "DirectX 11", ("-use-d3d11",)),
@@ -45,9 +50,7 @@ TABLE: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
     ),
     "direct-pgr": _UNITY_DX,
     # Unity; DirectX 12 crashes under Proton when Vuplex 3D WebView opens an in-game page (#2286).
-    "stellasora-yostar": (
-        ("dx11", "DirectX 11", ("-force-d3d11",)),
-    ),
+    "stellasora-yostar": (("dx11", "DirectX 11", ("-force-d3d11",)),),
 }
 
 

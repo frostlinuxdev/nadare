@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Only deliberate launch settings cross the game process boundary."""
 
-import io
 import logging
 import subprocess
 import sys
@@ -249,68 +248,6 @@ def test_steam_client_keeps_host_xdg(client, host_data, tmp_path, monkeypatch):
     assert env.get("XDG_DATA_HOME") == host_data
 
 
-@pytest.mark.parametrize("method", ["run", "stream"])
-def test_lepton_host_environment_delta_is_computed_once(method, tmp_path, monkeypatch):
-    from nadare.backends.fgo import lepton
-    from nadare.backends.fgo.backend import FgoLeptonBackend
-
-    backend = FgoLeptonBackend(make_context(tmp_path, "fgo-lepton", {}))
-    adapter = backend.adapter
-    monkeypatch.setattr(sandbox, "in_flatpak", lambda: True)
-    monkeypatch.setenv("PULSE_SERVER", "unix:/run/flatpak/pulse/native")
-    calls = []
-
-    def env():
-        calls.append(True)
-        return {"PULSE_SERVER": "unix:/run/flatpak/pulse/native",
-                "LEPTON_CONFIG_DIR": str(tmp_path)}
-
-    monkeypatch.setattr(adapter, "env", env)
-    seen = []
-
-    class Started:
-        stdout = io.StringIO()
-        def poll(self):
-            return 0
-        def wait(self):
-            return 0
-
-    def spawn(argv, **kwargs):
-        seen.append((argv, kwargs["env"]))
-        return subprocess.CompletedProcess(argv, 0, "", "") if method == "run" else Started()
-
-    monkeypatch.setattr(lepton.subprocess, "run" if method == "run" else "Popen", spawn)
-    getattr(adapter, method)(["lepton-fgo", "status"])
-    assert calls == [True]
-    argv, child_env = seen[0]
-    assert argv == ["flatpak-spawn", "--host", f"--env=LEPTON_CONFIG_DIR={tmp_path}",
-                    "lepton-fgo", "status"]
-    assert child_env["LEPTON_CONFIG_DIR"] == str(tmp_path)
-
-
-def test_lepton_launch_environment(tmp_path, monkeypatch):
-    from nadare.backends.fgo.backend import FgoLeptonBackend
-
-    monkeypatch.setenv("UNRELATED", "host-private")
-    monkeypatch.setenv("http_proxy", "opted-in")
-    backend = FgoLeptonBackend(
-        make_context(
-            tmp_path,
-            "fgo-lepton",
-            {
-                "prefix": str(tmp_path / "lepton"),
-                "pass_env": ["http_proxy"],
-                "extra_env": {"CUSTOM_SECRET": "explicit"},
-            },
-        )
-    )
-    env = backend.adapter.env()
-    assert "UNRELATED" not in env
-    assert env["http_proxy"] == "opted-in"
-    assert env["CUSTOM_SECRET"] == "explicit"
-    assert env["LEPTON_CONFIG_DIR"] == str(backend.adapter.config_dir)
-
-
 def test_flatpak_proton_libraries_do_not_restore_host_loader_paths(tmp_path, monkeypatch):
     libs = tmp_path / "libs"
     libs.mkdir()
@@ -319,7 +256,7 @@ def test_flatpak_proton_libraries_do_not_restore_host_loader_paths(tmp_path, mon
     monkeypatch.setenv("LD_LIBRARY_PATH", "/private/host-libraries")
     monkeypatch.setattr(sandbox, "PROTON_LIBS", libs)
     _, env = sandbox.proton_direct(tmp_path / "proton", prefix, ["setup.exe"])
-    assert env["LD_LIBRARY_PATH"] == f"{libs}/x86_64:{libs}/i386"
+    assert env["LD_LIBRARY_PATH"] == f"{libs}/x86_64"
 
 
 @pytest.mark.parametrize("flatpak", [False, True])

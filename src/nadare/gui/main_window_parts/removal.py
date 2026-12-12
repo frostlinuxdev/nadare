@@ -59,7 +59,6 @@ class RemovalMixin:
 
     def _on_remove_requested(
         self, profile: str, preselect: frozenset[str] = frozenset(),
-        *, _selinux_note: str | None = None,
     ) -> None:
         """Confirm, then remove ``profile`` from the library (files kept by default).
 
@@ -74,19 +73,6 @@ class RemovalMixin:
                 f"{self._game_title(profile)} is busy. Stop it first, then remove it.",
             )
             return
-        if _selinux_note is None and self.config.profiles[profile].get("backend") == "fgo-lepton":
-            from ...core import fgo_selinux
-
-            snapshot = copy.deepcopy(self.config.profiles[profile])
-            task = CallTask(lambda: fgo_selinux.single_game_note(snapshot))
-            task.signals.done.connect(
-                lambda note: self._on_remove_requested(profile, preselect, _selinux_note=note)
-            )
-            task.signals.failed.connect(
-                lambda _message: self._on_remove_requested(profile, preselect, _selinux_note="")
-            )
-            QThreadPool.globalInstance().start(task)
-            return
         title = str(self.config.profiles[profile].get("title") or profile)
         data_dir = paths.profiles_dir() / profile
         box = QMessageBox(self)
@@ -98,8 +84,6 @@ class RemovalMixin:
             "Your game files are kept unless you tick them below; to uninstall the game, "
             "tick its game folder and Wine prefix, and Nadare asks once more before deleting."
         )
-        if _selinux_note:
-            info = f"{info}\n\n{_selinux_note}"
         note = backends.removal_note(
             str(self.config.profiles[profile].get("backend") or "")
         )
@@ -310,19 +294,21 @@ class RemovalMixin:
         self._remember_pending.discard(profile)
         save_error = ""
         if not getattr(result, "profile_kept", False):
-            before = dict(self.config.profiles)
-            before_active = self.config.data.get("active_profile", "")
-            try:
-                with self.config.locked():
+            with self.config.locked():  # a worker's save must not land between these
+                # Shallow: on a failed save the same live profile dicts go back.
+                before = self.config.profiles.copy()
+                before_active = self.config.data.get("active_profile", "")
+                try:
                     self.config.remove_profile(profile)
                     self.config.save()
-            except OSError as exc:
-                # Not persisted: put the profile back so memory matches disk.
-                self.config.profiles.clear()
-                self.config.profiles.update(before)
-                self.config.data["active_profile"] = before_active
-                save_error = str(exc)
-                QMessageBox.critical(self, "Remove game", f"Could not save config: {exc}")
+                except OSError as exc:
+                    # Not persisted: put the profile back so memory matches disk.
+                    self.config.profiles.clear()
+                    self.config.profiles.update(before)
+                    self.config.data["active_profile"] = before_active
+                    save_error = str(exc)
+            if save_error:
+                QMessageBox.critical(self, "Remove game", f"Could not save config: {save_error}")
         warnings = list(getattr(result, "warnings", []) or [])
         self.refresh_library()
         self.show_library()

@@ -94,7 +94,6 @@ def test_games_that_cannot_use_it_do_not_offer_it():
     for kind in (
         "steam",
         "script",
-        "fgo-lepton",
     ):
         assert not _offers(kind), kind
         assert not getattr(get(kind), "supports_secure_mode", False), kind

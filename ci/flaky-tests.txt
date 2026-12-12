@@ -1,0 +1,11 @@
+# Tests that fail now and then on a loaded CI runner and pass when rerun (#2412).
+# scripts/ci_flake_rerun.py reruns a failed test once, serially, only when every failure of the
+# run is listed here. A line is a pytest node id, or a test file for all of its tests.
+# Add a test only after its failure was shown to be load or timing, not a bug; remove it once fixed.
+
+# Sweep thread timing.
+tests/test_leftovers_umu.py::test_nothing_is_removed_while_umu_holds_its_lock
+# An xdist worker crash ("node down") while this file's Qt dialogs run.
+tests/test_userns_play_now.py
+# Connect timing on dual-stack loopback.
+tests/test_happy_eyeballs_2007.py

@@ -47,8 +47,7 @@ own defaults; several default to X11 because their sign-in draws blank on Waylan
 shows the setting (Settings → Nadare).
 
 Steam clients keep the host's XDG directories rather than Nadare's pinned ones.
-Under Flatpak, host programs keep the session environment supplied by the portal;
-Lepton forwards only changed settings with `host_argv`.
+Under Flatpak, host programs keep the session environment supplied by the portal.
 
 Profiles can copy additional host variables by exact name with `pass_env`:
 

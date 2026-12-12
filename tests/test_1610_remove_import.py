@@ -61,25 +61,6 @@ def test_detect_import_is_no_longer_exported():
     assert not hasattr(importlib.import_module("nadare.gui.add_game"), "detect_import")
 
 
-def test_fgo_keeps_an_explicit_existing_lepton_prefix(tmp_path, qapp):
-    prefix = tmp_path / "lepton-nv"
-    (prefix / "lepton-x86_64").mkdir(parents=True)
-    (prefix / "lepton-x86_64" / "lepton-fgo").write_text("#!/bin/sh\n")
-    dialog = AddGameDialog(Config.load(tmp_path / "config.json"), kind="fgo-lepton")
-    try:
-        dialog.show()
-        dialog.location_toggle.click()
-        assert dialog.prefix.isVisible()
-        assert not dialog.prefix_only_summary.isVisible()
-        dialog.set_prefix(prefix)
-        name = dialog.create_profile()
-        assert name
-        assert dialog.config.profiles[name]["prefix"] == str(prefix)
-        assert not dialog.config.profiles[name].get("owned_trees")
-    finally:
-        dialog.deleteLater()
-
-
 def test_add_game_has_no_post_import_move_offer():
     assert not hasattr(MainWindow, "_maybe_offer_library_move")
 

@@ -48,24 +48,6 @@ def _close(window, qapp) -> None:
     qapp.processEvents()
 
 
-def test_the_install_dialog_says_a_containers_requirements_once(qapp):
-    """#1536: the Install dialog carries what the detail page said (once, not twice)."""
-    from nadare.gui.quick_install import QuickInstallDialog, StoreFacts
-
-    entry = _entry("fgo-lepton")
-    facts = StoreFacts(entry.tier, entry.tier_help, entry.delivery_label, entry.notice)
-    widget = QuickInstallDialog(
-        "FGO", notice="", describe=lambda _c: ("/games", "", ""), facts=facts
-    )
-    shown = " ".join(
-        label.text().lower() for label in (widget.delivery_label, widget.page_notice_label)
-    )
-    assert shown.count("podman") == 1
-    assert shown.count("binder") == 1
-    assert "android container" in widget.delivery_label.text().lower()
-    widget.deleteLater()
-
-
 def _top(card: StoreCard, widget) -> int:
     return widget.mapTo(card, QPoint(0, 0)).y()
 

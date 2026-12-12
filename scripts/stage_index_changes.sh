@@ -17,7 +17,7 @@ catalog_enabled=$2
 }
 
 allowed=()
-for path in webview2 yostar vcredist czn; do
+for path in webview2 yostar vcredist czn silverpalace; do
     if [[ -e "$index/$path" ]]; then
         git -C "$index" add -- "$path"
         allowed+=("$path")
@@ -34,4 +34,4 @@ fi
 
 # --only prevents unrelated changes that were already staged in this checkout
 # from sneaking into the refresh commit.
-git -C "$index" commit -q -m "webview2: refresh installer hash list" --only -- "${allowed[@]}"
+git -C "$index" commit -q -m "index: refresh generated lists" --only -- "${allowed[@]}"

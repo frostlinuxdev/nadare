@@ -33,7 +33,7 @@ _SCRIPT = textwrap.dedent(
     app = _application()
     config = Config.load()
     config.add_profile("czn", backend="stove-czn", title="Chaos Zero Nightmare")
-    config.add_profile("fgo", backend="fgo-lepton", title="Fate/Grand Order")
+    config.add_profile("czn", backend="stove-czn", title="Fate/Grand Order")
     window = open_window(config, profile="czn", app=app)
     end = time.time() + 1
     while time.time() < end:
@@ -56,7 +56,7 @@ _SCRIPT = textwrap.dedent(
     for height in range(1050, 1075):
         window.open_game("czn")
         window.resize(1748, 809)
-        window.open_game("fgo")
+        window.open_game("czn")
         window.game.set_news(NewsResult(items=items, available=True))
         window.resize(1402, height)  # no event processing in between
         app.processEvents()

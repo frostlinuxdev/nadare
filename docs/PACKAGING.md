@@ -134,7 +134,7 @@ The refresh script is a source-checkout job (it imports `scripts/*.py` and
 - Flatpak: `.github/workflows/flatpak-manifest.yml` (also `.forgejo/workflows/flatpak-manifest.yml`)
   runs when packaging files change and weekly. It checks the manifest's internal consistency (the
   files it installs exist, the app id matches the metainfo, desktop entry, `stage_repo.py` and
-  `build_repo.sh`, the 32-bit extensions match the runtime version), parses the manifest with
+  `build_repo.sh`), parses the manifest with
   `flatpak-builder --show-manifest`, and validates the metainfo with `appstreamcli validate --no-net`.
   It is a separate workflow so no pull request that touches nothing in `packaging/` waits for it.
 - In-place updates: after building the release AppImage, record its hash in the index with
@@ -229,6 +229,6 @@ deletes anything.
 The signing key and the bucket credentials are kept off this repository and off CI.
 
 Only Nadare goes into the repository (about 72 MB per release). The runtime comes from Flathub through
-`RuntimeRepo`; the 32-bit `Compat.i386` and `GL32.*` extensions (and NVIDIA's per-driver packages) also come
-from Flathub, and Nadare offers to install any that are missing (`core/flatpakgl.py`, banner and `doctor`).
+`RuntimeRepo`. Proton uses WoW64. Only the 64-bit graphics driver needs to match.
+The NVIDIA banner offers to install a missing driver package from Flathub.
 The app id must never change: user data lives in `~/.var/app/io.github.frostlinuxdev.Nadare`.

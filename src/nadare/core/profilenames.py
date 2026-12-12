@@ -55,7 +55,6 @@ SHORT_NAMES: dict[str, str] = {
     "hbr-yostar": "heaven-burns-red",
     "azurpromilia-jp-yostar": "azur-promilia",
     "stove-czn": "czn",
-    "fgo-lepton": "fgo",
     "direct-bd2": "bd2",
     "direct-aethergazer": "aether-gazer",
     "direct-mongil": "mongil",

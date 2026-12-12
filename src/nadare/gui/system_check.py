@@ -175,10 +175,10 @@ class _CheckTask(QRunnable):
 
     def run(self) -> None:  # noqa: D102 - QRunnable entry point
         try:
-            from ..app import _doctor_text
+            from .. import doctor
             from ..core.config import Config
 
-            text = _doctor_text(Config(data=self._config_data))
+            text = doctor.doctor_text(Config(data=self._config_data))
         except Exception as exc:  # noqa: BLE001 - a partial answer beats a blank window
             log.debug("system check failed", exc_info=True)
             text = f"The check could not run: {exc}"

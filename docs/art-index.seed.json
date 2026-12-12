@@ -614,24 +614,6 @@
         }
       ]
     },
-    "fgo-lepton": {
-      "cover": [
-        {
-          "url": "https://fate-go.us/images/fate_card_1800.png",
-          "orientation": "wide",
-          "width": 1200,
-          "height": 630
-        }
-      ],
-      "wide": [
-        {
-          "url": "https://fate-go.us/images/fate_card_1800.png",
-          "orientation": "wide",
-          "width": 1200,
-          "height": 630
-        }
-      ]
-    },
     "launcher-nikke": {
       "cover": [
         {

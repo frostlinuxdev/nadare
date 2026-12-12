@@ -413,7 +413,9 @@ def test_unwritable_data_dir_refusal_names_the_cause(monkeypatch, capsys):
 
     seen = []
     monkeypatch.setattr(paths, "ensure_dirs", lambda: (_ for _ in ()).throw(OSError("read-only")))
-    monkeypatch.setattr(launchnotice, "refused", lambda cfg, name, msg, code=None: seen.append(msg))
+    monkeypatch.setattr(
+        launchnotice, "refused", lambda cfg, name, msg, code=None, **_k: seen.append(msg)
+    )
     assert app.run_cli(["launch", "--profile", "x"]) == 1
     assert seen == ["cannot create data directories: read-only"]
     assert "[error] cannot create data directories: read-only" in capsys.readouterr().err

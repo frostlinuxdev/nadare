@@ -132,13 +132,7 @@ run_check "CLI list" '"./nadare-test.AppImage" list >/dev/null'
 # `grep -v MISSING | grep -q .` takes the exit status only from the backends
 # line: a missing backend on that line leaves nothing to match, so the check
 # fails, and an absent backends line cannot pass vacuously.
-# A build made with NADARE_WITHOUT_FGO=1 (the beta) is expected to lack fgo-lepton
-# and nothing else; export the same variable when running this script for it.
-without_fgo='cat'
-if [ "${NADARE_WITHOUT_FGO:-}" = 1 ]; then
-    without_fgo="sed -E 's/, MISSING: fgo-lepton\$//'"
-fi
-run_check "all backends bundled" '"./nadare-test.AppImage" doctor | grep -E "^backends: " | tee /dev/stderr | '"$without_fgo"' | grep -v MISSING | grep -q .'
+run_check "all backends bundled" '"./nadare-test.AppImage" doctor | grep -E "^backends: " | tee /dev/stderr | grep -v MISSING | grep -q .'
 
 # --- bundled Qt xcb platform libraries --------------------------------------
 # libqxcb.so links these; on a minimal X11 desktop none are present. They must

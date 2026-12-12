@@ -111,12 +111,7 @@ if collect_submodules is not None:
 else:  # pragma: no cover
     raise SystemExit("PyInstaller hooks unavailable: cannot collect nadare.backends")
 
-# An FGO-free bundle (Flathub / no-FGO): drop the backend's hidden imports and
-# exclude the package so a missing podman/lepton stack never ships.
 excludes = ["tkinter", "unittest", "pydoc", "doctest", "test"]
-if os.environ.get("NADARE_WITHOUT_FGO") == "1":
-    hiddenimports = [h for h in hiddenimports if not h.startswith("nadare.backends.fgo")]
-    excludes.append("nadare.backends.fgo")
 # The optional keyring backends are imported dynamically too.
 if collect_submodules is not None:
     try:

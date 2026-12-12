@@ -11,8 +11,7 @@ from __future__ import annotations
 
 import copy
 import os
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +51,6 @@ from ..core.directkinds import (
 )
 from ..core.paths import inside as _inside
 from ..core.profilenames import short_name
-from ..core.shortcuts import command_hint
 from .dialog_layout import fit_dialog, make_scroll_body
 from .theme import apply_theme
 from .workers import CallTask
@@ -79,16 +77,6 @@ class GameType:
 
 _CATALOG: tuple[GameType, ...] = (
     GameType("Chaos Zero Nightmare", "stove-czn"),
-    GameType(
-        "Fate/Grand Order",
-        "fgo-lepton",
-        display="Fate/Grand Order (NA)",
-        badge="Experimental",
-        # The command half of this hint is filled in by _catalog() at display time.
-        badge_help=(
-            "Runs in an Android container (Lepton). Needs podman and a kernel with binder support."
-        ),
-    ),
     GameType(
         "Arknights",
         "arknights-yostar",
@@ -170,21 +158,11 @@ _CATALOG: tuple[GameType, ...] = (
 
 
 def _catalog() -> tuple[GameType, ...]:
-    """The catalog with hints that name the command this build actually has."""
-    fgo_help = (
-        "Runs in an Android container (Lepton). Needs podman and a kernel with "
-        f"binder support; run `{command_hint('doctor --fgo')}` to check your host."
-    )
-    return tuple(
-        replace(game, badge_help=fgo_help) if game.kind == "fgo-lepton" else game
-        for game in _CATALOG
-    )
+    """Return the full wizard catalog before availability filtering."""
+    return _CATALOG
 
 
-def __getattr__(name: str) -> Any:
-    if name == "CATALOG":
-        return _catalog()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+CATALOG = _catalog()
 
 
 #: Kinds that run through a Wine/Proton prefix (so the wizard offers a prefix).
@@ -201,15 +179,11 @@ PREFIX_KINDS = frozenset(
 
 #: Prefix kinds whose whole install lives inside the Wine prefix (no separate
 #: game folder), so a picked "install folder" is really the prefix.
-PREFIX_ONLY_KINDS = frozenset({"stove-czn", "fgo-lepton"})
-
-#: Kinds whose "prefix" is a host lepton install (``lepton-x86_64/lepton-fgo``),
-#: not a Wine prefix.
-LEPTON_KINDS = frozenset({"fgo-lepton"})
+PREFIX_ONLY_KINDS = frozenset({"stove-czn"})
 
 
 def available_catalog() -> tuple[GameType, ...]:
-    """The catalog minus kinds this build could not load (e.g. no FGO), held back, gated
+    """The catalog minus kinds this build could not load, held back, gated
     off and the HoYo games."""
     missing = set(backends.unavailable()) | HELD_BACK_KINDS | gated_off_kinds()
     if not hoyo_visible():
@@ -243,7 +217,7 @@ def game_spec(game: GameType) -> libraries.GameSpec:
 
 def game_specs() -> list[libraries.GameSpec]:
     """Every catalog game, for Find games."""
-    return [game_spec(game) for game in _catalog()]
+    return [game_spec(game) for game in CATALOG]
 
 
 def _folder_name(title: str) -> str:
@@ -271,25 +245,6 @@ def _absolute(path: str | Path) -> str:
     if ".." in Path(text).parts:
         return os.path.realpath(text)
     return os.path.normpath(text)
-
-
-def unique_context(profiles: Mapping[str, Mapping[str, Any]]) -> str | None:
-    """A lepton context no other FGO profile uses, or ``None`` when the default is free.
-
-    Profiles with no ``context`` all mean the one called ``fgo``, so a second copy would
-    control the same Android context as the first (#921).
-    """
-    used = {
-        str(p.get("context") or "fgo")
-        for p in profiles.values()
-        if str(p.get("backend") or "") in LEPTON_KINDS
-    }
-    if "fgo" not in used:
-        return None
-    number = 2
-    while f"fgo-{number}" in used:
-        number += 1
-    return f"fgo-{number}"
 
 
 def _cannot_create(path: str | Path) -> bool:
@@ -610,7 +565,7 @@ class AddGameDialog(QDialog):
 
     def _selected_game(self) -> GameType | None:
         kind = self.selected_kind()
-        return next((g for g in _catalog() if g.kind == kind), None)
+        return next((g for g in CATALOG if g.kind == kind), None)
 
     def set_backend(self, kind: str) -> None:
         for row in range(self.game_list.count()):
@@ -731,9 +686,7 @@ class AddGameDialog(QDialog):
         """
         show = self._location_open
         game = self._selected_game()
-        uses_prefix = game is not None and (
-            game.kind in PREFIX_KINDS or game.kind in LEPTON_KINDS
-        )
+        uses_prefix = game is not None and game.kind in PREFIX_KINDS
         prefix_only = game is not None and game.kind in PREFIX_ONLY_KINDS
         form = self._form
         # A prefix-only kind has no separate game folder: the prefix *is* the
@@ -750,9 +703,7 @@ class AddGameDialog(QDialog):
         if hasattr(self, "prefix_toggle"):
             prefix_controls = show and uses_prefix and editable_prefix and not prefix_only
             self.prefix_summary.setVisible(prefix_controls)
-            self.prefix_only_summary.setVisible(
-                show and uses_prefix and prefix_only and game.kind not in LEPTON_KINDS
-            )
+            self.prefix_only_summary.setVisible(show and uses_prefix and prefix_only)
             self.install_summary.setVisible(show and not prefix_only)
             self.prefix_toggle.setVisible(prefix_controls)
             self.prefix_toggle.setText(
@@ -769,18 +720,10 @@ class AddGameDialog(QDialog):
 
     def _apply_prefix_label(self, prefix_only: bool) -> None:
         """Call CZN's prefix what it is to users: the game folder."""
-        game = self._selected_game()
         label = self._form.labelForField(self.prefix_row)
         if label is None:
             return
-        if game is not None and game.kind in LEPTON_KINDS:
-            label.setText("lepton-fgo install folder")
-            for widget in (label, self.prefix, self.prefix_row):
-                widget.setToolTip(
-                    "The folder that holds lepton-x86_64/lepton-fgo "
-                    "(usually ~/.local/share/lepton-nv)."
-                )
-        elif prefix_only:
+        if prefix_only:
             label.setText("Game folder")
             for widget in (label, self.prefix, self.prefix_row):
                 widget.setToolTip("Wine prefix")
@@ -1016,8 +959,7 @@ class AddGameDialog(QDialog):
                 install_dir = str(chosen)
             if _new_or_empty(chosen):
                 owned.append("install_dir")
-        # Lepton uses its own existing host installation, not a Wine library layout.
-        if prefix_value and kind in PREFIX_ONLY_KINDS and kind not in LEPTON_KINDS:
+        if prefix_value and kind in PREFIX_ONLY_KINDS:
             chosen = Path(prefix_value)
             default_place = not self._prefix_touched or _inside(chosen, self._root())
             # A folder that already holds a prefix is the prefix, as for other kinds;
@@ -1158,10 +1100,8 @@ class AddGameDialog(QDialog):
         values: dict[str, Any] = {"backend": kind, "title": game.title}
         if install_dir and kind not in PREFIX_ONLY_KINDS:
             values["install_dir"] = install_dir
-        if prefix_value and (kind in PREFIX_KINDS or kind in LEPTON_KINDS):
+        if prefix_value and kind in PREFIX_KINDS:
             values["prefix"] = prefix_value
-        if kind in LEPTON_KINDS and (context := unique_context(self.config.profiles)):
-            values["context"] = context
         if owned:
             values["owned_trees"] = owned
         if owned_dirs:
@@ -1207,7 +1147,7 @@ class AddGameDialog(QDialog):
 
 __all__ = [
     "AddGameDialog",
-    "CATALOG",  # noqa: F822 - provided lazily by __getattr__
+    "CATALOG",
     "GameType",
     "PREFIX_KINDS",
     "PREFIX_ONLY_KINDS",

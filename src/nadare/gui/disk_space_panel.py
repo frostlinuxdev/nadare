@@ -8,7 +8,6 @@ existing checks; recovered settings never start a measurement.
 
 from __future__ import annotations
 
-import copy
 import logging
 import threading
 from collections.abc import Sequence
@@ -75,8 +74,7 @@ def _size_text(size: int | None) -> str:
 
 
 def _snapshot(config: Config) -> dict:
-    with config.locked():
-        return copy.deepcopy(dict(config.profiles))
+    return config.profiles_copy()
 
 
 def _row(label: QLabel, button: QPushButton) -> QWidget:

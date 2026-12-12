@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
-from . import artindex, paths
+from . import artindex, imagecodec, paths
 from .logging import get_logger
 from .profilenames import GENERIC_TITLES
 
@@ -129,11 +129,6 @@ _PUBLISHER_OGP: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
     # Arknights, Stella Sora and CZN are left out on purpose: Arknights' page advertises a dead
     # image, Stella Sora's is a favicon, and CZN's /en redirects to a rotating promo page (the
     # fetch never follows redirects), which would all be worse than the placeholder.
-    "fgo-lepton": (
-        "https://fate-go.us/",
-        ("fate-go.us",),
-        ("fate-go.us",),
-    ),
 }
 
 
@@ -511,61 +506,14 @@ def _guess_ext(url: str, headers) -> str:
     return _EXT_BY_TYPE.get(content_type.split(";")[0].strip().lower(), "jpg")
 
 
-#: One gate around every Qt image call made off the GUI thread (#1062). At exit
-#: :func:`close_qt_images` waits for the call in progress and refuses new ones, so no thread is
-#: inside Qt while Python finalises: a WebP encode into a QBuffer that finalisation collected
-#: crashed the AppImage on exit (exit 139, reproduced under host load).
-_qt_gate = threading.Lock()
-_qt_closed = False
-
-
-class _QtImagesClosed(RuntimeError):
-    """Nadare is exiting; Qt image work is no longer allowed."""
-
-
-@contextlib.contextmanager
-def _qt_images() -> Iterator[None]:
-    with _qt_gate:
-        if _qt_closed:
-            raise _QtImagesClosed("Qt image work is closed for exit")
-        yield
-
-
-def close_qt_images(timeout: float = 5.0) -> bool:
-    """Refuse further Qt image work; ``True`` when no call was still running after ``timeout``."""
-    global _qt_closed
-    got = _qt_gate.acquire(timeout=max(0.0, timeout))
-    _qt_closed = True
-    if got:
-        _qt_gate.release()
-    return got
-
-
-def _looks_like_image(content: bytes) -> bool:
-    head = content[:12]
-    return head.startswith(
-        (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"BM")
-    ) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
-
-
 def _is_image(content: bytes) -> bool:
-    """True when ``content`` is an image Qt can decode (magic bytes when Qt is absent).
+    """True when ``content`` is an image the codec can decode (magic bytes without one).
 
     A publisher or CDN can answer with a 200 HTML error page and an image content-type;
     such a body must not be cached as a cover, or it blocks every later candidate and is
     reused on every fetch.
     """
-    try:
-        from PyQt6.QtGui import QImage
-    except Exception:  # noqa: BLE001 - no Qt (tests, CLI): fall back to the signatures
-        return _looks_like_image(content)
-    try:
-        with _qt_images():
-            return not QImage.fromData(content).isNull()
-    except _QtImagesClosed:
-        return _looks_like_image(content)
-    except Exception:  # noqa: BLE001 - a body Qt chokes on is not an image
-        return False
+    return imagecodec.is_image(content)
 
 
 def _content_length(headers: Any) -> int | None:
@@ -1338,56 +1286,24 @@ def _schedule_cover_migration(root: Path) -> None:
 
 
 def to_png(content: bytes) -> bytes | None:
-    """``content`` (any image Qt reads, such as a cached WebP) encoded as PNG, or ``None``.
+    """``content`` (any image the codec reads, such as a cached WebP) encoded as PNG, or ``None``.
 
-    Steam's grid folder reads only PNG and JPEG (#2282). Same Qt gate as the WebP recode.
+    Steam's grid folder reads only PNG and JPEG (#2282). Uses the registered image codec,
+    like the WebP recode (#2322 architecture 8).
     """
-    try:
-        from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
-        from PyQt6.QtGui import QImage
-
-        with _qt_images():
-            image = QImage.fromData(content)
-            if image.isNull():
-                return None
-            data = QByteArray()
-            buffer = QBuffer(data)
-            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-            if not image.save(buffer, "PNG"):
-                return None
-            encoded = bytes(data)
-    except Exception as exc:  # noqa: BLE001 - no Qt, or Nadare is exiting: no converted art
-        log.debug("png conversion skipped: %s", exc)
-        return None
-    return encoded or None
+    return imagecodec.to_png(content) or None
 
 
 def _recode_webp(content: bytes, ext: str) -> tuple[bytes, str]:
     """Re-encode a downloaded PNG/JPEG/BMP as WebP when that is smaller.
 
     Publisher art arrives as large PNGs; WebP keeps the picture (and any alpha) at a
-    fraction of the size. Uses Qt's image writer when Qt is importable and its WebP
-    plugin is present; on any failure the original bytes are returned untouched.
+    fraction of the size. Uses the registered image codec (Qt's writer, #2322
+    architecture 8); without one, or on any failure, the original bytes are returned.
     """
     if ext not in _RECODE_EXTS:
         return content, ext
-    try:
-        from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
-        from PyQt6.QtGui import QImage
-
-        with _qt_images():
-            image = QImage.fromData(content)
-            if image.isNull():
-                return content, ext
-            data = QByteArray()
-            buffer = QBuffer(data)
-            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-            if not image.save(buffer, "WEBP", WEBP_QUALITY):
-                return content, ext
-            encoded = bytes(data)
-    except Exception as exc:  # noqa: BLE001 - recoding is an optimisation only
-        log.debug("webp recode skipped: %s", exc)
-        return content, ext
+    encoded = imagecodec.to_webp(content, WEBP_QUALITY)
     if not encoded or len(encoded) >= len(content):
         return content, ext
     return encoded, "webp"
@@ -1408,7 +1324,7 @@ def migrate_cached_covers() -> int:
         log.debug("cached cover migration could not scan %s: %s", root, exc)
         return 0
     for source in sources:
-        if _qt_closed:
+        if imagecodec.closed():
             break  # Nadare is exiting (#1062)
         if (
             not _FETCHED_SUFFIX.match(source.name)
@@ -1421,11 +1337,8 @@ def migrate_cached_covers() -> int:
             encoded, ext = _recode_webp(original, source.suffix.lower().lstrip("."))
             if ext != "webp" or not encoded or encoded == original:
                 continue
-            from PyQt6.QtGui import QImage
-
-            with _qt_images():
-                if QImage.fromData(encoded).isNull():
-                    continue
+            if not imagecodec.decodes(encoded):
+                continue
             target = source.with_suffix(".webp")
             if target.exists():
                 continue
@@ -1438,9 +1351,8 @@ def migrate_cached_covers() -> int:
                     os.fsync(fh.fileno())
                 # Verify the durable temporary file before installing it.
                 written = part.read_bytes()
-                with _qt_images():
-                    if QImage.fromData(written).isNull():
-                        continue
+                if not imagecodec.decodes(written):
+                    continue
                 # The image and its sidecar go in as one step against a download of the same
                 # cover; a download that got there first keeps its WebP.
                 with _pair_lock:

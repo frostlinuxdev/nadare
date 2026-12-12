@@ -19,8 +19,8 @@ Flathub. Anything else claiming to be the Nadare Flatpak is not ours.
    flatpak install --user https://flatpak.nadare.app/nadare.flatpakref
    ```
 
-2. Start **Nadare** from your app menu. If a banner says the Flatpak's 32-bit graphics package
-   or system libraries are missing, press **Install** on it: Nadare installs them from Flathub.
+2. Start **Nadare** from your app menu. If the graphics banner offers **Install**,
+   press it to install the matching 64-bit driver from Flathub, then restart Nadare.
 
 On **Bazzite**, Bazaar cannot add a repository from a `.flatpakref`. Download
 [nadare.flatpak](https://flatpak.nadare.app/nadare.flatpak) and open it instead; updates still

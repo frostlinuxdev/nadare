@@ -50,9 +50,9 @@ def test_unavailable_still_reports_a_backend_with_a_missing_module():
 import json
 import sys
 from nadare.core import backends
-sys.modules["nadare.backends.fgo"] = None
+sys.modules["nadare.backends.wine"] = None
 print(json.dumps(backends.unavailable()))
 """
     )
 
-    assert "fgo-lepton" in result
+    assert "wine" in result

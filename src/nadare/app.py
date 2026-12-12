@@ -21,7 +21,15 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import __version__, external_cli, launchnotice, login_paste, notices_cli, remove_cli
+from . import (
+    __version__,
+    external_cli,
+    launchnotice,
+    login_paste,
+    notices_cli,
+    qtbridge,
+    remove_cli,
+)
 from .core import channel, fdlimit, flatpakreport, i18n, operation_policy, paths, tls, vkprobe
 from .core import logging as nadare_logging
 from .core.backends import BackendError, BackendNotInstalled, BackendUnsupported
@@ -32,12 +40,11 @@ from .doctor import (  # noqa: F401 - re-exported for callers and tests (#1601)
     _DOCTOR_CAPTURE_LOCK,
     _disk_space_report,
     _doctor_report,
-    _doctor_text,
-    _print_fgo_readiness,
     _print_optional_tools,
     _print_sandbox_status,
     _print_tls_diagnosis,
     _run_doctor,
+    doctor_text,
 )
 
 log = nadare_logging.get_logger("app")
@@ -289,9 +296,6 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--json", action="store_true", help="machine-readable output")
         if command == "doctor":
             sp.add_argument(
-                "--fgo", action="store_true", help="also report FGO host readiness"
-            )
-            sp.add_argument(
                 "--strict",
                 action="store_true",
                 help="exit non-zero when the host is not ready to run games",
@@ -451,12 +455,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also delete shared umu runtime downloads (other apps may use them, including "
         "Steam, Lutris, Heroic and other umu apps)",
-    )
-    uninstall_cmd.add_argument(
-        "--remove-selinux-module",
-        action="store_true",
-        help="also remove FGO's SELinux policy module (lepton_binder), if it is loaded; "
-        "this asks for your password",
     )
     uninstall_cmd.add_argument("--yes", action="store_true", help="confirm the uninstall")
     uninstall_cmd.add_argument(
@@ -886,21 +884,7 @@ def _check_install_space(backend: Any) -> None:
 
 
 def _run_uninstall_all(args: argparse.Namespace, config: Config) -> int:
-    from .core import fgo_selinux, uninstall_all
-
-    remove_selinux = bool(getattr(args, "remove_selinux_module", False))
-    selinux_loaded = fgo_selinux.available()
-    fgo_profile = next(
-        (
-            profile
-            for profile in config.profiles.values()
-            if profile.get("backend") == "fgo-lepton"
-        ),
-        None,
-    )
-    selinux_command = (
-        fgo_selinux.removal_command(fgo_profile) if selinux_loaded else ""
-    )
+    from .core import uninstall_all
 
     groups = uninstall_all.plan(config)
     if not getattr(args, "yes", False):
@@ -918,11 +902,6 @@ def _run_uninstall_all(args: argparse.Namespace, config: Config) -> int:
                 print(f"  ({group.note})")
             for path in group.paths:
                 print(f"  {path}")
-        if selinux_loaded:
-            state = "on" if remove_selinux else "off"
-            print(f"{state} Also remove {fgo_selinux.NOTE}: {selinux_command}")
-        elif remove_selinux:
-            print(f"off {fgo_selinux.NOTE} is not loaded; nothing to remove")
         print("nothing was deleted; add --yes to do it")
         return 0
 
@@ -943,24 +922,7 @@ def _run_uninstall_all(args: argparse.Namespace, config: Config) -> int:
     for warning in report.warnings:
         print(f"  warning: {warning}")
     kept = any(name not in report.profiles_removed for name in before)
-    selinux_failed = False
-    if selinux_loaded:
-        if report.refused or kept:
-            kept_command = fgo_selinux.removal_command(fgo_profile)
-            print(f"  kept {fgo_selinux.NOTE}; to remove it, run: {kept_command}")
-        elif remove_selinux:
-            ok, message = fgo_selinux.remove(fgo_profile)
-            if ok:
-                print(f"  {message}")
-            else:
-                print(f"  warning: {message}")
-                selinux_failed = True
-        else:
-            kept_command = fgo_selinux.removal_command(fgo_profile)
-            print(f"  kept {fgo_selinux.NOTE}; to remove it, run: {kept_command}")
-    elif remove_selinux:
-        print(f"  {fgo_selinux.NOTE} is not loaded; nothing to remove")
-    return 1 if report.refused or kept or selinux_failed else 0
+    return 1 if report.refused or kept else 0
 
 
 def _launch_backend(backend, name: str, *, ignore_hold: bool = False) -> int:
@@ -991,6 +953,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         # The GPU probe's helper process (core/vkprobe.py): no config, logs or parser.
         return vkprobe.main()
     _make_output_encoding_safe()
+    qtbridge.install()  # core's image and inhibit hooks (#2322 architecture 8)
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.command is None:
@@ -1033,6 +996,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         config = Config.load(args.config)
     except ConfigReadError as exc:
         return launchnotice.cli_error(args, str(exc), 1)
+    config.use_download_budget()  # the one config that sets the speed limit (#2322)
     if config.notice:
         print(f"[warn] {config.notice}", file=sys.stderr)
     language = config.data.get("language")
@@ -1072,7 +1036,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         report = build_report(
             config.data,
             profile_name=args.profile,
-            doctor_text=_doctor_text(config),
+            doctor_text=doctor_text(config),
             config_path=config.path,
         )
         if args.stdout:
@@ -1198,6 +1162,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     code = 0
     failure: str | None = None  # why it stopped: a shortcut's launch notifies it (#1876)
+    open_game = False  # the user must log in or update: Gaming Mode opens the game (#2282)
     try:
         name = _resolve_profile(args, config)
         with _operation_lock(args.command, name, getattr(args, "action", None)):
@@ -1215,6 +1180,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     except BackendError as exc:
         print(f"[error] {exc.message}", file=sys.stderr)
         code, failure = exc.code, exc.message
+        open_game = launchnotice.needs_user(exc)
     # No KeyError branch: _resolve_profile reports a missing profile itself, and a KeyError from
     # a backend is a bug to log with its traceback, not "no such profile" (#2322).
     except Exception as exc:  # noqa: BLE001
@@ -1229,7 +1195,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             except (ValueError, TypeError):
                 pass
     launchnotice.refused_launch(
-        args.command, config, args.profile or config.active, failure, code=code
+        args.command, config, args.profile or config.active, failure, code=code, open_game=open_game
     )
     return code
 

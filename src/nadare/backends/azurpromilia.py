@@ -2,6 +2,10 @@
 # Copyright (C) 2026 Nadare contributors
 """Azur Promilia (JP), installed from the shared Yostar manifest feed."""
 
+import json
+import os
+import re
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
@@ -22,6 +26,52 @@ INSTALLED_BYTES = 84_158_595_039
 #: launcher. They stay when the player adds Launch arguments (#2041).
 LAUNCH_ARGS = ("-start=azurpromilia_launcher",)
 
+#: The official launcher's own file in the game folder; it records the installed ``version``.
+LAUNCHER_CONFIG = "game-launcher-config.json"
+#: The real file is a few hundred bytes; anything this large is not it.
+_LAUNCHER_CONFIG_MAX = 64 * 1024
+#: Dotted numbers only ("1.0.3"), at most 4 parts of up to 6 digits.
+_VERSION_RE = re.compile(r"\A\d{1,6}(?:\.\d{1,6}){1,3}\Z")
+
+
+def read_launcher_version(install_dir: Path | str | None) -> str | None:
+    """``version`` from the official launcher's config, or ``None`` if absent or unusable (#2281).
+
+    Read only, never written. A link, an oversized or undecodable file, another game's ``tag``,
+    the copy Nadare writes for CPDD (``written_by``), or a version that is not plain dotted
+    numbers all give ``None``.
+    """
+    if not install_dir:
+        return None
+    path = Path(install_dir) / LAUNCHER_CONFIG
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _LAUNCHER_CONFIG_MAX:
+            return None
+        raw = os.read(fd, _LAUNCHER_CONFIG_MAX + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(raw) > _LAUNCHER_CONFIG_MAX:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict) or "written_by" in data:
+        return None
+    if "tag" in data and data["tag"] != AzurPromiliaBackend.game_tag:
+        return None
+    version = data.get("version")
+    if not isinstance(version, str) or not _VERSION_RE.match(version.strip()):
+        return None
+    return version.strip()
+
 
 class AzurPromiliaBackend(ArknightsBackend):
     kind = KIND
@@ -31,6 +81,7 @@ class AzurPromiliaBackend(ArknightsBackend):
     direct_exe = "AzurPromiliaJP.exe"
     launcher_names = (direct_exe,)
     install_size_hint = INSTALLED_BYTES
+    imported_version_reader = staticmethod(read_launcher_version)
     # No game-specific display or presentation workaround has been verified.
     default_display = "x11"
     dxvk_config = ""

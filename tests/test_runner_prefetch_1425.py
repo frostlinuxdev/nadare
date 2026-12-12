@@ -129,16 +129,24 @@ class _Cfg:
         self.profiles = profiles
         self.notice = notice
         self.held = []
-        self.inside = False
+        self.depth = 0  # re-entrant, like Config's RLock
+
+    @property
+    def inside(self):
+        return self.depth > 0
 
     @contextlib.contextmanager
     def locked(self):
         self.held.append(True)
-        self.inside = True
+        self.depth += 1
         try:
             yield
         finally:
-            self.inside = False
+            self.depth -= 1
+
+    def profiles_copy(self):
+        with self.locked():
+            return copy.deepcopy(self.profiles)
 
 
 def test_the_settings_are_copied_under_the_config_lock(monkeypatch):

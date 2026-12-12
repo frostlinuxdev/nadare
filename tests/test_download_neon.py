@@ -70,6 +70,8 @@ class _FakePool:
 def small_ranges(monkeypatch):
     monkeypatch.setattr(dl, "RANGE_THRESHOLD", 100)
     monkeypatch.setattr(dl.urllib.request, "getproxies", lambda: {})
+    # These tests pin byte offsets of the one-span-per-connection layout (#2263 doubled it).
+    monkeypatch.setattr(dl, "_SPANS_PER_WORKER", 1)
 
 
 def test_oversized_range_is_rejected_on_every_retry(tmp_path):

@@ -37,7 +37,7 @@ def _config(tmp_path, kind: str, name: str = "sample", **profile):
 def test_runner_picker_is_hidden_for_kinds_that_do_not_use_a_runner(tmp_path, qapp):
     page = SettingsPage()
     try:
-        for kind in ("steam", "fgo-lepton", "script"):
+        for kind in ("steam", "script"):
             page.load(_config(tmp_path / f"{kind}.json", kind), "sample")
             game_tab = page.tabs.widget(1)
             assert not page.runner.isVisibleTo(game_tab), f"{kind} must not offer a runner"

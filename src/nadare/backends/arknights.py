@@ -349,6 +349,13 @@ class ArknightsBackend(DirectBackend):
         removal) lists and this plan does not, then record this plan. Never fails the sync."""
         current = {rf.path for rf in plan.files}
         dropped = tuple(sorted((before | set(owed)) - current))
+        folded = {path.casefold() for path in current}
+        if any(path.casefold() in folded for path in dropped) and directdl._case_insensitive(
+            self.install_dir()
+        ):
+            # A name that only changed case is the same file where the folder ignores case
+            # (#2281): the sync found it current, so removing the old name would delete it.
+            dropped = tuple(path for path in dropped if path.casefold() not in folded)
         self._remove_retired(plan, dropped)
         try:
             atomic_write_json(

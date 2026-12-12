@@ -15,7 +15,7 @@ import time as time  # noqa: E402, F401
 from dataclasses import dataclass
 from typing import Any
 
-from PyQt6.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QLinearGradient,
@@ -129,6 +129,14 @@ class GameSnapshot:
 #: Operation banner height (px).
 _BANNER_H = 110
 
+#: The backing behind the header's small lines over key art (#2427): dark enough that the
+#: meta line and the notice read on the brightest art, painted only behind those lines.
+HERO_BACKING = QColor(10, 14, 22, 215)
+#: Link colour in the hero notice; the palette's link blue is too dark on the backing (#2427).
+HERO_LINK = "#8fbcff"
+_BACKING_PAD_X, _BACKING_PAD_Y = 7, 2
+
+
 class HeroCard(QFrame):
     """The game hero panel: an optional full-bleed image under a dark gradient.
 
@@ -144,6 +152,30 @@ class HeroCard(QFrame):
         #: ``(source key, width, height)`` and the cropped pixmap painted for it.
         self._cropped_key: tuple[int, int, int] | None = None
         self._cropped: QPixmap | None = None
+        #: Labels painted over the art that get a dark backing (#2427).
+        self._backed: list[QWidget] = []
+
+    def set_backed(self, widgets: list[QWidget]) -> None:
+        """Paint a dark backing behind ``widgets`` whenever they show text over the art."""
+        self._backed = list(widgets)
+        for widget in self._backed:
+            widget.installEventFilter(self)
+        self.update()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt naming
+        if event.type() in (
+            QEvent.Type.Show,
+            QEvent.Type.Hide,
+            QEvent.Type.Move,
+            QEvent.Type.Resize,
+        ):
+            self._art_changed()
+        return super().eventFilter(watched, event)
+
+    def _art_changed(self) -> None:
+        self.update()
+        if isinstance(self.parentWidget(), _GamePage):
+            self.parentWidget().update()
 
     def set_source(self, source: QPixmap | None) -> None:
         self._source = source if (source is not None and not source.isNull()) else None
@@ -231,9 +263,39 @@ class HeroCard(QFrame):
         top.setColorAt(0.0, QColor(6, 8, 12, 130))
         top.setColorAt(1.0, QColor(6, 8, 12, 0))
         painter.fillRect(0, 0, width, height, top)
+        self._paint_backings(painter)
         painter.setPen(QPen(QColor(255, 255, 255, 26), 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(QRectF(0.5, 0.5, width - 1, height - 1), 15.5, 15.5)
+
+    def _paint_backings(self, painter: QPainter) -> None:
+        """A dark band under each line of backed labels that show text (#2427).
+
+        The scrims fade out toward the top right, where the meta line and the notice run, so
+        on bright art those lines nearly vanished. Labels on one line share one band, so the
+        meta line reads as one strip, not a row of boxes of different heights.
+        """
+        bands: list[QRectF] = []
+        for widget in self._backed:
+            if not widget.isVisibleTo(self) or not getattr(widget, "text", lambda: "x")():
+                continue
+            origin = widget.mapTo(self, QPoint(0, 0))
+            rect = QRectF(
+                origin.x() - _BACKING_PAD_X,
+                origin.y() - _BACKING_PAD_Y,
+                widget.width() + 2 * _BACKING_PAD_X,
+                widget.height() + 2 * _BACKING_PAD_Y,
+            )
+            for i, band in enumerate(bands):
+                if rect.top() < band.bottom() and band.top() < rect.bottom():
+                    bands[i] = band.united(rect)
+                    break
+            else:
+                bands.append(rect)
+        for band in bands:
+            shape = QPainterPath()
+            shape.addRoundedRect(band, 8, 8)
+            painter.fillPath(shape, HERO_BACKING)
 
 
 class _GamePage(QWidget):
@@ -564,7 +626,7 @@ class GameView(
         self.more_button.setObjectName("GhostButton")
         self.more_button.setAccessibleName("More")
         self.more_button.setToolTip(
-            i18n.tr("More: move or remove this game, add it to the app menu or Steam")
+            i18n.tr("More: move or remove this game, add it to the app menu, the desktop or Steam")
         )
         self.more_menu = QMenu(self.more_button)
         self.more_menu.addAction("Move game…").triggered.connect(
@@ -573,14 +635,16 @@ class GameView(
         self.more_menu.addAction("Uninstall or remove…").triggered.connect(
             lambda: self.remove_requested.emit(self._profile)
         )
-        # App menu / Steam (#1759): the label says what a click does now.
+        # App menu / desktop / Steam (#1759, #2342): the label says what a click does now.
         self.more_menu.addSeparator()
         self.menu_shortcut_action = self.more_menu.addAction(i18n.tr("Add to app menu"))
         self.menu_shortcut_action.triggered.connect(lambda: self._emit_shortcut("menu"))
+        self.desktop_shortcut_action = self.more_menu.addAction(i18n.tr("Add to desktop"))
+        self.desktop_shortcut_action.triggered.connect(lambda: self._emit_shortcut("desktop"))
         self.steam_shortcut_action = self.more_menu.addAction(i18n.tr("Add to Steam"))
         self.steam_shortcut_action.setToolTip(i18n.tr("As a non-Steam game; Steam must be closed"))
         self.steam_shortcut_action.triggered.connect(lambda: self._emit_shortcut("steam"))
-        self._shortcut_present = {"menu": False, "steam": False}
+        self._shortcut_present = {"menu": False, "desktop": False, "steam": False}
         self.more_menu.aboutToShow.connect(self._refresh_shortcut_actions)
         self.more_button.setMenu(self.more_menu)
         header.addWidget(self.more_button)
@@ -691,6 +755,15 @@ class GameView(
             self.notice_label,
         ):
             _text_shadow(label)
+        hero.set_backed(
+            [
+                self.backend_label,
+                self.version_label,
+                self.choice_label,
+                self.account_label,
+                self.notice_label,
+            ]
+        )
         copy.addStretch(1)
 
         self.primary = QPushButton("LAUNCH")
@@ -1110,15 +1183,24 @@ class GameView(
         whole = not foldable or (
             self._notice_open if self._notice_open is not None else not installed
         )
-        link = f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>'
+        link = self._notice_link(url, label)
         if not foldable:
             body = f"{html.escape(text)} {link}"
         elif whole:
-            body = f'{html.escape(text)} <a href="nadare:less">Show less</a> · {link}'
+            body = f"{html.escape(text)} {self._notice_link('nadare:less', 'Show less')} · {link}"
         else:
-            body = f'{html.escape(summary)} <a href="nadare:more">How this game runs</a> · {link}'
+            more = self._notice_link("nadare:more", "How this game runs")
+            body = f"{html.escape(summary)} {more} · {link}"
         self.notice_label.setText(body)
         self.notice_label.setVisible(True)
+
+    @staticmethod
+    def _notice_link(href: str, text: str) -> str:
+        """A notice link in a blue that reads on the hero's dark backing (#2427)."""
+        return (
+            f'<a href="{html.escape(href, quote=True)}" style="color:{HERO_LINK}">'
+            f"{html.escape(text)}</a>"
+        )
 
     def _on_notice_link(self, href: str) -> None:
         if href in ("nadare:more", "nadare:less"):
@@ -1169,16 +1251,25 @@ class GameView(
 
     #: ``profile -> (in the app menu, in Steam)``; MainWindow sets the real one (#1759).
     shortcut_state = staticmethod(lambda profile: (False, False))
+    #: ``profile -> on the desktop``; MainWindow sets the real one (#2342).
+    desktop_state = staticmethod(lambda profile: False)
 
     def _refresh_shortcut_actions(self) -> None:
         in_menu, in_steam = self.shortcut_state(self._profile) if self._profile else (False, False)
-        self._shortcut_present = {"menu": in_menu, "steam": in_steam}
+        on_desktop = bool(self._profile) and self.desktop_state(self._profile)
+        self._shortcut_present = {"menu": in_menu, "desktop": on_desktop, "steam": in_steam}
         remove_menu, add_menu = i18n.tr("Remove from app menu"), i18n.tr("Add to app menu")
+        remove_desk, add_desk = i18n.tr("Remove from desktop"), i18n.tr("Add to desktop")
         remove_steam, add_steam = i18n.tr("Remove from Steam"), i18n.tr("Add to Steam")
         self.menu_shortcut_action.setText(remove_menu if in_menu else add_menu)
+        self.desktop_shortcut_action.setText(remove_desk if on_desktop else add_desk)
         self.steam_shortcut_action.setText(remove_steam if in_steam else add_steam)
-        self.menu_shortcut_action.setEnabled(bool(self._profile))
-        self.steam_shortcut_action.setEnabled(bool(self._profile))
+        for action in (
+            self.menu_shortcut_action,
+            self.desktop_shortcut_action,
+            self.steam_shortcut_action,
+        ):
+            action.setEnabled(bool(self._profile))
 
     def _emit_shortcut(self, where: str) -> None:
         if not self._profile:

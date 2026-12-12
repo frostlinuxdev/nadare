@@ -161,3 +161,27 @@ def test_the_default_is_on_and_settings_save_it(tmp_path, qapp):
         assert Config.load(tmp_path / "config.json").data["notify_when_done"] is False
     finally:
         _close(window, qapp)
+
+
+# ---- a notice a backend raises during Play (#1979) ----------------------------------------
+def test_a_backend_notice_becomes_a_notification(tmp_path, qapp, sent):
+    from nadare.core.backends import Event
+
+    window = _window(tmp_path)
+    try:
+        window._on_event("wuwa", Event("log", "line", data={"notify": "Press Start Game."}))
+        window._on_event("wuwa", Event("log", "an ordinary line"))
+        assert sent == [("Wuthering Waves", "Press Start Game.")]
+    finally:
+        _close(window, qapp)
+
+
+def test_a_backend_notice_respects_the_setting(tmp_path, qapp, sent):
+    from nadare.core.backends import Event
+
+    window = _window(tmp_path, notify_when_done=False)
+    try:
+        window._on_event("wuwa", Event("log", "line", data={"notify": "Press Start Game."}))
+        assert sent == []
+    finally:
+        _close(window, qapp)

@@ -838,9 +838,9 @@ class WineGameBackend(
 
     def _refuse_if_shared(self, tree: Path, action: str = "remove") -> None:
         """Never delete or move a tree another profile's install dir or prefix overlaps."""
-        from ..core.removal import _shared_with
+        from ..core.removal import shared_with
 
-        other = _shared_with(self.ctx.config.profiles, self.ctx.name, tree.resolve())
+        other = shared_with(self.ctx.config.profiles, self.ctx.name, tree.resolve())
         if other:
             raise BackendError(f"refusing to {action} {tree}: it is shared with profile {other!r}")
 

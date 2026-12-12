@@ -5,11 +5,10 @@ import pytest
 from _backend_helpers import make_context, write_exe
 
 from nadare.backends import script
-from nadare.backends.fgo.backend import FgoLeptonBackend
 from nadare.core import process
 
 
-@pytest.mark.parametrize("backend", ["script", "lepton", "build_env"])
+@pytest.mark.parametrize("backend", ["script", "build_env"])
 @pytest.mark.parametrize("nested", [False, True])
 def test_launch_drops_implicit_credentials(backend, nested, tmp_path, monkeypatch):
     secrets = dict.fromkeys(
@@ -46,9 +45,6 @@ def test_launch_drops_implicit_credentials(backend, nested, tmp_path, monkeypatc
         monkeypatch.setattr(script, "stream", lambda argv, env, **kw: seen.append(env) or 0)
         assert script.ScriptBackend(make_context(tmp_path, "script", profile)).launch() == 0
         env = seen[0]
-    elif backend == "lepton":
-        context = make_context(tmp_path, "fgo-lepton", profile)
-        env = FgoLeptonBackend(context).adapter.env()
     else:
         env = process.build_env(profile, {"SDL_BACKEND_TOKEN": "backend-choice"})
         assert env["SDL_BACKEND_TOKEN"] == "backend-choice"

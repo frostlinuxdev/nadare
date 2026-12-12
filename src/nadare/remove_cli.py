@@ -28,7 +28,6 @@ def run(args: argparse.Namespace, config: Config) -> int:
             file=sys.stderr,
         )
         return 1
-    profile = dict(config.profiles[name])
     if not getattr(args, "yes", False):
         print(
             i18n.translate("would remove {name}; re-run with --yes to confirm", name=name),
@@ -68,9 +67,4 @@ def run(args: argparse.Namespace, config: Config) -> int:
     ):
         # The CLI counterpart of the app's Remove anyway (#2360).
         print("  to remove it anyway, run again with --allow-missing-drive")
-    from .core import fgo_selinux
-
-    note = fgo_selinux.single_game_note(profile) if not result.profile_kept else ""
-    for line in note.splitlines():
-        print(f"  {line}")
     return 1 if result.profile_kept else 0

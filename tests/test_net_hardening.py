@@ -156,7 +156,7 @@ def test_runner_install_passes_redirect_allowlist(monkeypatch, tmp_path):
     rid = next(iter(runners.RUNNERS))
     with pytest.raises(RuntimeError):
         runners.install(rid, latest=True)
-    assert seen.get("redirect_allowed") is runners._github_asset_host_allowed
+    assert seen.get("redirect_allowed") is runners.github_asset_host_allowed
 
 
 # --- 2-F4 ------------------------------------------------------------------

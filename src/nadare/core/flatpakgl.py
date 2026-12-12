@@ -4,8 +4,11 @@
 
 Inside Nadare's Flatpak, NVIDIA's userspace comes from Flathub extensions named
 after the exact host driver version. On a rolling distro the driver updates
-first; until the matching extensions are installed, games fail with no
-explanation. Mesa users need the 32-bit ``GL32.default`` extension instead.
+first; until the matching 64-bit extension is installed, games fail with no
+explanation. Mesa comes with the runtime.
+
+32-bit programs always run in Proton's WoW64 mode inside the Flatpak (#2400), so the 32-bit
+extensions (``Compat.i386``, ``GL32.*``) are neither checked nor installed.
 """
 
 from __future__ import annotations
@@ -15,17 +18,9 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import atomicfile, paths, process, sandbox
+from . import process, sandbox
 
 ROOT = Path("/")
-
-#: The Freedesktop runtime branch the Flatpak manifest uses; the 32-bit extensions must match it
-#: (#2309: a test keeps this equal to the manifest's ``runtime-version``).
-RUNTIME_BRANCH = "26.08"
-
-#: Set in the Nadare that the automatic install restarted (#2379). That start never installs and
-#: restarts by itself again, so packages that still do not show up cannot cause a restart loop.
-AUTO_RESTART_ENV = "NADARE_GRAPHICS_AUTO_RESTARTED"
 
 _VERSION = re.compile(r"Kernel Module.*?(\d+\.\d+(?:\.\d+)?)")
 
@@ -70,45 +65,23 @@ _NVIDIA_FIX_WORDS = (
 )
 
 
-def _nvidia_check(version: str, gl64: Path, gl32: Path) -> GlCheck:
+def _nvidia_check(version: str, gl64: Path) -> GlCheck:
     name = extension_name(version)
-    has_64 = (gl64 / name).is_dir()
-    has_32 = (gl32 / name).is_dir()
-    if has_64 and has_32:
-        return GlCheck(True, f"NVIDIA {version}, 64-bit and 32-bit packages present")
-
-    base = "org.freedesktop.Platform."
-    refs = []
-    if not has_64:
-        refs.append(f"{base}GL.{name}")
-    if not has_32:
-        refs.append(f"{base}GL32.{name}")
-    # Most Nadare users are not terminal people: say what to press,
-    # never a command, and never "use the AppImage" (not a fix). A brand-new driver only
-    # waits for Flathub, which adds it soon; Flatpak's own update fetches it too.
-    fix_words = _NVIDIA_FIX_WORDS
-    if not has_64 and not has_32:
-        summary = (
-            f"Your NVIDIA driver was updated to {version}, and the Flatpak does not have its "
-            "matching graphics package yet, so games will not start." + fix_words
-        )
-    elif not has_32:
-        summary = (
-            f"Your NVIDIA driver is {version}, but the Flatpak's 32-bit graphics package "
-            "for it is missing, so some games will not start." + fix_words
-        )
-    else:
-        summary = (
-            f"Your NVIDIA driver is {version}, but the Flatpak's 64-bit graphics package "
-            "for it is missing, so games will not start." + fix_words
-        )
-    return _graphics_result(summary, tuple(refs))
+    if (gl64 / name).is_dir():
+        return GlCheck(True, f"NVIDIA {version}, graphics package present")
+    # Most Nadare users are not terminal people: say what to press, never a command, and
+    # never "use the AppImage" (not a fix). A brand-new driver only waits for Flathub, which
+    # adds it soon; Flatpak's own update fetches it too.
+    summary = (
+        f"Your NVIDIA driver is {version}, but the Flatpak does not have its matching "
+        "graphics package yet, so games will not start." + _NVIDIA_FIX_WORDS
+    )
+    return _graphics_result(summary, (f"org.freedesktop.Platform.GL.{name}",))
 
 
 def check(root: Path) -> GlCheck:
-    """Check the Flatpak's graphics extensions without ever raising."""
+    """Check the Flatpak's 64-bit graphics extension without ever raising."""
     gl64 = root / "usr" / "lib" / "x86_64-linux-gnu" / "GL"
-    gl32 = root / "app" / "lib" / "i386-linux-gnu" / "GL"
     version_file = root / "proc" / "driver" / "nvidia" / "version"
 
     try:
@@ -124,42 +97,9 @@ def check(root: Path) -> GlCheck:
         return _cannot_tell()
 
     version = parse_nvidia_version(text)
-    if version is not None:
-        result = _nvidia_check(version, gl64, gl32)
-    elif not (gl32 / "default").is_dir():
-        result = _graphics_result(
-            "The Flatpak's 32-bit graphics package is missing, so some games will not "
-            "start.",
-            (f"org.freedesktop.Platform.GL32.default//{RUNTIME_BRANCH}",),
-        )
-    else:
-        result = GlCheck(True, "Mesa, 32-bit package present")
-
-    # Flatpak's i386 Compat extension is what provides the 32-bit system libraries;
-    # without it even the 32-bit GL extension has nothing to load.
-    compat_ref = f"org.freedesktop.Platform.Compat.i386//{RUNTIME_BRANCH}"
-    if (root / "app" / "lib" / "i386-linux-gnu" / "libc.so.6").exists():
-        return result
-    compat_summary = (
-        "The Flatpak's 32-bit system libraries are missing, so 32-bit games will not "
-        "start."
-    )
-    if result.ok:
-        return _graphics_result(compat_summary, (compat_ref,))
-    if result.refs and all(".GL32." in ref for ref in result.refs):
-        # Only 32-bit pieces are missing: one sentence, not two that say the same thing.
-        both = "32-bit system libraries and 32-bit graphics package are missing"
-        if version is not None:
-            summary = (
-                f"Your NVIDIA driver is {version}, but the Flatpak's {both}, so 32-bit "
-                "games will not start." + _NVIDIA_FIX_WORDS
-            )
-        else:
-            summary = f"The Flatpak's {both}, so 32-bit games will not start."
-        return _graphics_result(summary, (compat_ref, *result.refs))
-    return _graphics_result(
-        compat_summary + " " + result.summary, (compat_ref, *result.refs)
-    )
+    if version is None:
+        return GlCheck(True, "Mesa")
+    return _nvidia_check(version, gl64)
 
 
 def _install_failure(stderr: str) -> str:
@@ -223,35 +163,6 @@ def install_missing(
     return True, "Installed. Restart Nadare to use the new graphics packages."
 
 
-#: The packages the automatic install at start has already handled (#2379). ``flatpak install``
-#: exits 0 for packages that are already there, so a check that keeps reporting them missing
-#: would otherwise install nothing and restart Nadare on every start.
-AUTO_STAMP_NAME = "flatpak-graphics-auto-installed"
-
-
-def auto_stamp_path() -> Path:
-    return paths.state_dir() / AUTO_STAMP_NAME
-
-
-def auto_install_done(refs: tuple[str, ...]) -> bool:
-    """True when the automatic install already handled exactly these packages."""
-    try:
-        text = auto_stamp_path().read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return False
-    return set(text.split()) == set(refs)
-
-
-def remember_auto_install(refs: tuple[str, ...]) -> None:
-    """Record that the automatic install handled ``refs``; never raises."""
-    try:
-        atomicfile.write(
-            auto_stamp_path(), "".join(f"{ref}\n" for ref in sorted(refs)), make_parent=True
-        )
-    except OSError:
-        pass
-
-
 def problem() -> GlCheck | None:
     """Return the graphics problem inside the Flatpak, otherwise None."""
     try:
@@ -263,27 +174,55 @@ def problem() -> GlCheck | None:
         return None
 
 
+def wow64_needed() -> bool:
+    """Whether Proton should run 32-bit programs in its WoW64 mode: always inside the Flatpak.
+
+    WoW64 needs neither the i386 Compat extension nor a GL32 driver, so the Flatpak never has to
+    install them (#2400), and every user takes the same tested path. Never raises.
+    """
+    try:
+        return bool(sandbox.in_flatpak())
+    except Exception:  # noqa: BLE001 - a launch must never break on this check
+        return False
+
+
+def runner_supports_wow64(proton: Path | str) -> bool:
+    """Whether the runner's ``proton`` script reads ``PROTON_USE_WOW64``.
+
+    Every runner in the catalog does; an older one ignores the switch, and its 32-bit programs
+    then need 32-bit libraries the Flatpak no longer has. An unreadable script counts as
+    supported: no warning rather than a wrong one.
+    """
+    try:
+        with open(proton, "rb") as fh:
+            return b"PROTON_USE_WOW64" in fh.read(4 * 1024 * 1024)
+    except OSError:
+        return True
+
+
+def apply_wow64(env: dict[str, str]) -> None:
+    """Turn WoW64 on in ``env`` when :func:`wow64_needed`; a value the user set wins."""
+    if wow64_needed():
+        env.setdefault("PROTON_USE_WOW64", "1")
+
+
 #: Wait (up to 30 s) until the old Nadare has let go of its single-instance socket, then start
 #: the GUI: a start while the old one still runs would only hand over to it and exit.
 _RESTART_SCRIPT = (
-    'n=0; while [ -S "$1" ] && [ "$n" -lt 150 ]; do sleep 0.2; n=$((n+1)); done; '
-    "exec nadare gui"
+    'n=0; while [ -S "$1" ] && [ "$n" -lt 150 ]; do sleep 0.2; n=$((n+1)); done; exec nadare gui'
 )
 
 
-def restart_argv(socket: str, *, auto: bool = False) -> list[str]:
+def restart_argv(socket: str) -> list[str]:
     """The command that starts a fresh Nadare once this one has quit.
 
     Flatpak mounts its graphics packages when an instance starts, so a child inside this
     sandbox would still miss the new ones. The portal (``flatpak-spawn`` without ``--host``)
     starts a new instance of the app instead; ``--latest-version`` picks up an app update too.
-    ``auto`` marks a restart nobody asked for with :data:`AUTO_RESTART_ENV` (#2379).
     """
-    marker = [f"--env={AUTO_RESTART_ENV}=1"] if auto else []
     return [
         "flatpak-spawn",
         "--latest-version",
-        *marker,
         "/bin/sh",
         "-c",
         _RESTART_SCRIPT,
@@ -292,11 +231,11 @@ def restart_argv(socket: str, *, auto: bool = False) -> list[str]:
     ]
 
 
-def restart_nadare(socket: str, *, auto: bool = False, popen=subprocess.Popen) -> bool:
+def restart_nadare(socket: str, *, popen=subprocess.Popen) -> bool:
     """Start the fresh Nadare in the background; the caller quits right after. Never raises."""
     try:
         popen(  # noqa: S603 - fixed argv built above
-            restart_argv(socket, auto=auto),
+            restart_argv(socket),
             env=process.child_environ(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -309,9 +248,10 @@ def restart_nadare(socket: str, *, auto: bool = False, popen=subprocess.Popen) -
 
 
 def guard_launch(backend) -> None:
-    """Refuse to start a game while the Flatpak lacks the driver's graphics package.
+    """Refuse to start a game while the Flatpak lacks the driver's 64-bit graphics package.
 
-    Without it the game fails or runs without the GPU, and nothing says why. A Steam game
+    Without it the game fails or runs without the GPU, and nothing says why. 32-bit programs
+    run in WoW64 mode (:func:`wow64_needed`), so no 32-bit package matters. A Steam game
     is started by the host's Steam (#1224), so the Flatpak's packages do not matter there.
     Never raises anything but the refusal: an unexpected error lets the launch go ahead.
     """
@@ -334,13 +274,9 @@ def guard_launch(backend) -> None:
 
 
 __all__ = [
-    "AUTO_STAMP_NAME",
-    "auto_install_done",
-    "auto_stamp_path",
-    "remember_auto_install",
-    "AUTO_RESTART_ENV",
     "ROOT",
     "GlCheck",
+    "apply_wow64",
     "check",
     "extension_name",
     "guard_launch",
@@ -349,4 +285,6 @@ __all__ = [
     "problem",
     "restart_argv",
     "restart_nadare",
+    "runner_supports_wow64",
+    "wow64_needed",
 ]

@@ -126,7 +126,7 @@ from .main_window_parts.selfupdate import (
 from .main_window_parts.shared import (
     DOWNLOAD_CONFIRM_BYTES,
 )
-from .main_window_parts.shortcuts import ShortcutsMixin, shortcut_state
+from .main_window_parts.shortcuts import ShortcutsMixin, on_desktop, shortcut_state
 from .main_window_parts.store_actions import (
     StoreActionsMixin,
 )
@@ -235,8 +235,6 @@ class MainWindow(
         self._graphics_refs: tuple[str, ...] = ()
         self._installing_graphics = False
         self._graphics_restart = False
-        self._graphics_auto = False
-        self._graphics_auto_refs: tuple[str, ...] = ()
         self._settings_return = ""  # the game page Settings was opened from, if any
         self._runner_update_profile = ""  # the game a critical runner offer opens
         self._operations = OperationPresentation()
@@ -346,7 +344,6 @@ class MainWindow(
         self.spare_copies_ready.connect(self._offer_spare_copies)
         self.spare_copies_done.connect(self._spare_copies_finished)
         self.graphics_installed.connect(self._graphics_install_finished)
-        self._auto_install_graphics()  # once per start, after the signal above (#2379)
         self.sandbox_ready_known.connect(self._sandbox_probe_answered)
         self._sandbox_probe_running = False
         #: The background probe's answer, used when the cache cannot answer (never re-probed in a
@@ -557,6 +554,7 @@ class MainWindow(
         self.game.move_requested.connect(self._open_move)
         self.game.shortcut_requested.connect(self._on_shortcut_requested)
         self.game.shortcut_state = shortcut_state
+        self.game.desktop_state = on_desktop
         self.library.remove_game.connect(self._on_remove_requested)
         self.library.favourite_toggled.connect(self._on_favourite_toggled)
         self.game.report_requested.connect(self._show_support_report)
@@ -1662,13 +1660,11 @@ class MainWindow(
         return True
 
     def _has_direct_manifest(self, profile: str) -> bool:
-        """Whether this profile's game has a background update check (manifest, or FGO's)."""
+        """Whether this profile's game has a background update check."""
         data = self.config.profiles.get(profile) or {}
         kind = str(data.get("backend") or "")
         if kind == "stellasora-yostar" or kind in DIRECT_KINDS:
             return True  # always direct-download
-        if kind == "fgo-lepton":
-            return True  # lepton-fgo check-update (#1831)
         if kind == "launcher-nikke":
             # Without its launcher Nadare keeps NIKKE's client current itself.
             extra = data.get("extra")

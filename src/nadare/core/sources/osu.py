@@ -21,7 +21,7 @@ from typing import Any
 from .. import atomicfile, paths
 from ..directdl import DirectError
 from ..events import Cancelled
-from ..runners import GITHUB_API, _github_asset_host_allowed
+from ..runners import GITHUB_API, github_asset_host_allowed
 from . import Fetch, default_fetch
 
 log = logging.getLogger(__name__)
@@ -89,7 +89,7 @@ def parse(document: Any) -> Release:
             continue
         asset = _asset(release, version)
         url = asset.get("browser_download_url")
-        if not isinstance(url, str) or not _github_asset_host_allowed(url):
+        if not isinstance(url, str) or not github_asset_host_allowed(url):
             raise DirectError(f"osu!: release {version} does not download from GitHub")
         size = asset.get("size")
         if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
@@ -127,7 +127,7 @@ def _cached_release(entry: dict[str, Any] | None) -> Release | None:
         isinstance(version, str)
         and version.endswith(STABLE_SUFFIX)
         and isinstance(url, str)
-        and _github_asset_host_allowed(url)
+        and github_asset_host_allowed(url)
         and isinstance(size, int)
         and not isinstance(size, bool)
         and size > 0

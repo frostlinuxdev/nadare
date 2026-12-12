@@ -44,7 +44,7 @@ def _builds() -> list[Path]:
     from . import userns
 
     builds: list[Path] = []
-    for raw in userns._srt_bwrap_paths():
+    for raw in userns.srt_bwrap_paths():
         # <build>/pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap
         path = Path(raw)
         if len(path.parents) > 3:

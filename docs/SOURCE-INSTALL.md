@@ -1,7 +1,7 @@
 # Installing and running from source
 
 The prebuilt AppImage is the easiest way to use Nadare (see the [README](../README.md)).
-This page is for running from a checkout, for FGO, and for the per-game requirements.
+This page is for running from a checkout, and for the per-game requirements.
 
 ## Requirements
 
@@ -21,14 +21,6 @@ This page is for running from a checkout, for FGO, and for the per-game requirem
   On Ubuntu 24.04+ that downloaded runtime needs one AppArmor profile (one command,
   see `docs/TESTERS.md`); `nadare doctor` shows it. Linux Mint turns that
   restriction off and is not affected.
-
-**For Fate/Grand Order (NA)** the heavy lifting is in **lepton-fgo**;
-its `lepton/check-host.sh`
-reports the exact list. In short: a live Wayland session, `podman` with the
-`crun` runtime, `zstd`, binderfs, `~30 GiB` free, and an NVIDIA (proprietary/Vulkan) or
-Mesa GPU. Nadare downloads a pinned, sha256-checked `lepton-fgo` release on the
-first install, unless you point the profile (or `$LEPTON_FGO_REPO`) at your own
-checkout. FGO support is **experimental** (tested on NVIDIA + CachyOS only).
 
 ## Install system packages (source installs)
 
@@ -109,30 +101,6 @@ checksum-verified on first install; `"cachyos"` and `"ge"` are alternatives):
 }
 ```
 
-**Fate/Grand Order (NA)** (source checkouts only; the beta AppImage is built
-without FGO. Point `repo` at your `lepton-fgo` checkout; see its README to
-install the stack first):
-```json
-{
-  "schema": 1,
-  "active_profile": "fgo",
-  "profiles": {
-    "fgo": {
-      "backend": "fgo-lepton",
-      "title": "Fate/Grand Order (NA)",
-      "context": "fgo",
-      "repo": "~/lepton-fgo",
-      "mode": "strict",
-      "accept_account_notice": true
-    }
-  }
-}
-```
-
-`accept_account_notice` records that you have read lepton-fgo's account-recovery
-notice. The FGO installer refuses to skip it by design; unattended installs must
-set it.
-
 ### Run
 
 The CLI is plumbing beside the GUI: shortcuts, diagnostics and automation use it, and
@@ -141,7 +109,7 @@ commands; `login` and `remake-prefix` below are advanced ones it still runs.
 
 ```sh
 .venv/bin/nadare list                  # show profiles
-.venv/bin/nadare status -p czn         # or -p fgo
+.venv/bin/nadare status -p czn
 .venv/bin/nadare install -p czn        # first-time setup + download
 .venv/bin/nadare login   -p czn        # QR login for STOVE (CZN)
 .venv/bin/nadare launch  -p czn        # renew token + update + play
@@ -183,9 +151,6 @@ entry point (`app.run_gui` → `nadare.gui.run`).
     *"Remember me unavailable: system keyring not usable"* — `nadare doctor`
     prints the reason on its `keyring:` line).
     *Log out* on the game page forgets the saved login and the in-memory session.
-- **FGO:** `install` calls `lepton-fgo`'s `install.sh`, which builds the stack,
-  boots the context and installs the APKs. The first in-game launch downloads
-  ~1.5 GB. The window is a plain Wayland client (no gamescope mode yet).
 
 You log in once per profile. A launch anywhere else can retire the game session
 even while its expiry still looks valid; Nadare mints a fresh one on every
@@ -208,8 +173,5 @@ The CZN PCSDK stub is rebuilt automatically when missing; force a rebuild with
 replace the old one. Nadare does not update itself. (A crash-safe update journal
 exists in the code but game updaters do not use it yet.)
 Direct-mode games (Arknights and Stella Sora, which download directly by default) show an UPDATE button when the published manifest version differs from the version last synced; this check honours the *Check for launcher and game updates* setting.
-
-FGO's runtime stack is updated by `lepton-fgo update`; Nadare calls it as part of
-the backend's `update`.
 
 ---

@@ -48,6 +48,7 @@ from ..core.sandboxed import SANDBOX_EXEMPTION_OPTIONS
 from ..core.sources import Fetch, fetch_cancel, patch_list_fetch
 from .direct_display import says_auto_wayland, x11_display_option
 from .direct_leftovers import LeftoverStateMixin
+from .direct_missing import MissingFilesMixin
 from .direct_receipt import RECEIPT_LIMIT, update_receipt  # noqa: F401 (re-exported)
 from .wine import profile_setting
 from .winegame import (
@@ -120,7 +121,7 @@ def _base_version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) if part.isdigit() else 0 for part in base.split("."))
 
 
-class DirectBackend(LeftoverStateMixin, WineGameBackend):
+class DirectBackend(MissingFilesMixin, LeftoverStateMixin, WineGameBackend):
     """Base for the per-game classes below; never registered on its own."""
 
     def _before_sync(self) -> None:
@@ -1106,31 +1107,6 @@ class DirectBackend(LeftoverStateMixin, WineGameBackend):
         self._ensure_game_drive()
         self._note_missing_files()
         return self._launch_direct()
-
-    def _note_missing_files(self) -> list[str]:
-        """Say once when files the last finished sync installed are gone (#2281 item 9).
-
-        Local record only, no network, never blocks Play. Sizes are not compared: a
-        translation patch or the game's own in-game update changes them on purpose.
-        """
-        try:
-            root = self.install_dir()
-            missing = sorted(
-                path for path in self._installed_files() if not (root / path).exists()
-            )
-        except (OSError, ValueError) as exc:  # bookkeeping must never fail a launch
-            log.debug("%s: could not check the installed files: %s", self.display_name, exc)
-            return []
-        if missing:
-            shown = ", ".join(missing[:3]) + (", …" if len(missing) > 3 else "")
-            count = "1 game file is" if len(missing) == 1 else f"{len(missing)} game files are"
-            message = (
-                f"{self.display_name}: {count} missing ({shown}). "
-                "If the game does not start or stops loading, run Check game files."
-            )
-            self.info(message, missing=len(missing))
-            self.ctx.emit(Event("status", message))
-        return missing
 
     def _ensure_game_drive(self) -> None:
         if not self.game_drive_letter:

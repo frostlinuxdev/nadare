@@ -14,6 +14,8 @@ from __future__ import annotations
 import base64
 import contextlib
 import contextvars
+import datetime
+import email.utils
 import errno
 import hashlib
 import http.client
@@ -132,6 +134,10 @@ class HTTPStatusError(DownloadError):
         valid = retry_after is not None and math.isfinite(retry_after) and retry_after >= 0
         self.retry_after = min(retry_after, RETRY_AFTER_MAX) if valid else None
         self.url = public_url(url) if url is not None else None
+        self.host_hold: tuple[str, float] | None = None
+        if url is not None and status in _HOST_PAUSE_STATUSES and self.retry_after:
+            # The server asked every client to wait, not just this request (#2263).
+            self.host_hold = hold_host(url, self.retry_after)
         self.headers: dict[str, str] = (
             {
                 str(k).lower(): str(v)
@@ -187,11 +193,101 @@ def parse_retry_after(value: str | None) -> float | None:
         return None
     try:
         seconds = float(value.strip())
-    except ValueError:  # the HTTP-date form; fall back to normal backoff
-        return None
+    except ValueError:
+        seconds = _retry_after_date(value)
+        if seconds is None:
+            return None
     if not math.isfinite(seconds) or seconds < 0:
         return None
     return min(seconds, RETRY_AFTER_MAX)
+
+
+def _retry_after_date(value: str) -> float | None:
+    """Seconds until the HTTP-date form of ``Retry-After`` (0 once it has passed), or None."""
+    try:
+        when = email.utils.parsedate_to_datetime(value.strip())
+    except (TypeError, ValueError, IndexError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.UTC)
+    return max(0.0, when.timestamp() - time.time())
+
+
+#: Statuses whose ``Retry-After`` pauses every request to that host (#2263).
+_HOST_PAUSE_STATUSES = frozenset({429, 503})
+_host_pauses: dict[str, float] = {}
+_host_pauses_lock = threading.Lock()
+
+
+def _host_key(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    default = {"https": 443, "http": 80}.get(parts.scheme.lower())
+    return f"{parts.scheme.lower()}://{host}:{port or default}"
+
+
+def hold_host(url: str, seconds: float) -> tuple[str, float] | None:
+    """Pause every request to ``url``'s host for ``seconds`` (capped); never shortens a pause.
+
+    Returns the pause this call set, for :func:`served_host_pause`, or None when a longer one
+    was already in place.
+    """
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    until = time.monotonic() + min(seconds, RETRY_AFTER_MAX)
+    key = _host_key(url)
+    with _host_pauses_lock:
+        if until > _host_pauses.get(key, 0.0):
+            _host_pauses[key] = until
+            return key, until
+    return None
+
+
+def served_host_pause(exc: BaseException) -> None:
+    """The caller has just waited out ``exc``'s own Retry-After: its host pause is over.
+
+    Without this the retry's next request would wait for the same pause a second time whenever
+    the clock had not quite reached it. A longer pause set since then is kept.
+    """
+    hold = getattr(exc, "host_hold", None)
+    if not hold:
+        return
+    key, until = hold
+    with _host_pauses_lock:
+        if _host_pauses.get(key) == until:
+            del _host_pauses[key]
+
+
+def host_pause_left(url: str) -> float:
+    """Seconds left of the pause on ``url``'s host, 0 when there is none."""
+    key = _host_key(url)
+    now = time.monotonic()
+    with _host_pauses_lock:
+        until = _host_pauses.get(key)
+        if until is not None and until <= now:
+            del _host_pauses[key]
+            until = None
+    return 0.0 if until is None else until - now
+
+
+def pause_for_host(url: str, cancel: Cancel | None) -> None:
+    """Wait out a server's Retry-After on this host before asking it again (#2263)."""
+    _check_cancel(cancel)
+    left = host_pause_left(url)
+    if left > 0:
+        _sleep(left, cancel)
+
+
+def clear_host_pauses() -> None:
+    """Forget every host pause (tests)."""
+    with _host_pauses_lock:
+        _host_pauses.clear()
 
 
 def transient_status(status: int) -> bool:
@@ -243,6 +339,36 @@ class RedirectRefused(DownloadError):
     """
 
 
+def check_redirect(
+    current: str,
+    location: str,
+    *,
+    origin: tuple[str, str, int],
+    redirect_allowed: Callable[[str], bool] | None,
+) -> tuple[str, bool]:
+    """The one redirect policy of both HTTP stacks (#2322 architecture 6).
+
+    Returns ``(target, keep_credentials)``: the absolute target, and whether it is still
+    on ``origin`` (the first URL's scheme, host and port), so credential headers may go
+    with it. Raises :class:`RedirectRefused` for an unparsable target, a fall back to
+    http after https (on this hop or since the first URL), or a target ``redirect_allowed``
+    refuses.
+    """
+    target = urllib.parse.urljoin(current, location)
+    try:
+        tscheme, thost, tport, _ = _split_url(target)
+        cscheme = _split_url(current)[0]
+    except DownloadError as exc:
+        # The target, not the raw Location: a relative Location has no scheme, so
+        # public_text cannot strip a key or login it carries (#1853).
+        raise RedirectRefused(f"refusing redirect from {current} to {target!r}: {exc}") from exc
+    if tscheme != "https" and "https" in (origin[0], cscheme):
+        raise RedirectRefused(f"refusing insecure redirect from {current} to {target}")
+    if redirect_allowed is not None and not redirect_allowed(target):
+        raise RedirectRefused(f"redirect to disallowed URL: {target}")
+    return target, (tscheme, thost, tport) == tuple(origin)
+
+
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     """A redirect handler that never leaks credentials or downgrades to http.
 
@@ -250,8 +376,8 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     ``Authorization`` and ``Cookie`` — onto the redirect target regardless of
     origin, and follows ``https``→``http``.  This subclass drops credentials
     whenever the origin changes, refuses an insecure downgrade, and consults an
-    optional per-hop ``redirect_allowed`` allow-list callback.  (The
-    :class:`HttpClientPool` already implements the same policy by hand.)
+    optional per-hop ``redirect_allowed`` allow-list callback. The policy is
+    :func:`check_redirect`, shared with :class:`HttpClientPool`.
     """
 
     def __init__(self, redirect_allowed: Callable[[str], bool] | None = None) -> None:
@@ -273,24 +399,24 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise RedirectRefused(message)
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = urllib.parse.urljoin(req.full_url, newurl)
         try:
-            origin = _split_url(req.full_url)[:3]
-            tscheme, thost, tport, _ = _split_url(target)
-        except DownloadError as exc:
-            # The target, not the raw Location: a relative Location has no scheme, so
-            # public_text cannot strip a key or login it carries (#1853).
-            self._refuse(
-                fp, f"refusing redirect from {req.full_url} to {target!r}: {exc}"
+            if not hasattr(req, "_nadare_origin"):
+                # The first URL of the chain; later requests inherit it below.
+                req._nadare_origin = _split_url(req.full_url)[:3]
+            _target, keep = check_redirect(
+                req.full_url,
+                newurl,
+                origin=req._nadare_origin,
+                redirect_allowed=self._redirect_allowed,
             )
-        if origin[0] == "https" and tscheme != "https":
-            self._refuse(fp, f"refusing insecure redirect from {req.full_url} to {target}")
-        if self._redirect_allowed is not None and not self._redirect_allowed(target):
-            self._refuse(fp, f"redirect to disallowed URL: {target}")
+        except DownloadError as exc:  # RedirectRefused, or an unparsable request URL
+            self._refuse(fp, str(exc))
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and (tscheme, thost, tport) != origin:
-            for header in [h for h in new.headers if h.lower() in CREDENTIAL_HEADERS]:
-                del new.headers[header]
+        if new is not None:
+            new._nadare_origin = req._nadare_origin
+            if not keep:
+                for header in [h for h in new.headers if h.lower() in CREDENTIAL_HEADERS]:
+                    del new.headers[header]
         return new
 
 
@@ -448,6 +574,7 @@ def http_open(
     follow a cross-origin hop, ``https``→``http`` is refused, and a supplied
     ``redirect_allowed`` allow-list is enforced per hop.
     """
+    pause_for_host(url, _DIAL_CANCEL.get())
     opener = _build_opener(redirect_allowed)
     send_state = getattr(opener, "_nadare_send_state", None)
     try:
@@ -1383,6 +1510,16 @@ def _download_once(
 
 RANGE_THRESHOLD = 256 << 20
 _MAX_RANGE_WORKERS = 32
+#: Byte ranges per connection: a connection that finishes early takes the next range instead of
+#: idling while the slowest one finishes the tail (#2263).
+_SPANS_PER_WORKER = 2
+_MAX_RANGE_SPANS = _MAX_RANGE_WORKERS * _SPANS_PER_WORKER
+
+
+def range_spans(workers: int) -> int:
+    """How many byte ranges a new ranged download of ``workers`` connections is split into."""
+    workers = max(1, min(_MAX_RANGE_WORKERS, workers))
+    return 1 if workers == 1 else min(_MAX_RANGE_SPANS, workers * _SPANS_PER_WORKER)
 
 
 class RangeUnsupported(DownloadError):
@@ -1508,6 +1645,7 @@ def download_range(
             if delay is None:
                 delay = retry_delay(backoff, attempt)
             _sleep(delay, cancel)
+            served_host_pause(exc)
     cause = scrub_exception(last_error) if last_error is not None else None
     raise DownloadError(f"range download failed for {url}: {last_error}") from cause
 
@@ -1528,7 +1666,7 @@ def _clear_ranges(part: Path, *, force: bool = False) -> None:
             return
 
     # The previous layout may have used any supported worker count.
-    for path in _range_paths(part, _MAX_RANGE_WORKERS):
+    for path in _range_paths(part, _MAX_RANGE_SPANS):
         path.unlink(missing_ok=True)
         path.with_name(path.name + ".done").unlink(missing_ok=True)
     metadata.with_name(metadata.name + ".tmp").unlink(missing_ok=True)
@@ -1564,7 +1702,7 @@ def _read_range_state(metadata: Path, identity: str) -> tuple[int, int] | None:
     spans, joined = state.get("spans"), state.get("joined", 0)
     if (
         not isinstance(spans, int) or isinstance(spans, bool)
-        or not 1 <= spans <= _MAX_RANGE_WORKERS
+        or not 1 <= spans <= _MAX_RANGE_SPANS
         or not isinstance(joined, int) or isinstance(joined, bool)
         or not 0 <= joined <= spans
     ):
@@ -1642,7 +1780,7 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
         if saved is None:
             # An absent or other identity also invalidates any orphaned spans.
             _clear_ranges(part, force=True)
-            spans, joined = workers, 0
+            spans, joined = range_spans(workers), 0
             _write_range_state(metadata, identity, spans, joined, before_write)
         else:
             spans, joined = saved
@@ -2136,6 +2274,7 @@ def _download_guarded(
                 )
             )
             _sleep(delay, cancel)
+            served_host_pause(exc)
 
     _remove_if_empty(part)  # a network failure keeps what arrived, so a retry resumes
     cause = scrub_exception(last_error) if last_error is not None else None
@@ -2451,6 +2590,7 @@ class HttpClientPool:
         download's own token reaches it without this, through :func:`_watch_connect`.
         """
         with _watch_connect(cancel):
+            pause_for_host(url, _DIAL_CANCEL.get())
             return self._open(
                 url,
                 headers=headers,
@@ -2521,21 +2661,16 @@ class HttpClientPool:
                     self._forget(scheme, host, port)
                 if not location:
                     raise DownloadError(f"redirect without Location for {current}")
-                target = urllib.parse.urljoin(current, location)
-                tscheme, thost, tport, _ = _split_url(target)
-                if origin[0] == "https" and tscheme != "https":
-                    raise RedirectRefused(
-                        f"refusing insecure redirect from {current} to {target}"
-                    )
-                if (tscheme, thost, tport) != origin:
+                target, keep = check_redirect(
+                    current, location, origin=origin, redirect_allowed=redirect_allowed
+                )
+                if not keep:
                     # Never forward credentials to a different origin.
                     request_headers = {
                         k: v
                         for k, v in request_headers.items()
                         if k.lower() not in CREDENTIAL_HEADERS
                     }
-                if redirect_allowed is not None and not redirect_allowed(target):
-                    raise RedirectRefused(f"redirect to disallowed URL: {target}")
                 current = target
                 continue
             return transfer.Response(HttpResponse(response, conn), current, opened)

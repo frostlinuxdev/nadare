@@ -7,7 +7,6 @@ Widget adapter for :mod:`nadare.gui.operation_presentation`.
 
 from __future__ import annotations
 
-import copy
 import logging
 import time
 from typing import Any
@@ -74,6 +73,8 @@ def _status_error_text(kind: str, message: str) -> str:
     which says what to do and where the old files are; the generic text would say "add it
     again" (seen in the b23-rc1 click-through).
     """
+    if kind == core_backends.OLD_FGO:
+        return core_backends.FGO_UNAVAILABLE
     if core_backends.retired_replacement(kind) is not None:
         return message
     if not kind or not core_backends.is_available(kind):
@@ -297,6 +298,10 @@ class OperationsMixin:
 
     # ---- controller fan-out -------------------------------------------------
     def _on_event(self, profile: str, event: Event) -> None:
+        notice = (event.data or {}).get("notify")
+        if notice and self.config.data.get("notify_when_done", True):
+            # A backend's word to the player during Play (#1979: the launcher opened instead).
+            notify.send(self._game_title(profile), str(notice))
         if (
             event.kind == "error"
             and self._busy.get(profile) == "launch"
@@ -669,7 +674,9 @@ class OperationsMixin:
         """Show a failed check (and keep it in the snapshot) until a retry works."""
         kind = self._backend_kind(profile)
         message = _status_error_text(kind, message)
-        retired = core_backends.retired_replacement(kind) is not None
+        retired = (
+            kind == core_backends.OLD_FGO or core_backends.retired_replacement(kind) is not None
+        )
         status = Status(state="error", message=message, data={"retired": True} if retired else {})
         self._status_errors[profile] = self._status_errors.get(profile, 0) + 1
         snap = self._snapshot(profile)
@@ -773,8 +780,7 @@ class OperationsMixin:
             # The worker threads must not read the live Config (a Settings save could resize
             # it), and each call takes the settings as they are now: "Remember me" turned off
             # while the dialog was open must hold for the agreement (#799).
-            with self.config.locked():
-                return Config(path=self.config.path, data=copy.deepcopy(self.config.data))
+            return self.config.snapshot()
 
         shown: dict[str, object] = {}
 

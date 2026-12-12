@@ -122,5 +122,5 @@ def test_run_passes_the_profile_to_the_lock_and_wires_the_signal():
     from pathlib import Path
 
     text = Path("src/nadare/gui/__init__.py").read_text(encoding="utf-8")
-    assert "SingleInstance(profile=profile)" in text
+    assert "SingleInstance(profile=profile, activation_token=launch_token)" in text
     assert "profile_requested.connect" in text
