@@ -49,21 +49,6 @@ def test_remember_notice_is_plain_and_actionable(appimage):
     assert "sign in again" in REMEMBER_NOTICE
 
 
-def test_add_game_fgo_tooltip_names_the_appimage_command(appimage):
-    from nadare.gui.add_game import CATALOG
-
-    fgo = next(g for g in CATALOG if g.kind == "fgo-lepton")
-    assert f"{APPIMAGE} doctor --fgo" in fgo.badge_help
-    assert "nadare doctor" not in fgo.badge_help
-
-
-def test_fgo_page_notice_names_the_appimage_command(appimage):
-    from nadare.backends.fgo.backend import FgoLeptonBackend
-
-    assert f"{APPIMAGE} doctor --fgo" in FgoLeptonBackend.page_notice[0]
-    assert "nadare doctor" not in FgoLeptonBackend.page_notice[0]
-
-
 def test_hostlibs_hint_names_the_appimage_command(appimage):
     from nadare.core import hostlibs
 
@@ -114,5 +99,3 @@ def test_umu_runner_error_says_how_to_fix_it(tmp_path, monkeypatch):
     text = exc.value.message
     assert "umu-launcher" in text
     assert "Play again" in text
-
-

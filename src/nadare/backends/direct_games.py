@@ -100,6 +100,9 @@ class AetherGazerBackend(DirectBackend):
     install_subdir = game_subdir("AetherGazer")
     direct_exe = "AetherGazer.exe"
     launcher_names = (direct_exe,)
+    #: Measured 2026-12-12 (version 293): the zip is 8.89 GB and unpacks to 10.40 GB while
+    #: it downloads; the update API states neither size (#2374).
+    download_size_hint = int(8.9 * GB)
     install_size_hint = int(10.4 * GB)
     plan_factory = staticmethod(aethergazer.resolve)
     #: Reads the game's hot-update asset list; ``None`` is the shared HTTP stack (tests
@@ -304,11 +307,16 @@ class MongilBackend(NetmarbleLoginMixin, DirectBackend):
     install_subdir = game_subdir("MongilStarDive")
     direct_exe = "STARDIVE.exe"
     launcher_names = (direct_exe,)
-    install_size_hint = int(1.6 * GB)
+    #: The zip Nadare installs is the game's bootstrap (1.1 GB, 1.6 GB unpacked in 1.05.00);
+    #: the game downloads the rest of its data itself at first start. Netmarble's PC page
+    #: asks for 20 GB, so that is the size shown and the free space checked (#2374).
+    install_size_hint = 20 * GB
+    install_space_hint = 20 * GB
     plan_factory = staticmethod(mongil.resolve)
     page_summary = (
         "Log in opens Netmarble's sign-in page in your browser (no password goes through "
-        "Nadare); Play then hands the game its token."
+        "Nadare); Play then hands the game its token. The game downloads most of its data "
+        "itself at first start (20 GB in all)."
     )
     page_notice = (
         "Mongil: Star Dive takes its login from Netmarble's launcher. Nadare does that step "

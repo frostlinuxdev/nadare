@@ -90,17 +90,6 @@ def test_no_banner_and_no_warning_when_nothing_is_missing(monkeypatch, qapp, cap
         page.close()
 
 
-def test_a_deliberately_optional_kind_is_not_reported(monkeypatch, qapp, caplog):
-    monkeypatch.setattr(backends, "unavailable", lambda: ["fgo-lepton"])
-    with caplog.at_level(logging.WARNING, logger="nadare.gui.store"):
-        page = _shown_page(qapp)
-    try:
-        assert page.unavailable_banner.isHidden()
-        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
-    finally:
-        page.close()
-
-
 def test_each_missing_backend_gets_its_own_warning(monkeypatch, qapp, caplog):
     monkeypatch.setattr(backends, "unavailable", lambda: ["arknights-yostar", "stellasora-yostar"])
     with caplog.at_level(logging.WARNING, logger="nadare.gui.store"):

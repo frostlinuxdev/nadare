@@ -8,6 +8,7 @@ pin lands the line in the window. Nothing here changes a profile or a running ga
 from __future__ import annotations
 
 import contextlib
+import copy
 
 from _gui_smoke_helpers import (  # noqa: F401 - helpers and pytest fixtures, found by name
     _collect_garbage_between_tests,
@@ -32,6 +33,9 @@ class _Config:
     @contextlib.contextmanager
     def locked(self):
         yield
+
+    def profiles_copy(self) -> dict:
+        return copy.deepcopy(self.profiles)
 
 
 class _Signal:

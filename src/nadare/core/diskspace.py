@@ -296,6 +296,9 @@ def _reservation_file(path: str | os.PathLike[str]) -> Path:
 _INSTANCE = uuid.uuid4().hex
 _INSTANCE_RE = re.compile(r"[0-9a-f]{32}")
 _LEASE: tuple[Path, int] | None = None  # (lease file, the descriptor holding its flock)
+#: Guards ``_LEASE`` itself, so the lease does not rely on its caller holding ``_LOCK``
+#: (#2322 architecture 9).
+_LEASE_LOCK = threading.Lock()
 
 
 def _lease_path(instance: str) -> Path:
@@ -304,6 +307,11 @@ def _lease_path(instance: str) -> Path:
 
 def _hold_instance_lease() -> bool:
     """Hold this process's lease (once, for its whole life); False when it cannot."""
+    with _LEASE_LOCK:
+        return _hold_instance_lease_locked()
+
+
+def _hold_instance_lease_locked() -> bool:
     global _LEASE
     path = _lease_path(_INSTANCE)
     if _LEASE is not None and _LEASE[0] == path:

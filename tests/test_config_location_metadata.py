@@ -20,7 +20,7 @@ def _isolated(code, tmp_path):
 
 @pytest.mark.parametrize(
     ("kind", "catalog"),
-    [("direct-bd2", True), ("arknights-yostar", True), ("fgo-lepton", True),
+    [("direct-bd2", True), ("arknights-yostar", True),
      ("wine", False), ("script", False), ("steam", False),
      ("launcher-nte", False), ("launcher-gfl2-haoplay", False),
      ("unknown-kind", False), (None, False), (["direct-bd2"], False)],
@@ -77,7 +77,7 @@ import json
 from pathlib import Path
 from nadare.core.config import Config
 path = Path(sys.argv[1])
-kinds = ['direct-bd2', 'arknights-yostar', 'fgo-lepton', 'stove-czn',
+kinds = ['direct-bd2', 'arknights-yostar', 'stove-czn',
          'stellasora-yostar', 'launcher-nikke', 'wine', 'script', 'steam',
          'launcher-nte', 'launcher-gfl2-haoplay', 'unknown-kind']
 profiles = {kind: {'backend': kind, 'future_profile_key': {'value': [1, 2]}}
@@ -95,8 +95,8 @@ from nadare.core import location
 for kind in kinds:
     profile = saved['profiles'][kind]
     assert profile['future_profile_key'] == {'value': [1, 2]}
-    assert ('location' in profile) == (kind in kinds[:6]), kind
-    if kind in kinds[:6]:
+    assert ('location' in profile) == (kind in kinds[:5]), kind
+    if kind in kinds[:5]:
         assert location.record_is_current(profile), kind
 profile = cfg.profiles['direct-bd2']
 assert profile['prefix'] == str(path.parent / 'old-prefix')
@@ -111,7 +111,7 @@ assert record['from']['prefix'] == record['prefix']
 
 @pytest.mark.parametrize(
     ("kind", "error"),
-    [("fgo-lepton", "ModuleNotFoundError"), ("arknights-yostar", "RuntimeError")],
+    [("direct-bd2", "ModuleNotFoundError"), ("arknights-yostar", "RuntimeError")],
 )
 def test_unavailable_implementation_preserves_record_and_operation_errors(tmp_path, kind, error):
     _isolated(f"""

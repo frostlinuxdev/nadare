@@ -42,7 +42,7 @@ from ..core.backends import BackendError, GameBackend, Option, Status
 from ..core.config import profile_value
 from ..core.directdl import DirectError
 from ..core.events import Cancelled, Event, mask
-from ..core.runners import _github_asset_host_allowed
+from ..core.runners import github_asset_host_allowed
 from ..core.sources import osu as osu_source
 from .steam import host_stop
 from .wine import (
@@ -283,7 +283,7 @@ class OsuBackend(GamePidsMixin, GameBackend):
             expected_size=release.size,
             emit=self.ctx.emit,
             cancel=self.ctx.cancel,
-            redirect_allowed=_github_asset_host_allowed,
+            redirect_allowed=github_asset_host_allowed,
         )
         mode = destination.stat().st_mode
         destination.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

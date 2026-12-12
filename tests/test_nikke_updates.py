@@ -112,6 +112,18 @@ def test_the_api_is_asked_at_most_every_few_hours(env, api):
     assert api["calls"] == 1
 
 
+def test_page_checks_sooner_than_background(env, api, monkeypatch):
+    backend = _nikke(env)
+    backend.check_update()
+    old = dict(backend._read_client_latest(), checked_at=launcher_module.time.time() - 901)
+    monkeypatch.setattr(backend, "_read_client_latest", lambda: old)
+    backend.check_update()
+    assert api["calls"] == 1
+    backend.ctx.game_page = True
+    backend.check_update()
+    assert api["calls"] == 2
+
+
 def test_no_check_when_update_checks_are_off(env, api):
     backend = _nikke(env)
     backend.ctx.config.data["check_updates"] = False

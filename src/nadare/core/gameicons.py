@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from . import artwork, atomicfile, sandbox
+from . import artwork, atomicfile, imagecodec, sandbox
 from .logging import get_logger
 
 log = get_logger(__name__)
@@ -59,36 +59,8 @@ def source_image(data: Mapping[str, Any]) -> Path | None:
 
 
 def _render(source: Path) -> bytes | None:
-    try:
-        from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, Qt
-        from PyQt6.QtGui import QImage
-    except Exception:  # noqa: BLE001 - no Qt: the shortcut keeps Nadare's icon
-        return None
-    try:
-        with artwork._qt_images():
-            image = QImage(str(source))
-            if image.isNull():
-                return None
-            side = min(image.width(), image.height())
-            square = image.copy(
-                (image.width() - side) // 2, (image.height() - side) // 2, side, side
-            )
-            scaled = square.scaled(
-                SIZE,
-                SIZE,
-                Qt.AspectRatioMode.IgnoreAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            raw = QByteArray()
-            buffer = QBuffer(raw)
-            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-            if not scaled.save(buffer, "PNG"):
-                return None
-            buffer.close()
-            return bytes(raw.data())
-    except Exception as exc:  # noqa: BLE001 - Qt closing for exit, or an odd image
-        log.debug("no shortcut icon from %s: %s", source, exc)
-        return None
+    """``source``'s centre square as a PNG icon; ``None`` without an image codec."""
+    return imagecodec.square_png(source, SIZE)
 
 
 def write(profile: str, data: Mapping[str, Any]) -> Path | None:

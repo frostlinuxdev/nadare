@@ -12,6 +12,7 @@ import importlib
 import logging
 import re
 import threading
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -23,7 +24,6 @@ from .config import Config, profile_value, valid_profile_name
 from .directkinds import (
     BUILTIN_BACKENDS,
     CATALOG_KINDS,
-    OPTIONAL_KINDS,
     RETIRED_KINDS,
     UNLIMITED_KINDS,
     one_per_game,
@@ -31,6 +31,11 @@ from .directkinds import (
 )
 from .events import Cancel, Cancelled, Emitter, emitter
 from .verification import VerifyResult
+
+# A page can hit a still-fresh disk cache just before expiry. Keep the two
+# gates together within half an hour of visible page refreshes (#2439).
+PAGE_UPDATE_CHECK_INTERVAL = 15 * 60
+UPDATE_CHECK_INTERVAL = 6 * 60 * 60
 
 
 class BackendError(Exception):
@@ -68,6 +73,16 @@ class BackendContext:
     config: Config
     emit: Emitter = emitter(None)
     cancel: Cancel = field(default_factory=Cancel)
+    game_page: bool = False
+
+    def published_version_fresh(self, checked_at: Any) -> bool:
+        """Only a check requested by the open game page uses the shorter interval."""
+        try:
+            age = time.time() - float(checked_at)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        interval = PAGE_UPDATE_CHECK_INTERVAL if self.game_page else UPDATE_CHECK_INTERVAL
+        return 0 <= age < interval
 
     def data_path(self) -> Path:
         """The profile folder's path, without creating it (#1465: queries must not write)."""
@@ -168,7 +183,7 @@ PREFIX_HELP = (
 
 
 #: Real profile settings a backend honours that Settings does not show: installer and
-#: manifest overrides, a download token, the Fate/Grand Order installer internals, and the
+#: manifest overrides, a download token, and the
 #: Wine and umu-run overrides almost nobody needs.
 #: Nothing is deleted; a value already in the profile keeps working and survives a Save.
 #: ``docs/CONFIG-ONLY-OPTIONS.md`` documents each one (a test keeps the two in step).
@@ -181,18 +196,6 @@ CONFIG_ONLY_KEYS = frozenset(
         "manifest_file",
         "media_file",
         "kuro_token",
-        "repo",
-        "mode",
-        "size",
-        "release",
-        "data_dir",
-        "logs_dir",
-        "desktop_dir",
-        "cache",
-        "adopt",
-        "force_update",
-        "purge_cache",
-        "uninstall_all",
         "wine_binary",
         "umu_binary",
         "sandbox_share_pid",
@@ -488,9 +491,7 @@ def _load_builtin(kind: str) -> type[GameBackend] | None:
             first = kind not in _FAILED_IMPORTS
             _FAILED_IMPORTS[kind] = f"{type(exc).__name__}: {exc}"
         if first:
-            # A kind left out on purpose is not a fault; anything else is a broken build.
-            level = logging.DEBUG if kind in OPTIONAL_KINDS else logging.WARNING
-            log.log(level, "backend %s failed to load: %s", kind, exc, exc_info=True)
+            log.warning("backend %s failed to load: %s", kind, exc, exc_info=True)
         return None
     with _REGISTRY_LOCK:
         return _REGISTRY.setdefault(kind, cls)
@@ -526,7 +527,13 @@ def retired_replacement(kind: object) -> str | None:
     return row[1] if row else None
 
 
+OLD_FGO = "fgo-lepton"
+FGO_UNAVAILABLE = "Fate/Grand Order is not available yet. Removing it keeps your files."
+
+
 def get(kind: str) -> type[GameBackend]:
+    if kind == OLD_FGO:
+        raise BackendError(FGO_UNAVAILABLE)
     if isinstance(kind, str) and kind in RETIRED_KINDS:
         title, _direct = RETIRED_KINDS[kind]
         raise BackendError(

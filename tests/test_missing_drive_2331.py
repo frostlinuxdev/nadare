@@ -337,7 +337,6 @@ def test_direct_status_returns_error_when_only_prefix_missing(tmp_path, monkeypa
 
 def test_other_backends_status_returns_error_on_missing_drive(tmp_path, monkeypatch):
     from nadare.backends.czn.backend import CznBackend
-    from nadare.backends.fgo.backend import FgoLeptonBackend
     from nadare.backends.native import OsuBackend
     from nadare.backends.script import ScriptBackend
     from nadare.backends.wine import WineBackend
@@ -376,10 +375,6 @@ def test_other_backends_status_returns_error_on_missing_drive(tmp_path, monkeypa
     st_czn = CznBackend(_ctx("czn", cfg)).status()
     assert st_czn.state == "error" and st_czn.data.get("storage_missing") is True
 
-    # FGO backend
-    cfg.add_profile("fgo", backend="fgo-lepton", prefix=str(mount / "fgo-prefix"))
-    st_fgo = FgoLeptonBackend(_ctx("fgo", cfg)).status()
-    assert st_fgo.state == "error" and st_fgo.data.get("storage_missing") is True
 
     # Native osu backend
     cfg.add_profile("osu", backend="native-osu", install_dir=str(mount / "osu"))

@@ -50,23 +50,6 @@ def _disk_space_report(config: Config) -> list[str]:
     return lines
 
 
-def _print_fgo_readiness(config: Config, args: argparse.Namespace | None) -> None:
-    """Print the FGO readiness section when an FGO profile exists or ``--fgo``."""
-    wanted = bool(args is not None and getattr(args, "fgo", False)) or any(
-        profile.get("backend") == "fgo-lepton"
-        for profile in (config.data.get("profiles") or {}).values()
-    )
-    if not wanted:
-        return
-    try:
-        from .backends.fgo import readiness
-    except ImportError:
-        print("FGO support is not included in this build.")
-        return
-    checks = readiness.run_checks()
-    print(readiness.format_report(checks, readiness.detect_distro()))
-
-
 def _print_tls_diagnosis() -> None:
     """Opt-in check that the host CA store rejects known forged chains."""
     from .core import tls
@@ -76,9 +59,7 @@ def _print_tls_diagnosis() -> None:
         if rejected is True:
             print(f"{host}: rejected (good)")
         elif rejected is False:
-            print(
-                f"{host}: ACCEPTED: your system trusts a certificate chain it should not"
-            )
+            print(f"{host}: ACCEPTED: your system trusts a certificate chain it should not")
             accepted = True
         else:
             print(f"{host}: could not check (network error)")
@@ -87,7 +68,7 @@ def _print_tls_diagnosis() -> None:
     print("  fix: remove the emSign* roots and Comodo_AAA_Services_root from the host CA store,")
     print("       then run `update-ca-certificates --fresh`.")
     print(
-        '       In Chromium-based browsers, add an NSS distrust for the intermediate '
+        "       In Chromium-based browsers, add an NSS distrust for the intermediate "
         '"EM DV TLS CA - G3B".'
     )
     print("       For Node, pass --use-openssl-ca so it uses the system CA store.")
@@ -197,9 +178,7 @@ def _steam_runners_line() -> str | None:
     return "steam runners (not used by Nadare): " + ", ".join(names)
 
 
-def _doctor_report(
-    config: Config, args: argparse.Namespace | None, blockers: list[str]
-) -> int:
+def _doctor_report(config: Config, args: argparse.Namespace | None, blockers: list[str]) -> int:
     from .core import (
         backends,
         flatpakgl,
@@ -218,7 +197,8 @@ def _doctor_report(
         blockers.extend(reasons)
         if not dxvk_ready and info.available:
             # Not a --strict reason (never was), but games cannot start without it.
-            blockers.append("the 32-bit Vulkan driver is missing or older than Vulkan 1.3")
+            arch = "" if sandbox.in_flatpak() else "32-bit "
+            blockers.append(f"the {arch}Vulkan driver is missing or older than Vulkan 1.3")
         if bool(getattr(args, "strict", False)) and reasons:
             print(f"doctor: not ready ({'; '.join(reasons)})")
             return 1
@@ -302,9 +282,8 @@ def _doctor_report(
         else:
             print(f"Flatpak graphics: {graphics_problem.summary}")
             print(f"  fix: {graphics_problem.fix}")
-            reasons.append(
-                "games will not start until the graphics package is installed"
-            )
+            # Only the 64-bit package is checked (#2400): without it games do not start.
+            reasons.append("games will not start until the graphics package is installed")
         managed = umu.managed()
         if managed is not None:
             print(f"umu-run: managed copy {managed} (games run in the Steam Runtime)")
@@ -328,9 +307,7 @@ def _doctor_report(
         old_system = None if found else process.which("umu-run")
         if own is not None:
             how = (
-                "runs with Nadare's own Python"
-                if no_python
-                else f"umu-launcher {umu.UMU_VERSION}"
+                "runs with Nadare's own Python" if no_python else f"umu-launcher {umu.UMU_VERSION}"
             )
             print(f"umu-run: Nadare's own copy {own} ({how})")
         elif bundled:
@@ -388,9 +365,7 @@ def _doctor_report(
                 "launch and brings its own libraries"
             )
             fix = hostlibs.install_command(missing_libs, hostlibs.distro_family())
-            print(
-                f"  or install them: {fix}" if fix else f"  {hostlibs.hint(missing_libs)}"
-            )
+            print(f"  or install them: {fix}" if fix else f"  {hostlibs.hint(missing_libs)}")
             if fix and fix.startswith("rpm-ostree "):
                 print("  (rpm-ostree packages apply after a restart)")
         else:
@@ -408,9 +383,7 @@ def _doctor_report(
         if not userns.restricted():
             print("user namespaces: OK")
         elif userns.profile_installed():
-            print(
-                "user namespaces: restricted, Nadare's AppArmor profile is installed"
-            )
+            print("user namespaces: restricted, Nadare's AppArmor profile is installed")
         elif sandbox_works:
             print(
                 "user namespaces: restricted by AppArmor, but the game's runtime "
@@ -447,12 +420,8 @@ def _doctor_report(
     print(f"keyring: {'OK' if ok else 'unavailable'} ({why})")
     print(f"tls: CA list = {tls.ca_source()}")
     _print_optional_tools(process.which)
-    unavailable = backends.unavailable()
-    # A backend a build leaves out on purpose is not a fault; only report the
-    # others as MISSING.
-    optional = [k for k in unavailable if k in backends.OPTIONAL_KINDS]
-    missing = [k for k in unavailable if k not in backends.OPTIONAL_KINDS]
-    expected = len(backends.kinds()) - len(optional)  # kinds() includes omitted ones
+    missing = backends.unavailable()
+    expected = len(backends.kinds())
     if missing:
         loaded = expected - len(missing)
         print(f"backends: {loaded}/{expected} loaded, MISSING: {', '.join(missing)}")
@@ -460,8 +429,6 @@ def _doctor_report(
             reasons.append("no backends loaded")
     else:
         print(f"backends: {expected}/{expected} loaded")
-    if optional:
-        print(f"  not in this build (optional): {', '.join(optional)}")
 
     print("disk space:")
     for line in _disk_space_report(config):
@@ -480,7 +447,6 @@ def _doctor_report(
             "  next: run nadare install -p <profile> (or INSTALL in the GUI); "
             "it downloads the recommended Proton runner (~320 MB)"
         )
-        _print_fgo_readiness(config, args)
         return finish()
     print("runners:")
     stale: list[dict[str, Any]] = []
@@ -509,7 +475,6 @@ def _doctor_report(
         hint = runners.stale_suggestion(row)
         if hint:
             print(f"  suggestion: {hint}")
-    _print_fgo_readiness(config, args)
     return finish()
 
 
@@ -518,7 +483,7 @@ def _doctor_report(
 _DOCTOR_CAPTURE_LOCK = threading.Lock()
 
 
-def _doctor_text(config: Config) -> str:
+def doctor_text(config: Config) -> str:
     """Capture the doctor output for embedding in a support report."""
     capture = io.StringIO()
     try:

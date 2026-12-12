@@ -194,7 +194,7 @@ def test_old_profile_keeps_shared_and_offers_fix(monkeypatch, tmp_path):
 def test_all_runtime_consumers_include_owned_root():
     root = paths.data_dir() / "umu-runtime/umu"
     bwrap = runtime(root)
-    assert str(bwrap) in userns._srt_bwrap_paths()
+    assert str(bwrap) in userns.srt_bwrap_paths()
     assert root in pvlocales._umu_roots()
     assert root in leftovers._umu_folders()
     assert umu.runtime_downloaded(str(umu.managed_path()))

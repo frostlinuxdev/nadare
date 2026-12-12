@@ -4,14 +4,14 @@
 
 Tries the XDG Desktop Portal ``org.freedesktop.portal.Inhibit`` first (works inside a
 Flatpak sandbox), falling back to ``org.freedesktop.login1.Manager.Inhibit`` on the system
-bus. Uses Qt's own D-Bus module so no extra dependency is needed, and never raises: when
-neither service is available, :func:`hold` logs at debug level and returns a no-op handle.
+bus. The D-Bus calls use Qt's own D-Bus module (:mod:`nadare.qtbridge.dbus`, registered at
+start-up) so no extra dependency is needed. :func:`hold` never raises: when no service is
+available, it logs at debug level and returns a no-op handle.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from collections.abc import Callable
 
@@ -81,120 +81,28 @@ def _extract_object_path(value: object) -> str:
     return raw if isinstance(raw, str) and raw.startswith("/") else ""
 
 
-def _hold_portal(reason: str) -> InhibitHandle | None:
-    """Request an idle+suspend inhibitor via ``org.freedesktop.portal.Inhibit``."""
-    try:
-        from PyQt6.QtCore import QMetaType
-        from PyQt6.QtDBus import QDBus, QDBusArgument, QDBusConnection, QDBusMessage
-
-        bus = QDBusConnection.sessionBus()
-        if not bus.isConnected():
-            log.debug("session bus not connected; skipping portal inhibit")
-            return None
-        message = QDBusMessage.createMethodCall(
-            PORTAL_SERVICE,
-            PORTAL_PATH,
-            PORTAL_INTERFACE,
-            "Inhibit",
-        )
-        # Signature (sua{sv}): flags must be uint32, not signed int32.
-        message.setArguments(
-            [
-                "",
-                QDBusArgument(PORTAL_FLAGS, QMetaType.Type.UInt.value),
-                {"reason": reason},
-            ]
-        )
-        reply = bus.call(message, QDBus.CallMode.Block, CALL_TIMEOUT_MS)
-        if (
-            reply.type() != QDBusMessage.MessageType.ReplyMessage
-            or reply.errorName() != ""
-        ):
-            log.debug("portal inhibit refused: %s", reply.errorName())
-            return None
-        args = reply.arguments()
-        request_path = _extract_object_path(args[0]) if args else ""
-        if not request_path:
-            log.debug("portal inhibit returned no request handle")
-            return None
-
-        def _close() -> None:
-            close_msg = QDBusMessage.createMethodCall(
-                PORTAL_SERVICE,
-                request_path,
-                PORTAL_REQUEST_INTERFACE,
-                "Close",
-            )
-            bus.call(close_msg, QDBus.CallMode.Block, CALL_TIMEOUT_MS)
-
-        return InhibitHandle(_close, backend="portal")
-    except Exception:  # noqa: BLE001 - fall back to login1 or no-op
-        log.debug("portal inhibit failed", exc_info=True)
-        return None
+#: Ways to take an inhibitor, tried in order (portal first, then logind). Registered by
+#: :func:`nadare.qtbridge.install`; core itself does not import Qt (#2322 architecture 8).
+_providers: list[Callable[[str], InhibitHandle | None]] = []
 
 
-def _hold_login1(reason: str) -> InhibitHandle | None:
-    """Fallback: request a block inhibitor fd via ``org.freedesktop.login1.Manager``."""
-    try:
-        from PyQt6.QtDBus import QDBus, QDBusConnection, QDBusMessage
-
-        bus = QDBusConnection.systemBus()
-        if not bus.isConnected():
-            log.debug("system bus not connected; skipping login1 inhibit")
-            return None
-        message = QDBusMessage.createMethodCall(
-            LOGIN1_SERVICE,
-            LOGIN1_PATH,
-            LOGIN1_INTERFACE,
-            "Inhibit",
-        )
-        message.setArguments([LOGIN1_WHAT, LOGIN1_WHO, reason, LOGIN1_MODE])
-        reply = bus.call(message, QDBus.CallMode.Block, CALL_TIMEOUT_MS)
-        if (
-            reply.type() != QDBusMessage.MessageType.ReplyMessage
-            or reply.errorName() != ""
-        ):
-            log.debug("login1 inhibit refused: %s", reply.errorName())
-            return None
-        args = reply.arguments()
-        if not args:
-            log.debug("login1 inhibit returned no file descriptor")
-            return None
-        raw = args[0]
-        is_valid = getattr(raw, "isValid", None)
-        get_fd = getattr(raw, "fileDescriptor", None)
-        if callable(is_valid) and callable(get_fd):
-            if not is_valid():
-                log.debug("login1 inhibit returned an invalid file descriptor")
-                return None
-            raw_fd = get_fd()
-            if not isinstance(raw_fd, int) or raw_fd < 0:
-                log.debug("login1 inhibit returned a negative file descriptor")
-                return None
-            # os.dup sets O_CLOEXEC (PEP 446) so child game processes do not inherit it,
-            # and decouples our fd lifetime from QDBusUnixFileDescriptor's destructor.
-            fd = os.dup(raw_fd)
-        elif isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
-            fd = raw
-        else:
-            log.debug("login1 inhibit returned an unexpected argument: %r", type(raw))
-            return None
-
-        return InhibitHandle(lambda: os.close(fd), backend="login1")
-    except Exception:  # noqa: BLE001 - inhibiting must never block Play
-        log.debug("login1 inhibit failed", exc_info=True)
-        return None
+def register(provider: Callable[[str], InhibitHandle | None]) -> None:
+    """Try ``provider`` after the ones already registered; registering twice is a no-op."""
+    if provider not in _providers:
+        _providers.append(provider)
 
 
 def hold(reason: str = "Playing a game") -> InhibitHandle:
     """Inhibit screen idle and system suspend until ``handle.release()`` is called."""
     text = str(reason or "Playing a game")
-    handle = _hold_portal(text)
-    if handle is not None:
-        return handle
-    handle = _hold_login1(text)
-    if handle is not None:
-        return handle
+    for provider in list(_providers):
+        try:
+            handle = provider(text)
+        except Exception:  # noqa: BLE001 - inhibiting must never block Play
+            log.debug("sleep/idle inhibitor %r failed", provider, exc_info=True)
+            continue
+        if handle is not None:
+            return handle
     log.debug("sleep/idle inhibition unavailable (portal and login1 absent)")
     return InhibitHandle()
 
