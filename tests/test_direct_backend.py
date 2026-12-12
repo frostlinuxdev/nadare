@@ -11,10 +11,8 @@ from pathlib import Path
 import pytest
 from _backend_helpers import make_context
 from _httpserver import Server
-from _parts_patch import patch_everywhere
 
 from nadare.backends import direct
-from nadare.backends import winegame as wg
 from nadare.backends.winegame import WineGameBackend
 from nadare.core import directdl as dd
 from nadare.core import directkinds as dk
@@ -172,9 +170,8 @@ def test_a_lost_archive_record_is_reported_by_name(game):
 
 def test_check_update_caches_the_published_version(game, monkeypatch):
     game.install()
-    patch_everywhere(  # the install just refreshed the cache
-        monkeypatch, wg, "UPDATE_CHECK_INTERVAL", 0
-    )
+    # The install just refreshed the cache; the age gate reads the shared interval (#2439).
+    monkeypatch.setattr("nadare.core.backends.UPDATE_CHECK_INTERVAL", 0)
     game.state["version"] = "9"
     game.check_update()
     st = game.status()

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import process, steamfix, steamtools, steamwayland, umu, umucheck
+from . import flatpakgl, process, steamfix, steamtools, steamwayland, umu, umucheck
 from .backends import BackendError
 from .events import Cancelled
 from .steamtools import CompatEntry
@@ -386,6 +386,10 @@ def proton_run_command(
     env = dict(base_env)
     env["STEAM_COMPAT_DATA_PATH"] = str(compat_data)
     env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = str(client_path)
+    # The WebView2 installer is 32-bit: inside the Flatpak it runs in WoW64 mode here, as
+    # every proton_argv command does (#2400). Through umu the Steam Runtime brings its own
+    # 32-bit libc.
+    flatpakgl.apply_wow64(env)
     log.info("WebView2 installer: running %s directly (proton run)", proton)
     return argv, process.sanitize_game_env(env)
 

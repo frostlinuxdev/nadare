@@ -60,7 +60,7 @@ def test_with_the_sandbox_play_runs_proton_directly_inside_it(tmp_path, monkeypa
     argv, _env, _target = _nikke(tmp_path, monkeypatch, secure_mode=True).build_launch()
     assert "flatpak-spawn" in argv
     inner = argv[argv.index("--", argv.index("flatpak-spawn")) + 1 :]
-    assert inner[:2] == [str(tmp_path / "runner" / "proton"), "run"]
+    assert inner[:2] == [str(tmp_path / "runner" / "proton"), "waitforexitandrun"]  # #2380
     assert UMU not in argv
 
 

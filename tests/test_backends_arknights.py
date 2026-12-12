@@ -229,7 +229,7 @@ class TestBuildLaunch:
         monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: True)
         backend = _backend(tmp_path, {"prefix": str(prefix), "runner": "MyProton"})
         argv, env, target = backend.build_launch()
-        assert argv == [str(proton / "proton"), "run", str(exe)]
+        assert argv == [str(proton / "proton"), "waitforexitandrun", str(exe)]  # #2380
         assert env["STEAM_COMPAT_DATA_PATH"] == str(prefix)
         assert (prefix / "pfx").is_symlink()
         assert target == exe

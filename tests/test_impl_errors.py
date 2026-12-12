@@ -13,8 +13,6 @@ from nadare.backends import winegame as wg
 from nadare.backends.czn import backend as czn_backend
 from nadare.backends.czn import update as czn_update
 from nadare.backends.czn.backend import CznBackend
-from nadare.backends.fgo import installer, lepton
-from nadare.backends.fgo.backend import FgoLeptonBackend
 from nadare.backends.wine import WineBackend
 from nadare.backends.winegame import WineGameBackend
 from nadare.core import download, runners, yostar
@@ -134,74 +132,6 @@ def test_czn_runner_cancel_passes_through(tmp_path, monkeypatch):
 
     with pytest.raises(Cancelled):
         backend._download_runner("dwproton", False)
-
-
-class _FgoAdapter:
-    context = "fgo"
-
-    def set_repo(self, repo):
-        pass
-
-    def check_host(self):
-        return {"ok": True, "output": ""}
-
-    def selinux_root_command(self):
-        return ""
-
-    def cmd_install(self, **kwargs):
-        return ["install.sh"]
-
-    def cmd_update(self, force=False):
-        return ["update"]
-
-
-def test_fgo_install_failure_is_plain(tmp_path, monkeypatch):
-    backend = FgoLeptonBackend(
-        make_context(tmp_path, "fgo-lepton", {"accept_account_notice": True})
-    )
-    backend.adapter = _FgoAdapter()  # type: ignore[assignment]
-    monkeypatch.setattr(installer, "ensure_installer", lambda adapter, **k: tmp_path)
-    monkeypatch.setattr(backend, "_stream", lambda cmd: 1)
-
-    with pytest.raises(BackendError) as exc:
-        backend.install()
-
-    message = exc.value.message
-    assert "install.sh" not in message
-    assert "exit" not in message.lower()
-    assert "did not finish" in message
-    assert "try again" in message.lower()
-
-
-def test_fgo_update_failure_is_plain(tmp_path, monkeypatch):
-    backend = FgoLeptonBackend(
-        make_context(tmp_path, "fgo-lepton", {"accept_account_notice": True})
-    )
-    backend.adapter = _FgoAdapter()  # type: ignore[assignment]
-    monkeypatch.setattr(backend, "_stream", lambda cmd: 1)
-
-    with pytest.raises(BackendError) as exc:
-        backend.update()
-
-    message = exc.value.message
-    assert "exit" not in message.lower()
-    assert "did not finish" in message
-    assert "try again" in message.lower()
-
-
-def test_lepton_spawn_failure_hides_the_internal_path(tmp_path):
-    adapter = lepton.LeptonFgo(prefix=tmp_path / "p", config_dir=tmp_path / "c")
-    tool = tmp_path / "tool.sh"
-    tool.write_text("#!/bin/sh\n")
-    tool.chmod(0o644)
-
-    with pytest.raises(lepton.LeptonError) as exc:
-        adapter.run([str(tool)])
-
-    message = str(exc.value)
-    assert str(tmp_path) not in message
-    assert "could not run" not in message
-    assert "Install again" in message
 
 
 def test_yostar_download_failure_is_plain_not_raw_urllib(tmp_path, monkeypatch):

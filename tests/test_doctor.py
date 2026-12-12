@@ -90,30 +90,13 @@ def test_doctor_reports_missing_backends(monkeypatch, capsys) -> None:
     assert "backends: 1/2 loaded, MISSING: arknights-yostar" in capsys.readouterr().out
 
 
-def test_doctor_does_not_call_an_omitted_optional_backend_missing(monkeypatch, capsys) -> None:
-    """A build made with NADARE_WITHOUT_FGO=1 leaves fgo-lepton out on purpose."""
-    from nadare.core import backends
-
-    monkeypatch.setattr(backends, "unavailable", lambda: ["fgo-lepton"])
-    monkeypatch.setattr(backends, "kinds", lambda: ["wine", "arknights-yostar", "fgo-lepton"])
-    monkeypatch.setattr(graphics, "vulkan_info", lambda **k: graphics.VulkanInfo(False))
-    monkeypatch.setattr(graphics, "dxvk_ok", lambda: False)
-    monkeypatch.setattr(runners, "all_runners", list)
-
-    assert run_cli(["doctor"]) == 0
-    out = capsys.readouterr().out
-    assert "MISSING" not in out
-    assert "backends: 2/2 loaded" in out
-    assert "not in this build (optional): fgo-lepton" in out
-
-
 def test_doctor_still_reports_a_real_missing_backend_next_to_an_optional_one(
     monkeypatch, capsys
 ) -> None:
     from nadare.core import backends
 
-    monkeypatch.setattr(backends, "unavailable", lambda: ["arknights-yostar", "fgo-lepton"])
-    monkeypatch.setattr(backends, "kinds", lambda: ["wine", "arknights-yostar", "fgo-lepton"])
+    monkeypatch.setattr(backends, "unavailable", lambda: ["arknights-yostar"])
+    monkeypatch.setattr(backends, "kinds", lambda: ["wine", "arknights-yostar"])
     monkeypatch.setattr(graphics, "vulkan_info", lambda **k: graphics.VulkanInfo(False))
     monkeypatch.setattr(graphics, "dxvk_ok", lambda: False)
     monkeypatch.setattr(runners, "all_runners", list)
@@ -121,7 +104,6 @@ def test_doctor_still_reports_a_real_missing_backend_next_to_an_optional_one(
     assert run_cli(["doctor"]) == 0
     out = capsys.readouterr().out
     assert "backends: 1/2 loaded, MISSING: arknights-yostar" in out
-    assert "not in this build (optional): fgo-lepton" in out
 
 
 def test_doctor_says_when_the_vulkan_version_is_only_the_loader_s(monkeypatch, capsys) -> None:

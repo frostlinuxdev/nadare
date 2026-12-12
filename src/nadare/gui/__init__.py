@@ -149,6 +149,7 @@ def open_window(config: Config | None = None, profile: str | None = None, app: A
     apply_theme(application)
     EnterActivatesButtons.install(application)
     cfg = config if config is not None else Config.load()
+    cfg.use_download_budget()  # the one config that sets the speed limit (#2322)
     window = MainWindow(cfg, profile=profile)
     window.show()
     return window
@@ -210,6 +211,22 @@ def _activate(window: Any) -> None:
     QApplication.alert(window)
 
 
+def _activate_with_token(window: Any, token: str, platform: str | None = None) -> None:
+    """Raise the window with the launch token a later start passed on (#2351).
+
+    On Wayland, QtWayland's xdg-shell hands ``XDG_ACTIVATION_TOKEN`` to xdg-activation when the
+    window asks to be activated; that lets the compositor focus it and ends the launch
+    feedback the click started. X11 keeps the plain raise.
+    """
+    if platform is None:
+        from PyQt6.QtGui import QGuiApplication
+
+        platform = QGuiApplication.platformName()
+    if platform.startswith("wayland"):
+        os.environ["XDG_ACTIVATION_TOKEN"] = token
+    _activate(window)
+
+
 def _show_profile(window: Any, profile: str) -> None:
     """Show the game a later ``nadare gui --profile`` asked for, if this window knows it (#624)."""
     if profile in window.config.profiles:
@@ -261,6 +278,8 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
     _require_display()
     tls.setup()
     fdlimit.raise_nofile()  # the games inherit it (#1945)
+    # Read before Qt starts: a later start passes it to the running window (#2351).
+    launch_token = os.environ.get("XDG_ACTIVATION_TOKEN", "")
     application = _application()
     moved_notes: list[str] = []
     if config is None:
@@ -287,7 +306,7 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
     if cfg.data.get("lock_to_single_instance", True):
         from .single_instance import SingleInstance
 
-        instance = SingleInstance(profile=profile)
+        instance = SingleInstance(profile=profile, activation_token=launch_token)
         if not instance.start():
             code = _single_instance_exit(instance)
             if code == EXIT_NO_SINGLE_INSTANCE:
@@ -322,6 +341,9 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
     if instance is not None:
         instance.activation_requested.connect(lambda: _activate(window))
         instance.profile_requested.connect(lambda name: _show_profile(window, name))
+        instance.activation_token_received.connect(
+            lambda token: _activate_with_token(window, token)
+        )
         window._single_instance = instance  # keep the server alive with the window
     try:
         code = application.exec()
@@ -329,11 +351,11 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
         _restore_signal_handlers(previous_handlers)
     controller = getattr(window, "controller", None)
     window.deleteLater()
-    from ..core import artwork
+    from ..core import imagecodec
     from .workers import wait_detached
 
     # No thread may be inside Qt image code while Python finalises (#1062).
-    gate_ok = artwork.close_qt_images()
+    gate_ok = imagecodec.close()
 
     if controller is not None:
         # A queued success callback may have raced the last closeEvent; make
@@ -349,8 +371,6 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
         # Give an install/update that is still writing a longer grace period
         # first, so the hard exit cannot truncate the game files (06-5).
         _wait_for_mutating_workers(controller)
-        import os
-
         logging.shutdown()
         os._exit(int(code))
     return int(code)

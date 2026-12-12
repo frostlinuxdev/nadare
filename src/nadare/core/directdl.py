@@ -327,6 +327,10 @@ class Plan:
     #: installed receipts not in :attr:`sophon` (HoYo voice languages the profile dropped,
     #: #1946). Files another package owns are kept. ``""`` removes nothing.
     retire_sophon: str = field(default="", compare=False)
+    #: Relative paths the publisher's list names but the game now manages itself (Silver
+    #: Palace's own patches, #2405): left out of :attr:`files`, so never fetched or checked,
+    #: and never pruned although an earlier ledger lists them.
+    keep_paths: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -364,6 +368,15 @@ def plan_size(plan: Plan) -> PlanSize:
     return PlanSize(download=download, install=install)
 
 
+def plan_install_is_floor(plan: Plan) -> bool:
+    """True when :func:`plan_size`'s install figure is a floor: an archive that does not state
+    its unpacked size counts as its download size (Strinova's 7z packs, #2374)."""
+    return any(
+        _slices_planned_bytes(archive) is None and not archive.installed_size
+        for archive in plan.archives
+    )
+
+
 class SyncSummary(dict):
     """What :func:`sync` returns: ``{"downloaded": n, "skipped": m}``, plus ``fetched_bytes``.
 
@@ -384,6 +397,9 @@ class _OverallProgress:
     """
 
     INTERVAL = 0.25
+    #: Seconds without new bytes before the same figure is said again: a speed measured over a
+    #: window then falls to zero during a stall instead of keeping its last value (#2281).
+    STALL_REPEAT = 1.0
 
     def __init__(self, files: Sequence[RemoteFile], emit: Emitter | None) -> None:
         self._say = emitter(emit)
@@ -393,7 +409,46 @@ class _OverallProgress:
         self._total = sum(self._file_total.values())
         self._done = 0
         self._cached = 0
+        self._resumed = 0
         self._last = float("-inf")
+
+    def count_parts(self, files: Sequence[RemoteFile], root: Path) -> None:
+        """Count what each file's ``.part`` already holds, before any worker starts (#2281).
+
+        A resume then shows its real share at once, and those bytes are not fetched again."""
+        with self._lock:
+            for rf in files:
+                have = min(_part_bytes(rf, root), self._file_total[rf.path])
+                if have > self._file_done[rf.path]:
+                    self._done += have - self._file_done[rf.path]
+                    self._resumed += have - self._file_done[rf.path]
+                    self._file_done[rf.path] = have
+            if self._resumed:
+                self._last = time.monotonic()
+                self._publish()
+
+    @contextlib.contextmanager
+    def repeating(self) -> Iterator[None]:
+        """While open, say the same figure again after :attr:`STALL_REPEAT` s without bytes."""
+        stop = threading.Event()
+        measurement = download_module.current_transfer()
+
+        def run() -> None:
+            download_module.inherit_transfer(measurement)  # the connection count stays right
+            while not stop.wait(self.STALL_REPEAT):
+                with self._lock:
+                    now = time.monotonic()
+                    if now - self._last >= self.STALL_REPEAT:
+                        self._last = now
+                        self._publish()
+
+        thread = threading.Thread(target=run, name="nadare-progress-repeat", daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join()
 
     def sink(self, rf: RemoteFile) -> Emitter:
         """The emitter one file's download reports to: progress is summed, the rest passes on."""
@@ -426,7 +481,7 @@ class _OverallProgress:
     def fetched(self) -> int:
         """Bytes that came over the network in this sync, cache hits left out."""
         with self._lock:
-            return max(0, self._done - self._cached)
+            return max(0, self._done - self._cached - self._resumed)
 
     def _update(self, path: str, done: int, total: int) -> None:
         with self._lock:
@@ -960,6 +1015,22 @@ def _verify_remote(
 def _transfer_size(rf: RemoteFile) -> int | None:
     """The bytes a download of ``rf`` moves: the compressed size for a packed file."""
     return rf.packed.size if rf.packed is not None else rf.size
+
+
+def _part_bytes(rf: RemoteFile, root: Path) -> int:
+    """Bytes a stopped download of loose file ``rf`` left in its ``.part`` (#2281).
+
+    The same name :func:`_download_remote` resumes: ``<name>.part``, or for a file being
+    replaced ``<name>.nadare-new.part``. A packed file stages its own copy and counts 0."""
+    if rf.packed is not None:
+        return 0
+    try:
+        target = root / safe_relative_path(rf.path)
+        staged = target.with_name(target.name + ".nadare-new") if target.exists() else target
+        info = os.lstat(staged.with_name(staged.name + ".part"))
+    except (OSError, DirectError):
+        return 0
+    return info.st_size if stat.S_ISREG(info.st_mode) else 0
 
 
 def _packed_view(rf: RemoteFile) -> RemoteFile:
@@ -2038,6 +2109,7 @@ def _extract_slices_into_dest(
                 f"slice {member.path!r} runs past the end of the pack "
                 f"({member.offset + member.size} > {pack_size})"
             )
+    _refuse_case_pairs((member.path for member in members), dest)  # as a zip does (#2322)
 
     staging = Path(tempfile.mkdtemp(prefix="slices-", dir=dl_dir))
     joined = isinstance(pack, _JoinedFile)
@@ -2099,10 +2171,12 @@ def _extract_7z_into_dest(
         if isinstance(source, Path):
             with open(source, "rb") as fh:
                 entries = sevenz.list_entries(fh)
+                _refuse_case_pairs((e.path for e in entries if not e.is_dir), dest)  # (#2322)
                 fh.seek(0)
                 sevenz.extract(fh, staging, cancel=cancel)
         else:
             entries = sevenz.list_entries(source)
+            _refuse_case_pairs((e.path for e in entries if not e.is_dir), dest)
             source.seek(0)
             sevenz.extract(source, staging, cancel=cancel)
         _merge_tree(staging, dest, changed, keep=keep)
@@ -2558,6 +2632,7 @@ def _install_streamed_zip(
     keep: Mapping[str, tuple[int, str]] | None = None,
 ) -> None:
     """Write the members of an already-open remote zip into ``dest``."""
+    _refuse_case_pairs((rel for info, rel in entries if not info.is_dir()), dest)  # (#2322)
     for info, relative in entries:
         if info.is_dir():
             _safe_destination_path(dest, relative, directory=True).mkdir(
@@ -2857,6 +2932,7 @@ def _stream_7z_archive(
 
         for entry in entries:
             _safe_destination_path(dest, entry.path, directory=entry.is_dir)
+        _refuse_case_pairs((e.path for e in entries if not e.is_dir), dest)  # (#2322)
         wanted: set[str] = set()
         total = 0
         for entry in entries:
@@ -3229,6 +3305,7 @@ def _fetch_slice_span(
                             delay = _SLICE_BACKOFF * 2**attempt
                         if delay > 0:
                             download_module.wait(delay, combined)
+                        download_module.served_host_pause(exc)
                         attempt += 1
                         continue
                     failover = True
@@ -3295,6 +3372,7 @@ def _stream_slices_archive(
         seen_paths.add(relative)
         target = _safe_destination_path(dest, relative, directory=False)
         normalised.append((member, relative, target))
+    _refuse_case_pairs((relative for _, relative, _ in normalised), dest)  # (#2322)
 
     todo: list[tuple[Member, str]] = []
     skipped: list[Member] = []
@@ -5222,6 +5300,7 @@ def _dropped_loose_files(
         return {}
     current = {safe_relative_path(rf.path).lower() for rf in plan.files}
     current.update(name.lower() for name in keep)
+    current.update(name.lower() for name in plan.keep_paths)
     before = _read_file_ledger(plan, root)
     if not before and seed:
         before = _usable_ledger_entries(seed)
@@ -5633,6 +5712,7 @@ def _sync(
         connections = download_module.HttpClientPool()
 
         overall = _OverallProgress(missing_files, emit)
+        overall.count_parts(missing_files, root)
 
         def fetch(rf: RemoteFile) -> None:
             combined.raise_if_cancelled()
@@ -5657,14 +5737,19 @@ def _sync(
                 changed.set()
             overall.finished(rf)
 
+        # The largest files first: a multi-GB file started last would be the slow tail (#2281).
+        queue = sorted(missing_files, key=lambda rf: _transfer_size(rf) or 0, reverse=True)
         first_error: BaseException | None = None
         try:
-            with ThreadPoolExecutor(
-                initializer=download_module.inherit_transfer,
-                initargs=(download_module.current_transfer(),),
-                max_workers=max_workers,
-            ) as pool:
-                futures = [pool.submit(fetch, rf) for rf in missing_files]
+            with (
+                overall.repeating(),
+                ThreadPoolExecutor(
+                    initializer=download_module.inherit_transfer,
+                    initargs=(download_module.current_transfer(),),
+                    max_workers=max_workers,
+                ) as pool,
+            ):
+                futures = [pool.submit(fetch, rf) for rf in queue]
                 for future in as_completed(futures):
                     try:
                         future.result()

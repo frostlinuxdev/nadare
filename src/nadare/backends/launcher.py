@@ -41,6 +41,7 @@ from ..core import (
     monitors,
     paths,
     process,
+    protoncmd,
     railrepo,
     runtimewatch,
     sevenzip,
@@ -67,7 +68,7 @@ from . import nikke as nikke_sail
 from . import nikke_news
 from .nikke import session as nikke_session
 from .wine import ProcessQuery, profile_setting, scan_pids, stream
-from .winegame import UPDATE_CHECK_INTERVAL, WineGameBackend
+from .winegame import WineGameBackend
 
 log = logging.getLogger(__name__)
 
@@ -776,19 +777,14 @@ class NikkeBackend(LauncherBackend):
         self.ctx.emit(Event("done", "All game files check out"))
 
     def check_update(self) -> None:
-        """Refresh the cached client version (launcherless only, offline-safe, every few hours)."""
+        """Refresh the cached client version (launcherless only, offline-safe)."""
         if not self._launcherless_wanted():
             return
         if not self.ctx.config.data.get("check_updates", True):
             return
         cached = self._read_client_latest()
-        if cached is not None:
-            try:
-                age = time.time() - float(cached.get("checked_at", 0))
-            except (TypeError, ValueError):
-                age = UPDATE_CHECK_INTERVAL
-            if 0 <= age < UPDATE_CHECK_INTERVAL:
-                return
+        if cached is not None and self.ctx.published_version_fresh(cached.get("checked_at")):
+            return
         try:
             self._fetch_client_latest()
         except (railrepo.RailError, OSError, ValueError) as exc:
@@ -1557,6 +1553,7 @@ class NikkeBackend(LauncherBackend):
             sail, extra_env=extra_env, sandboxed=self.secure_mode_enabled()
         )
         process.apply_first_frame_env(env)  # the game command, not the sign-in helper
+        argv = protoncmd.as_game(argv, env)  # its protonfixes run in the Sandbox too (#2380)
         argv, env = self._secure_wrap(argv, env)  # the game, like a launcher launch
         try:
             # After the wrap, so a Sandbox that was skipped records the unsandboxed game it is.

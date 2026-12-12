@@ -3,7 +3,7 @@
 Nadare is a Linux launcher for anime gacha games that runs without the official
 Windows vendor launcher. It is designed "for the people": one install, real
 packages, safe updates, profile-per-game, and support for very different runtime
-stacks (Wine/Proton, native Steam, Android-in-a-container, shell scripts).
+stacks (Wine/Proton, native Steam, shell scripts).
 
 ## Games and backends
 
@@ -14,7 +14,6 @@ stacks (Wine/Proton, native Steam, Android-in-a-container, shell scripts).
 | Heaven Burns Red (EN) | `hbr-yostar` | Proton/Wine + a CI-signed Yostar manifest (direct download; experimental) |
 | Azur Promilia (JP) | `azurpromilia-jp-yostar` | Proton/Wine + a CI-signed Yostar manifest (direct download; experimental) |
 | Stella Sora (EN) | `stellasora-yostar` | Proton/Wine + a CI-signed Yostar manifest (direct download) |
-| Fate/Grand Order (NA) | `fgo-lepton` | lepton-x86 Android context + Venus/virgl, via the `lepton-fgo` CLI |
 | Wine / Steam / script | `wine`, `steam`, `script` | scaffolding; you supply the prefix, exe or app |
 | Catalog: 19 direct-download games | `direct-<game>` | Proton/Wine prefix + the publisher's patch API |
 | Catalog: 1 publisher-launcher game | `launcher-<game>` | Proton/Wine prefix + the publisher's installer/launcher |
@@ -32,8 +31,7 @@ and how to add one.
 Yostar manifest machinery lives in one place; both are `DirectBackend` games
 (`backends/direct.py`) whose plan is the manifest (#1452). The neutral Wine/Proton half (prefix, runner, launch, process
 detection, status) is `WineGameBackend` in `backends/winegame.py`, which
-`arknights-yostar` and the direct-download and launcher games all build on. FGO is experimental and **optional** in builds (see
-[Optional FGO](#optional-fgo)).
+`arknights-yostar` and the direct-download and launcher games all build on.
 
 ## Knows
 
@@ -41,7 +39,6 @@ The design builds on projects that already work:
 
 - **czn-linux** — native STOVE auth, dpms updater, pinned Proton runner downloads,
   the PCSDK stub, reproducible builds.
-- **lepton-fgo** — the FGO stack; Nadare never reimplements it, it drives its CLI.
 - **Yostar's official PC clients** — Arknights and Stella Sora are installed and
   launched from a signed download manifest (Yostar's launcher route was retired in #1452).
 
@@ -67,8 +64,6 @@ src/nadare/
   backends/
     czn/                # stove-czn: auth.py, backend.py, runners.py, update.py,
                         # news.py (stub source: stub/pcsdk-go/)
-    fgo/                # fgo-lepton: backend.py, installer.py, lepton.py,
-                        # news.py, readiness.py
     arknights.py  arknights_news.py  stellasora.py  hbr.py  azurpromilia.py  # Yostar backends
     winegame.py                          # neutral Wine/Proton base class
     wine.py  steam.py  script.py         # generic backends
@@ -113,8 +108,7 @@ include `supports_login`, `supports_remember_me`, `account_notice`,
 4. **Derived code keeps its licence header.** `backends/czn/auth.py` is GPL-3.0-only
    (from yporoc via czn-linux); every other file is offered as GPL-3.0-or-later, but
    the combined work is GPL-3.0-only (see [docs/AI.md](docs/AI.md)).
-5. **Nadare drives external installers, it does not fork them.** For FGO that is
-   `lepton-fgo`; for STOVE games it is `czn_auth.py`; for the Yostar games it is
+5. **Nadare drives external installers.** For STOVE games it uses `czn_auth.py`. For Yostar it uses
    Yostar's own launcher or a signed manifest. If the tool grows a `--json` mode,
    use it; otherwise parse its documented text output in one place.
 
@@ -127,7 +121,7 @@ include `supports_login`, `supports_remember_me`, `account_notice`,
 - `gui/` never imports a concrete backend (`nadare.backends`).
 
 Everything flows `core ← backends ← gui/app`. The registry resolves backends
-lazily, so a missing optional dependency (PyQt6, podman) never breaks unrelated
+lazily, so a missing optional dependency (PyQt6) never breaks unrelated
 modules.
 
 ## Backend registry
@@ -152,23 +146,13 @@ a one-file change. Asset hashes travel inside the fetched manifests and manifest
 signing is not implemented yet, so integrity currently rests on TLS to that
 host.
 
-## Optional FGO
-
-The FGO backend is optional. When `NADARE_WITHOUT_FGO=1`, `packaging/nadare.spec`
-drops `nadare.backends.fgo` and its hidden imports so a bundle without the
-podman/lepton stack never ships it. The registry then reports it through
-`unavailable()`, and `nadare doctor` prints "FGO support is not included in this
-build." when the backend cannot be imported. Flatpak (below) is the intended
-FGO-free target.
-
 ## Packaging
 
 - `packaging/nadare.spec` is the PyInstaller onedir recipe (onedir by default).
 - `scripts/build_appimage.sh` builds the AppImage with `appimagetool`.
 - `packaging/flatpak/` builds the Flatpak: `stage_repo.py` stages the AppImage's
   files as `/app` (nothing is compiled against the SDK), `build_repo.sh` exports and
-  signs the repository and bundle, `upload.sh` publishes it. The Flatpak ships
-  **without FGO**.
+  signs the repository and bundle, and `upload.sh` publishes it.
 
 ## Data layout
 

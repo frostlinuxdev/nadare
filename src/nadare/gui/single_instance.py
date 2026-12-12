@@ -6,7 +6,10 @@ The first GUI process listens on a Unix-domain socket named after the user id;
 each later process connects, sends ``activate`` and exits so the running window
 is raised instead of a second one opening. A later start with ``--profile`` then
 sends ``show-profile:<name>`` on a second connection, so the running window shows
-that game (#624); an older Nadare refuses that line and still activates. The CLI
+that game (#624); an older Nadare refuses that line and still activates. A later start
+that the desktop gave a launch token (``XDG_ACTIVATION_TOKEN``) first sends
+``activation-token:<token>\n`` so the running window can use it to come forward and end the
+launch feedback (#2351); an older Nadare refuses that line too. The CLI
 never touches this: only ``nadare gui`` / the menu entry acquire the lock.
 """
 
@@ -36,11 +39,16 @@ _ACTIVATE_MESSAGE = b"activate"
 _PROFILE_PREFIX = b"show-profile:"
 _PROFILE_LIMIT = len(_PROFILE_PREFIX) + 256
 
-#: No valid message is larger than the (partial) profile request; refuse past that.
-_BUFFER_LIMIT = _PROFILE_LIMIT + 1
+#: ``activation-token:<token>\n`` passes the desktop's launch token to the primary (#2351).
+_TOKEN_PREFIX = b"activation-token:"
+_TOKEN_MAX = 255
+_TOKEN_LIMIT = len(_TOKEN_PREFIX) + _TOKEN_MAX + 1
+
+#: No valid message is larger than the (partial) profile or token request; refuse past that.
+_BUFFER_LIMIT = max(_PROFILE_LIMIT, _TOKEN_LIMIT) + 1
 
 
-def _socket_path(name: str) -> Path:
+def socket_path(name: str) -> Path:
     """The filesystem name of a local server, absolute or Qt's bare temp name."""
     path = Path(name)
     return path if path.is_absolute() else Path(tempfile.gettempdir()) / name
@@ -119,14 +127,22 @@ class SingleInstance(QObject):
     activation_requested = pyqtSignal()
     #: A later start asked for this profile (already checked to be a valid profile name).
     profile_requested = pyqtSignal(str)
+    #: A later start passed on the desktop's launch token (already checked) (#2351).
+    activation_token_received = pyqtSignal(str)
 
     def __init__(
-        self, name: str | None = None, parent: QObject | None = None, profile: str | None = None
+        self,
+        name: str | None = None,
+        parent: QObject | None = None,
+        profile: str | None = None,
+        activation_token: str | None = None,
     ) -> None:
         super().__init__(parent)
         self._name = name or server_name()
         #: Sent to a running primary after activating it, when this start has ``--profile``.
         self._profile = profile or ""
+        #: Sent to a running primary before activating it, so it can end the launch feedback.
+        self._activation_token = activation_token or ""
         self._server: QLocalServer | None = None
         self._connections: list[QLocalSocket] = []
         #: Bytes read per connection so a split ``activate`` payload reassembles.
@@ -141,7 +157,7 @@ class SingleInstance(QObject):
     def start(self) -> bool:
         """Try to become the primary instance. Returns ``False`` if another runs."""
         self.status = ""
-        path = _socket_path(self._name)
+        path = socket_path(self._name)
         # Qt can unlink an occupied path while failing an overlong listen. Refuse
         # invalid names and non-socket files before asking Qt to touch the path.
         if len(os.fsencode(path)) > _SOCKET_PATH_MAX:
@@ -162,6 +178,8 @@ class SingleInstance(QObject):
             if not acquired:
                 self.status = "another instance is starting"
                 return False
+            # Before the activate: the primary raises its window with the token (#2351).
+            self._send_token()
             if self._ping():
                 self.status = "another instance is already running"
                 self._send_profile()
@@ -196,8 +214,8 @@ class SingleInstance(QObject):
     @contextmanager
     def _start_lock(self):
         """Serialise ping, bind and stale-socket reclaim between starting processes."""
-        lock_path = _socket_path(self._name).with_name(
-            _socket_path(self._name).name + ".lock"
+        lock_path = socket_path(self._name).with_name(
+            socket_path(self._name).name + ".lock"
         )
         fd = -1
         acquired = True
@@ -221,7 +239,7 @@ class SingleInstance(QObject):
 
     def _remove_stale_socket(self) -> bool:
         """Remove a stale socket, but never a file, folder, link or FIFO there."""
-        path = _socket_path(self._name)
+        path = socket_path(self._name)
         try:
             mode = os.lstat(path).st_mode
         except FileNotFoundError:
@@ -258,6 +276,12 @@ class SingleInstance(QObject):
         """Ask the running instance to show ``--profile``'s game (a separate connection)."""
         if self._profile and _profile_name(self._profile.encode("utf-8")) is not None:
             self._send(_PROFILE_PREFIX + self._profile.encode("utf-8") + b"\n")
+
+    def _send_token(self) -> None:
+        """Pass this start's launch token to a running instance, if there is one."""
+        token = self._activation_token.encode("utf-8", "replace")
+        if _token_text(token) is not None:
+            self._send(_TOKEN_PREFIX + token + b"\n")
 
     def _send(self, payload: bytes) -> bool:
         socket = QLocalSocket(self)
@@ -316,10 +340,19 @@ class SingleInstance(QObject):
                 self.activation_requested.emit()
                 self.profile_requested.emit(name)
             return
+        if raw.startswith(_TOKEN_PREFIX) and raw.endswith(b"\n"):
+            self._buffers.pop(connection, None)
+            connection.disconnectFromServer()
+            token = _token_text(raw[len(_TOKEN_PREFIX) : -1])
+            if token is not None:
+                self.activation_token_received.emit(token)
+            return
         if (
             _ACTIVATE_MESSAGE.startswith(data)
             or _PROFILE_PREFIX.startswith(raw)
+            or _TOKEN_PREFIX.startswith(raw)
             or (raw.startswith(_PROFILE_PREFIX) and b"\n" not in raw and len(raw) <= _PROFILE_LIMIT)
+            or (raw.startswith(_TOKEN_PREFIX) and b"\n" not in raw and len(raw) <= _TOKEN_LIMIT)
         ):
             # A (still empty or partial) prefix: wait for the rest.
             return
@@ -332,6 +365,13 @@ class SingleInstance(QObject):
         if connection in self._connections:
             self._connections.remove(connection)
         connection.deleteLater()
+
+
+def _token_text(raw: bytes) -> str | None:
+    """A launch token: 1-255 printable ASCII characters without spaces, else ``None``."""
+    if not 0 < len(raw) <= _TOKEN_MAX or any(not 0x21 <= byte <= 0x7E for byte in raw):
+        return None
+    return raw.decode("ascii")
 
 
 def _profile_name(raw: bytes) -> str | None:

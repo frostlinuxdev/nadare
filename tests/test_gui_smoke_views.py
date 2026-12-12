@@ -278,17 +278,12 @@ def test_game_view_shows_backend_page_notice_with_link(tmp_path, qapp):
 
 
 def test_page_notice_link_label_matches_the_backend(tmp_path, qapp):
-    """The link text must describe the target (FGO links to setup notes, not a Steam page)."""
     from nadare.gui.game_view import GameView
 
     view = GameView()
     try:
         view.set_profile("ss", {"backend": "stellasora-yostar", "title": "Stella Sora"})
         assert ">Steam store page</a>" in view.notice_label.text()
-        view.set_profile("fgo", {"backend": "fgo-lepton", "title": "FGO"})
-        text = view.notice_label.text()
-        assert ">Setup notes</a>" in text
-        assert "Steam store page" not in text
     finally:
         view.deleteLater()
         qapp.processEvents()

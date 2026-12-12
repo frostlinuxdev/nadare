@@ -31,6 +31,25 @@ from _xdist_loadfile import pytest_xdist_make_scheduler  # noqa: E402, F401
 
 
 @pytest.fixture(autouse=True)
+def _qt_bridge_installed(monkeypatch):
+    """Every test starts with the Qt hooks ``run_cli`` installs, fresh (#2322 architecture 8).
+
+    A new image codec each time, so a test that closed one for exit (#1062) leaves the next
+    test an open one; a test that wants no codec or no inhibitors patches them itself.
+    """
+    from nadare.core import imagecodec, inhibit
+
+    try:
+        from nadare.qtbridge import dbus, images
+    except Exception:  # noqa: BLE001 - PyQt6 may be missing; core falls back
+        monkeypatch.setattr(imagecodec, "_codec", None)
+        monkeypatch.setattr(inhibit, "_providers", [])
+        return
+    monkeypatch.setattr(imagecodec, "_codec", images.QtImageCodec())
+    monkeypatch.setattr(inhibit, "_providers", [dbus.hold_portal, dbus.hold_login1])
+
+
+@pytest.fixture(autouse=True)
 def _isolated_environment(
     tmp_path: Path,
     tmp_path_factory: pytest.TempPathFactory,
@@ -222,6 +241,14 @@ def _no_real_gpus_or_input_devices(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(winebus, "INPUT_ROOT", empty)
     # A launch must not be refused because the test machine's NVIDIA driver waits for a restart.
     monkeypatch.setattr(nvidiarestart, "ROOT", empty)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_gui_start(monkeypatch):
+    """A refused Gaming Mode launch never starts a real Nadare window from a test (#2282)."""
+    from nadare import launchnotice
+
+    monkeypatch.setattr(launchnotice, "open_game_page", lambda _name: False, raising=False)
 
 
 @pytest.fixture(autouse=True)

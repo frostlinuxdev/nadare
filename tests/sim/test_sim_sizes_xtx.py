@@ -281,7 +281,10 @@ def _run_world_inner(seed, rng, tmp_path, monkeypatch, counters, steps):
         plan = _endfield_plan(published, pack_sizes)
         oracle_download = sum(pack_sizes)
         oracle_disk = 0
-        install_oracle = (oracle_download, oracle_download)
+        # The packs state no unpacked size, so their bytes are a floor and the backend's
+        # measured hint wins when larger (#2374).
+        hint = int(getattr(backend, "install_size_hint", 0) or 0)
+        install_oracle = (oracle_download, max(oracle_download, hint))
     elif kind == "sophon":
         packages = [
             (rng.randint(1, 60) * GB, rng.randint(1, 60) * GB) for _ in range(rng.randint(1, 2))

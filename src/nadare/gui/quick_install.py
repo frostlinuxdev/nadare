@@ -39,8 +39,6 @@ DELIVERY_FACTS = {
         "Runs the publisher's own launcher under Wine/Proton. "
         "Anti-cheat or launcher updates can break it."
     ),
-    # The backend's own notice carries the podman/binder requirements.
-    "Android container": "Runs in an Android container (Lepton).",
 }
 
 

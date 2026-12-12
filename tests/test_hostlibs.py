@@ -159,3 +159,10 @@ def test_gl_install_command_names_the_glvnd_packages() -> None:
     # no i386 dance for 64-bit packages
     assert hostlibs.gl_install_command(both, "debian") == "sudo apt install libgl1 libegl1"
     assert hostlibs.gl_install_command(both, None) is None
+def test_skip_host_libs(monkeypatch):
+    import pytest
+
+    from nadare.core import hostlibs, sandbox
+
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: True)
+    assert hostlibs.missing_32bit(run=lambda *a, **kw: pytest.fail("ran ldconfig")) == []

@@ -54,7 +54,7 @@ src/nadare/
   app.py              # CLI parser + run_cli; run_gui hook
   core/               # paths, config, events, backends+registry, runners, download,
                       # journal, secrets, process, hosting, graphics, yostar, …
-  backends/           # czn/, fgo/ packages; arknights.py, arknights_news.py,
+  backends/           # czn/ package; arknights.py, arknights_news.py,
                       # stellasora.py; winegame.py (the shared Wine/Proton base);
                       # direct.py, launcher.py; the other
                       # *_news.py modules; generic wine/steam/script
@@ -83,8 +83,7 @@ docs/                 # AI.md, BACKENDS.md, ARTWORK.md, NEWS-SOURCES.md,
   `self.ctx.emit(Event(...))` and block. The GUI runs them on a worker thread.
 - **State lives under `core.paths`.** Never hard-code `~` or `/home/<user>`.
 - **One place per external format.** If you parse a tool's output, keep the
-  parser next to the command builder and unit-test it (see
-  `backends/fgo/lepton.py`).
+  parser next to the command builder and unit-test it.
 - **Hosting URLs live in `core/hosting.py`.** Don't scatter index/release URLs
   through backends; add an accessor there.
 - Keep docs in `docs/` short and accurate. If you skip something, say so.
@@ -158,17 +157,13 @@ tests deterministic (freeze time; don't sleep longer than a few milliseconds).
 
 GUI tests need PyQt6 and run headless against the offscreen Qt platform
 (`QT_QPA_PLATFORM=offscreen`; the GUI test modules set it themselves and skip
-when PyQt6 is absent). FGO is optional: `NADARE_WITHOUT_FGO=1` builds a bundle
-with the backend excluded, and tests must not assume it is present — see
-`tests/test_optional_fgo.py`.
+when PyQt6 is absent).
 
 ## Packaging changes
 
-- `packaging/nadare.spec` is the PyInstaller recipe (onedir by default); it
-  honours `NADARE_WITHOUT_FGO=1` to drop `nadare.backends.fgo`.
+- `packaging/nadare.spec` is the PyInstaller recipe.
 - `scripts/build_appimage.sh` builds the AppImage with `appimagetool`.
-- `packaging/flatpak/` and `scripts/build_flatpak.sh` build a Flatpak bundle,
-  but Flatpak is deferred and would ship without FGO.
+- `packaging/flatpak/` contains the Flatpak packaging.
 - `scripts/build_stub_go.sh` builds the shipped CZN PCSDK stub (Go). The C
   fallback was retired after 0.1.0b25.
 
@@ -178,7 +173,7 @@ update the spec in the same PR (the Flatpak and AUR package reuse the AppImage's
 ## Commits and pull requests
 
 - Keep commits focused; one concern per commit.
-- Write a short, imperative subject (`backend/fgo: tolerate a stopped container`).
+- Write a short, imperative subject.
 - Describe how you tested it and on what hardware/distro, and note anything you
   did **not** test.
 - Do not include tokens, logs, screenshots with QR codes, or downloaded assets.

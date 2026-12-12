@@ -7,6 +7,7 @@ File names are the ones measured on the test desktop and an NVIDIA PC (2026-11-1
 
 from __future__ import annotations
 
+import copy
 import os
 import time
 from pathlib import Path
@@ -192,6 +193,9 @@ class _Cfg:
         self.profiles = profiles
         self.notice = notice
         self.data: dict = {}
+
+    def profiles_copy(self) -> dict:
+        return copy.deepcopy(self.profiles)
 
 
 class _Win:

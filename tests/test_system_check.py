@@ -17,7 +17,7 @@ try:
 except Exception:  # pragma: no cover - optional GUI dependencies
     pytest.skip("PyQt6 is not importable in this interpreter", allow_module_level=True)
 
-from nadare import app as cli_app
+from nadare import doctor as doctor_module
 from nadare.core import artwork
 from nadare.core.config import Config
 from nadare.gui.main_window import MainWindow
@@ -56,7 +56,7 @@ def test_the_check_runs_off_the_gui_thread_and_shows_the_result(qapp, monkeypatc
         threads.append(threading.current_thread())
         return "GPU: ok\nVulkan: ok\n"
 
-    monkeypatch.setattr(cli_app, "_doctor_text", fake_doctor)
+    monkeypatch.setattr(doctor_module, "doctor_text", fake_doctor)
     dialog = SystemCheckDialog(None, {"profiles": {}})
     try:
         dialog.run_check()
@@ -74,7 +74,7 @@ def test_a_check_that_crashes_says_so_instead_of_staying_blank(qapp, monkeypatch
     def boom(config):
         raise RuntimeError("no vulkaninfo")
 
-    monkeypatch.setattr(cli_app, "_doctor_text", boom)
+    monkeypatch.setattr(doctor_module, "doctor_text", boom)
     dialog = SystemCheckDialog(None, {"profiles": {}})
     try:
         dialog.run_check()
@@ -89,7 +89,7 @@ def test_a_check_that_crashes_says_so_instead_of_staying_blank(qapp, monkeypatch
 def test_check_again_runs_it_once_more(qapp, monkeypatch):
     runs: list[int] = []
     monkeypatch.setattr(
-        cli_app, "_doctor_text", lambda config: runs.append(1) or f"run {len(runs)}"
+        doctor_module, "doctor_text", lambda config: runs.append(1) or f"run {len(runs)}"
     )
     dialog = SystemCheckDialog(None, {"profiles": {}})
     try:
@@ -103,7 +103,7 @@ def test_check_again_runs_it_once_more(qapp, monkeypatch):
 
 
 def test_copy_puts_the_result_on_the_clipboard(qapp, monkeypatch):
-    monkeypatch.setattr(cli_app, "_doctor_text", lambda config: "result text")
+    monkeypatch.setattr(doctor_module, "doctor_text", lambda config: "result text")
     dialog = SystemCheckDialog(None, {"profiles": {}})
     try:
         dialog.run_check()
@@ -116,7 +116,7 @@ def test_copy_puts_the_result_on_the_clipboard(qapp, monkeypatch):
 
 
 def test_the_dialog_says_nothing_is_changed_or_uploaded(qapp, monkeypatch):
-    monkeypatch.setattr(cli_app, "_doctor_text", lambda config: "")
+    monkeypatch.setattr(doctor_module, "doctor_text", lambda config: "")
     dialog = SystemCheckDialog(None, {"profiles": {}})
     try:
         text = dialog.intro.text().lower()
@@ -127,7 +127,7 @@ def test_the_dialog_says_nothing_is_changed_or_uploaded(qapp, monkeypatch):
 
 
 def test_settings_has_a_system_check_button_that_opens_the_window(tmp_path, qapp, monkeypatch):
-    monkeypatch.setattr(cli_app, "_doctor_text", lambda config: "all fine")
+    monkeypatch.setattr(doctor_module, "doctor_text", lambda config: "all fine")
     config = Config.load(tmp_path / "config.json")
     config.add_profile("a", backend="direct-pgr", title="A")
     config.save()
@@ -241,7 +241,7 @@ def test_a_clean_report_says_nothing_was_flagged(qapp):
 
 
 def test_the_window_shows_the_readable_layout_but_copies_the_original_text(qapp, monkeypatch):
-    monkeypatch.setattr(cli_app, "_doctor_text", lambda config: SAMPLE)
+    monkeypatch.setattr(doctor_module, "doctor_text", lambda config: SAMPLE)
     dialog = SystemCheckDialog(None, {"profiles": {}})
     try:
         dialog.run_check()

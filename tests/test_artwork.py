@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from nadare.core import artwork
+from nadare.core import artwork, imagecodec
 
 
 class FakeResponse:
@@ -774,18 +774,11 @@ def test_gifs_and_webps_are_not_recoded() -> None:
 
 
 def test_recoding_is_skipped_when_qt_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
-    import builtins
-
-    real_import = builtins.__import__
-
-    def no_qt(name, *args, **kwargs):
-        if name.startswith("PyQt6"):
-            raise ImportError(name)
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", no_qt)
-    assert artwork._recode_webp(b"\x89PNGdata", "png") == (b"\x89PNGdata", "png")
-
+    # No image codec registered (no PyQt6, #2322 architecture 8): a real PNG stays as it is.
+    pytest.importorskip("PyQt6.QtGui")
+    png = _png_bytes()
+    monkeypatch.setattr(imagecodec, "_codec", None)
+    assert artwork._recode_webp(png, "png") == (png, "png")
 
 def test_hoyo_publisher_cover_fills_missing_catalog_art(fake, tmp_path, monkeypatch):
     cache = tmp_path / "covers"
@@ -1139,7 +1132,6 @@ _PAGES = {
         "https://endfield.gryphline.com/en-us",
         "https://web-static.hg-cdn.com/endfield/official-v4/_next/static/media/share.jpg",
     ),
-    "fgo-lepton": ("https://fate-go.us/", "https://fate-go.us/images/fate_card_1800.png"),
 }
 
 
@@ -1210,7 +1202,7 @@ def test_an_og_page_that_redirects_is_not_followed(fake, tmp_path, monkeypatch):
     assert not any("evil.example" in call[1] for call in fake.calls)
 
 
-def test_the_publisher_kinds_are_exactly_the_og_table_and_include_fgo() -> None:
+def test_the_publisher_kinds_are_exactly_the_og_table() -> None:
     kinds = artwork.publisher_art_kinds()
     assert kinds == (
         frozenset(artwork._PUBLISHER_OGP)
@@ -1219,29 +1211,8 @@ def test_the_publisher_kinds_are_exactly_the_og_table_and_include_fgo() -> None:
         | frozenset(artwork._PUBLISHER_HOYO)
     )
     assert {"stove-czn", "arknights-yostar", "stellasora-yostar"} <= kinds
-    assert {"fgo-lepton", "direct-bd2"} <= kinds
-
-
-def test_a_fgo_profile_with_its_own_art_never_has_it_replaced(
-    fake, tmp_path, monkeypatch
-) -> None:
-    monkeypatch.setattr(artwork, "cache_dir", lambda: tmp_path / "covers")
-    monkeypatch.setattr(artwork, "_public_resolution", lambda _url: True)
-    page, image = _PAGES["fgo-lepton"]
-    fake.routes[page] = FakeResponse(
-        content=f'<meta property="og:image" content="{image}">'.encode(),
-        headers={"Content-Type": "text/html"},
-    )
-    fake.routes[image] = FakeResponse(content=_png_bytes(), headers={"Content-Type": "image/png"})
-    user_cover = _file(tmp_path, "mine.png")
-    profile = {
-        "backend": "fgo-lepton",
-        "title": "FGO",
-        "cover": str(user_cover),
-        "art_source": {"cover": artwork.SOURCE_USER},
-    }
-    artwork.fetch_all(profile, kinds=("cover",))
-    assert profile["cover"] == str(user_cover)
+    assert {"direct-bd2"} <= kinds
+    assert "fgo-lepton" not in kinds
 
 
 # ------------------------------------------------ fixed and news-feed publisher covers

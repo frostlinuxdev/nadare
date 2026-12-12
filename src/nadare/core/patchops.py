@@ -154,12 +154,26 @@ def build_mismatch(
     return spec.game_build, installed
 
 
+#: Patches whose publisher no longer ships files Nadare can apply, so no version for a newer
+#: game build will come (#1930: KiboTL now ships tables its own tool compiles). After the
+#: game moves past the pin, players are pointed at the other English patches instead.
+_NO_NEW_VERSIONS: dict[str, str] = {
+    patchspecs.KIBOTL_EN.id: (
+        "KiboTL no longer publishes files Nadare can apply, so no version for this build "
+        "will come. For English, choose CPDD or torikushiii under Language on this page."
+    ),
+}
+
+
 def _build_refusal(spec: patches.PatchSpec, wanted: str, installed: str) -> BackendError:
-    return BackendError(
+    head = (
         f"{spec.title} {spec.version} is made for game build {wanted}, and this game is now "
-        f"build {installed} (the game updated itself). It was not applied: wait for a version "
-        f"made for build {installed}."
+        f"build {installed} (the game updated itself). It was not applied"
     )
+    ended = _NO_NEW_VERSIONS.get(spec.id)
+    if ended:
+        return BackendError(f"{head}. {ended}")
+    return BackendError(f"{head}: wait for a version made for build {installed}.")
 
 
 def page_note(backend: GameBackend, spec: patches.PatchSpec) -> str:
@@ -168,12 +182,18 @@ def page_note(backend: GameBackend, spec: patches.PatchSpec) -> str:
     if mismatch is None:
         return ""
     wanted, installed = mismatch
+    ended = _NO_NEW_VERSIONS.get(spec.id)
     if spec.id in recorded(backend):
         # Some of its files may still be in the game (#2039); hashing is not for the page.
         return (
             f"The game updated itself to build {installed}. The English patch is made for "
             f"build {wanted}, so it is not active. Turn it off to put back the original files "
-            "the update left patched."
+            "the update left patched." + (f" {ended}" if ended else "")
+        )
+    if ended:
+        return (
+            f"The game updated itself to build {installed}. The English patch is made for "
+            f"build {wanted}, so it is not active. {ended}"
         )
     return (
         f"The game updated itself to build {installed}. The English patch is made for build "
