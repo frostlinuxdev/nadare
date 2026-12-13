@@ -23,6 +23,10 @@ IN_PROCESS = "compared within one running operation, never kept across a restart
 
 #: ``(file under src/, enclosing function)`` -> why an inode number is fine there.
 ALLOWED: dict[tuple[str, str], str] = {
+    ("nadare/core/sources/silverpalace_rhi.py", "_stamp"): (
+        "#2440: compared within one Engine.ini edit (milliseconds, same process) to see "
+        "whether the game saved the file meanwhile; never kept across a restart"
+    ),
     ("nadare/core/relocate.py", "_identity"): "the in-process helper itself (folderproof.identity)",
     ("nadare/core/relocate.py", "move_tree"): IN_PROCESS + " (the partial during one copy)",
     ("nadare/core/relocate.py", "_check_move_identity"): IN_PROCESS + " (right before a Move)",

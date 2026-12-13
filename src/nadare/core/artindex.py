@@ -70,7 +70,6 @@ ALLOWED_HOSTS: dict[str, tuple[str, ...]] = {
     "direct-bd2": ("www.browndust2.com",),
     "direct-mongil": ("sgimage.netmarble.com",),
     "stove-czn": ("static-pubcomm.onstove.com",),
-    "fgo-lepton": ("fate-go.us",),
     "arknights-yostar": ("webusstatic.yo-star.com",),
     "hbr-yostar": ("webusstatic.yo-star.com", "launcher-pkg-hbr-en.yo-star.com"),
     "azurpromilia-jp-yostar": (

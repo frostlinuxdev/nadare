@@ -100,12 +100,28 @@ def test_install_profile_success_text_names_no_one_button():
     assert "Install" not in message
 
 
-def _window(tmp_path):
+def _window(tmp_path, monkeypatch, started: list[str]):
+    """A window whose operations are recorded, not run.
+
+    A real launch (or the status check on open) would leave a worker thread running when the
+    test drops the window, which crashed the test worker in CI ("node down", --dist loadfile).
+    """
+    def record(self, profile, operation, **_k):
+        started.append(operation)
+        return True
+
+    monkeypatch.setattr(MainWindow, "_start", record)
     config = Config.load(tmp_path / "config.json")
     config.add_profile("czn", backend="stove-czn", title="Chaos Zero Nightmare")
     window = MainWindow(config)
     window.open_game("czn")
     return window
+
+
+def _dispose(qapp, window) -> None:
+    window.close()
+    window.deleteLater()
+    qapp.processEvents()
 
 
 def test_play_now_reruns_the_launch(qapp, tmp_path, monkeypatch):
@@ -114,19 +130,49 @@ def test_play_now_reruns_the_launch(qapp, tmp_path, monkeypatch):
         return 1
 
     monkeypatch.setattr(userns_dialog.UsernsDialog, "exec", exec_and_choose)
-    window = _window(tmp_path)
+    started: list[str] = []
+    window = _window(tmp_path, monkeypatch, started)
     asked: list[str] = []
     window.game.action_requested.connect(asked.append)
     window.game.show_error("Nadare could not finish", MESSAGE, retry_op="launch", failed=True)
     assert asked == ["launch"]
-    window.close()
+    assert started[-1] == "launch"  # the window starts the game again
+    _dispose(qapp, window)
 
 
 def test_close_runs_nothing(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(userns_dialog.UsernsDialog, "exec", lambda self: 0)
-    window = _window(tmp_path)
+    started: list[str] = []
+    window = _window(tmp_path, monkeypatch, started)
     asked: list[str] = []
     window.game.action_requested.connect(asked.append)
     window.game.show_error("Nadare could not finish", MESSAGE, retry_op="launch", failed=True)
     assert asked == []
-    window.close()
+    assert "launch" not in started
+    _dispose(qapp, window)
+
+
+def test_the_fix_thread_does_not_keep_the_dialog_alive(qapp, monkeypatch):
+    """The password prompt runs in a thread; that thread must hold no reference to the dialog.
+
+    Before: the thread ran the dialog's own method, so when the dialog closed while the prompt
+    was open (or a test ended), the thread dropped the last reference and the Qt widget was
+    destroyed off the GUI thread: a segfault in a later test ("node down" in CI).
+    """
+    import gc
+    import threading
+    import weakref
+
+    release = threading.Event()
+    monkeypatch.setattr(userns, "can_fix", lambda: True)
+    monkeypatch.setattr(userns, "install_profile", lambda: (release.wait(5), "Done."))
+    dialog = userns_dialog.UsernsDialog(MESSAGE, retry_op="launch")
+    dialog.fix_button.click()
+    ref = weakref.ref(dialog)
+    del dialog
+    gc.collect()
+    try:
+        assert ref() is None  # freed here, on the GUI thread, while the prompt is still open
+    finally:
+        release.set()
+    qapp.processEvents()

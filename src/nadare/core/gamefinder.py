@@ -7,7 +7,7 @@ module reads both layouts (and a profile's own recorded ancestors), lists the wo
 best first, and lets the user re-point the profile without touching any game file.
 
 Everything here only reads except :func:`use`, which changes the profile in memory (the caller
-saves the config) and writes the chosen game folder's manifest.
+saves the config).
 """
 
 from __future__ import annotations
@@ -19,8 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import gamefolders, libraries, location, relink
+from . import gamefolders, hoyoconfig, libraries, location, relink
 from .gameversion import (
+    CZN_GAME_SUBDIR,
     INCOMPLETE_MARKER,
     VERSION_FILE,
     read_czn_version,
@@ -87,7 +88,10 @@ def _used_by_other(profiles: Mapping[str, Any], name: str, game_dir: Path) -> bo
 
 
 def _has_drive_c(prefix: Path) -> bool:
-    return (prefix / "drive_c").is_dir() or (prefix / "pfx" / "drive_c").is_dir()
+    return not prefix.is_symlink() and any(
+        libraries._unlinked(prefix, relative) and (prefix / relative).is_dir()
+        for relative in (Path("drive_c"), Path("pfx/drive_c"))
+    )
 
 
 def _library_of(game_dir: Path) -> Path | None:
@@ -102,8 +106,9 @@ def _bases(config, profile: Mapping[str, Any]) -> set[Path]:
         if root == default:
             continue  # profiles/<name>, not games: another profile's folder is not a copy
         base = root / libraries.NADARE_DIR
-        bases.add(_real(base))
-        bases.add(_real(root / libraries.NADARE_DIR / libraries.NADARE_DIR))
+        if not base.is_symlink():
+            bases.add(base)
+            bases.add(base / libraries.NADARE_DIR)
         if root.name == libraries.NADARE_DIR:
             bases.add(_real(root))
     recorded = _recorded_game(profile)
@@ -118,6 +123,8 @@ def _bases(config, profile: Mapping[str, Any]) -> set[Path]:
 
 def _subfolders(base: Path) -> Iterable[Path]:
     try:
+        if base.is_symlink():
+            return
         entries = sorted(base.iterdir())
     except OSError:
         return
@@ -134,7 +141,18 @@ def _read_version(
     install_dir: Path | None, prefix: Path | None = None, kind: str = ""
 ) -> str | None:
     version = read_install_version(install_dir)
-    if version is None and kind == "stove-czn":
+    if version is None and kind in {
+        "direct-hsr", "direct-genshin", "direct-hi3", "direct-zzz", "direct-petit-planet",
+    }:
+        version = hoyoconfig.read_game_version(install_dir)
+    if version is None and kind == "direct-silverpalace":
+        from .sources import silverpalace
+
+        version = silverpalace.read_game_version(install_dir)
+    if (
+        version is None and kind == "stove-czn" and prefix is not None
+        and libraries._unlinked(prefix, CZN_GAME_SUBDIR / "combinedata_manifest")
+    ):
         version = read_czn_version(prefix)  # CZN records its version in the UPF
     return version
 
@@ -165,7 +183,9 @@ def _complete(install_dir: Path | None, prefix: Path, spec: libraries.GameSpec |
         if spec is None:
             return True
         inner = prefix / spec.install_root / spec.install_subdir
-        return inner.is_dir() and libraries._find_file(inner, spec.exes, 1)
+        return libraries._unlinked(prefix, Path(spec.install_root) / spec.install_subdir) and (
+            inner.is_dir() and libraries._find_file(inner, spec.exes, 1)
+        )
     except OSError:
         return False  # a recorded path over NAME_MAX is damaged, not a reason to crash the scan
 
@@ -186,7 +206,7 @@ def _candidate(
             return None
         install_dir = manifest.install_dir
         prefix = manifest.prefix
-        made = manifest.made_by_nadare
+        made = libraries.made_here(config, manifest)
         from_manifest = True
     else:
         if spec is None:
@@ -222,7 +242,7 @@ def _version_tuple(version: str) -> tuple[tuple[int, Any], ...]:
     """Parts that compare without ever putting an int next to a string."""
     parts: list[tuple[int, Any]] = []
     for token in version.replace("_", ".").replace("-", ".").replace("+", ".").split("."):
-        if token.isdigit():
+        if token.isdecimal() and len(token) < 100:
             parts.append((0, int(token)))
         else:
             parts.append((1, token.lower()))
@@ -237,17 +257,30 @@ class _Descending:
     def __init__(self, value):
         self.value = value
 
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Descending) and self.value == other.value
+
     def __lt__(self, other: _Descending) -> bool:
         return other.value < self.value
 
 
-def _rank(copy: Copy) -> tuple:
+def _rank(copy: Copy | libraries.Candidate) -> tuple:
     return (
         0 if copy.complete else 1,
         0 if copy.version is not None else 1,
         _Descending(_version_tuple(copy.version) if copy.version is not None else ()),
         str(copy.game_dir),
     )
+
+
+def best_candidates(copies: Iterable[libraries.Candidate]) -> list[libraries.Candidate]:
+    """Keep the best copy of each game, preserving catalog/manifest order on ties."""
+    winners: dict[str, libraries.Candidate] = {}
+    for candidate in copies:
+        previous = winners.get(candidate.kind)
+        if previous is None or _rank(candidate) < _rank(previous):
+            winners[candidate.kind] = candidate
+    return list(winners.values())
 
 
 def best(copies: Iterable[Copy]) -> Copy | None:
@@ -373,8 +406,7 @@ def running_problem(
 def use(config, name: str, copy: Copy) -> None:
     """Point the profile ``name`` at ``copy``. The caller saves the config.
 
-    Nothing on disk is moved; the only file written is the chosen folder's manifest. Every
-    check runs before the profile is changed, so a refusal leaves the config untouched.
+    The chosen files and manifest stay unchanged. A refusal leaves the config untouched.
     """
     profile = config.profiles.get(name)
     if not isinstance(profile, Mapping):
@@ -398,6 +430,14 @@ def use(config, name: str, copy: Copy) -> None:
     if _used_by_other(config.profiles, name, game_dir):
         raise relink.RelinkError("Another game already uses that folder.")
 
+    roots = []
+    old_install = location._setting(profile, "install_dir")
+    if old_install and install_dir is not None:
+        roots.append((Path(old_install).expanduser(), install_dir))
+    old_prefix = relink.prefix_source(profile, name)
+    if old_prefix is not None:
+        roots.append((old_prefix, prefix))
+    profile.update(relink.path_changes(profile, roots))
     if install_dir is None:
         profile.pop("install_dir", None)
     else:
@@ -415,15 +455,13 @@ def use(config, name: str, copy: Copy) -> None:
             profile.pop("owned_dirs", None)
         if "prefix" in made:
             profile["installed_prefix"] = str(prefix)
-        # The manifest already describes this folder: rewriting it would only change its
-        # folder's mtime, and a repair must not look like a change to the game files.
-        if not libraries._matches(libraries.read_manifest(game_dir), profile):
-            libraries.write_manifest(profile, game_dir)
     else:
         profile.pop("owned_trees", None)
         profile.pop("owned_paths", None)
         profile.pop("owned_dirs", None)
 
+    if location.RECORD_KEY in profile:
+        location.refresh_record(profile, name)
     if copy.library is not None and Path(copy.library) != libraries.default_root():
         try:
             libraries.add_library(config, copy.library)
@@ -505,7 +543,7 @@ def _spare_problem(config, name: str, spare: Spare, chosen: Copy) -> str:
     if manifest.kind != profile.get("backend"):
         return "That folder belongs to a different game."
     field = next((f for f, key in _FIELDS if key == spare.key), None)
-    if field is None or field not in manifest.made_by_nadare:
+    if field is None or field not in libraries.made_here(config, manifest):
         return "Nadare did not make that folder."
     named = manifest.install_dir if field == "install" else manifest.prefix
     path = Path(spare.path)

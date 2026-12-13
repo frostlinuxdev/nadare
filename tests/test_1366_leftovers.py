@@ -274,10 +274,12 @@ def test_cf2_a_game_adopted_from_profiles_nadare_can_be_uninstalled(tmp_path):
                 "install": "install",
                 "prefix": "prefix",
                 "made_by_nadare": ["install", "prefix"],
+                "install_id": "maker",
             }
         )
     )
     cfg = _config(tmp_path)
+    cfg.data["install_id"] = "maker"
     found, _notes = libraries.scan(cfg, libraries.default_root())
     assert len(found) == 1
     name = libraries.adopt(cfg, found[0])

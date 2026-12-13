@@ -68,9 +68,10 @@ MOVED_KIND = "direct-lifecycle-moved"
 MOVED_TITLE = "Moved Game"
 VERSION = "1.0.0"
 
-EXE = b"MZ" + b"\0" * 1022
 #: Large enough that the stall below leaves two whole 1 MiB download chunks in the .part file.
 BIG = bytes(range(256)) * (4 * 4096)
+#: Larger than BIG: downloads go largest first (#2281), so Game.exe finishes before big.bin stalls.
+EXE = b"MZ" + b"\0" * (len(BIG) + 1022)
 HALF = len(BIG) // 2
 
 #: Boundaries this lane fakes on top of conftest's guards: name -> why. Kept exact by a test.
@@ -347,7 +348,7 @@ def lane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qapp) -> Lane:
         title=GAME_TITLE,
         install_dir=str(game_dir / "install"),
         prefix=str(game_dir / "prefix"),
-        download_workers=1,  # Game.exe first, then data/big.bin: a deterministic stop point
+        download_workers=1,  # largest first: Game.exe, then data/big.bin (a fixed stop point)
     )
     config.add_profile(
         MOVED,

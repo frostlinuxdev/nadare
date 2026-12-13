@@ -74,3 +74,14 @@ def test_only_direct_games_offer_cancel_while_checking_files():
     assert backends.verify_cancellable("direct-wuwa")
     assert not backends.verify_cancellable("steam")
     assert not backends.verify_cancellable("no-such-kind")
+
+
+def test_direct_verify_skips_a_list_the_sync_would_refuse(wuwa):
+    backend, events = wuwa
+    (backend.prefix() / "drive_c").mkdir(parents=True, exist_ok=True)
+    backend.direct_target = lambda: backend.install_dir() / "data/f0.bin"
+    backend._write_version_file("2", backend.game_tag)
+    result = backend.verify()
+    assert result.get("outcome") == "nothing_to_verify"
+    assert "older" in result["message"]
+    assert not [e for e in events if e.kind == "progress"]

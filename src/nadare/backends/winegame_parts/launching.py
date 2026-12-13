@@ -26,8 +26,6 @@ from ...core import (
     graphicsapi,
     launch_window,
     launchargs,
-    mangohud,
-    monitors,
     prefixguard,
     prefixowner,
     process,
@@ -37,7 +35,6 @@ from ...core import (
     runtimewatch,
     sandbox,
     sandboxjoin,
-    shadercache,
     stopstate,
     storage,
     vcredist,
@@ -341,7 +338,7 @@ class LaunchingMixin:
             key
             for key in env
             if (key.startswith(self._LAUNCH_ENV_PREFIXES) or key in wanted)
-            and not process._is_secret_name(key)
+            and not process.is_secret_name(key)
         ]
         pairs = " ".join(f"{key}={env[key]}" for key in sorted(keys))
         # The whole line goes through _redacted: a value from extra_env may be a launch secret.
@@ -377,6 +374,7 @@ class LaunchingMixin:
             sandboxed=self.secure_mode_enabled(),
         )
         process.apply_first_frame_env(env)  # the game only, not its setup helpers
+        argv = protoncmd.as_game(argv, env)  # its protonfixes run in the Sandbox too (#2380)
         try:
             argv, env = self._secure_wrap(argv, env)
             # After the wrap: Stop asks with a taskkill only when the game really runs
@@ -663,37 +661,28 @@ class LaunchingMixin:
                 *args,
             ]
 
-        env.update(graphics.renderer_env(self.ctx.profile, kind=kind, environ=env))
-        graphics.apply_env(env, self.ctx, report=self.info)
-        if self.dxvk_config and "DXVK_CONFIG" not in env:
-            env["DXVK_CONFIG"] = self.dxvk_config  # profile extra_env still wins
-        monitors.apply_env(env, self.ctx)
-        mangohud.apply_env(env, self.ctx, report=self.info)
-        shadercache.prepare(
-            self.ctx.name,
+        # The layers every Wine/Proton family shares (#2322 architecture 2).
+        protoncmd.layer_game_env(
             env,
-            self.info,
-            runner=Path(proton) if kind == "proton" and proton else None,
+            self.ctx,
+            kind=kind,
+            runner=proton,
+            info=self.info,
+            # The profile's Environment still beats the class's DXVK config.
+            defaults={"DXVK_CONFIG": self.dxvk_config} if self.dxvk_config else None,
+            extra_env=extra_env,
         )
-        profile_env = profile_setting(self.ctx.profile, "extra_env")
-        process.apply_extra_env(
+        return argv, protoncmd.finish_game_env(
             env,
-            profile_env if isinstance(profile_env, dict) else None,
-            reserved=process.LAUNCH_RESERVED_ENV,
-        )
-        process.apply_extra_env(env, extra_env, reserved=process.LAUNCH_RESERVED_ENV)
-        # After the profile's Environment, so a value the user set is kept.
-        protoncmd.play_speedups(env, prefix, proton=kind == "proton", info=self.info)
-        if kind == "proton":
-            protoncmd.hoyo_timeout_fix(
-                env, kind=getattr(self, "kind", None), runner=proton, info=self.info
-            )
-        shadercache.log_caches(
-            self.ctx.name, prefix, env, lambda line: self.info(self._redacted(line)),
+            self.ctx,
+            prefix,
+            kind=kind,
+            runner=proton,
+            backend_kind=getattr(self, "kind", None),
             sandboxed=sandboxed,
-        )
-        return argv, process.sanitize_game_env(
-            env, preserve=process.launchenv.explicit_names(self.ctx.profile, extra_env)
+            info=self.info,
+            log_line=lambda line: self.info(self._redacted(line)),
+            extra_env=extra_env,
         )
 
     def _run_in_prefix(self, argv: list[str]) -> int:
@@ -716,41 +705,11 @@ class LaunchingMixin:
     @staticmethod
     def _is_direct_proton(argv: list[str]) -> bool:
         """True for the ``<runner>/proton run`` command used when umu-run is absent."""
-        return len(argv) >= 2 and Path(argv[0]).name == "proton" and argv[1] == "run"
+        return protoncmd.is_direct_proton(argv)
 
     def _wait_for_direct_proton(self, argv: list[str], env: dict[str, str]) -> None:
-        """Wait for Wine to finish; ``proton run`` returns before wineboot does.
-
-        umu-run waits by itself, but the direct Proton path inside the Flatpak
-        does not: without this the next install step saw Wine's own processes in
-        the prefix and refused with "Stop the game before installing".
-        """
-        if not self._is_direct_proton(argv):
-            return
-        proton = env.get("PROTONPATH")
-        data = env.get("STEAM_COMPAT_DATA_PATH")
-        if not proton or not data:
-            return
-        wineserver = Path(proton) / "files" / "bin" / "wineserver"
-        if not wineserver.is_file():
-            self.info(f"wineserver not found at {wineserver}; not waiting for Wine to finish")
-            return
-        wait_env = dict(env)
-        # Proton keeps the Wine prefix in <STEAM_COMPAT_DATA_PATH>/pfx.
-        wait_env["WINEPREFIX"] = str(Path(data) / "pfx")
-        try:
-            subprocess.run(
-                [str(wineserver), "-w"],
-                env=wait_env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=120,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            self.info("Wine did not finish within 120 s; carrying on")
-        except OSError as exc:
-            self.info(f"could not wait for Wine to finish ({exc}); carrying on")
+        """Wait for Wine to finish after a direct ``proton run`` (see :mod:`protoncmd`)."""
+        protoncmd.wait_for_direct_proton(argv, env, self.info)
 
     def _runtime_available(self) -> bool:
         """Whether a Wine/Proton runtime is explicitly configured for direct mode.
@@ -803,6 +762,7 @@ class LaunchingMixin:
             [str(target), *self._extra_args("launch_args")], sandboxed=self.secure_mode_enabled()
         )
         process.apply_first_frame_env(env)  # the game only, not its setup helpers
+        argv = protoncmd.as_game(argv, env)  # its protonfixes run in the Sandbox too (#2380)
         argv, env = self._secure_wrap(argv, env)
         return argv, env, target
 
@@ -920,7 +880,7 @@ class LaunchingMixin:
                 stopstate.save(prefix, kind="none")
                 _remember_stop_request(prefix)
                 return
-            head = list(argv[: len(argv) - game_argc])
+            head = protoncmd.as_helper(list(argv[: len(argv) - game_argc]))
             if inside is not None:
                 # nsenter runs on the host, as bwrap does: the loader variables bwrap passed
                 # with --setenv are given to `env`, which runs inside.

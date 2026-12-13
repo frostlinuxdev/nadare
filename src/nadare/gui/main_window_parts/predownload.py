@@ -65,15 +65,30 @@ class PredownloadMixin:
 
     def _on_predownload_succeeded(self, profile: str, operation: str, code: int) -> None:
         self._predownload_idle(profile)
+        self._auto_predownloading().discard(profile)
+        self._auto_predownload_paused().discard(profile)
+        if self._auto_exiting():
+            return
         # A fresh status is what turns the button into "x.y predownloaded".
         self.controller.start(profile, "status")
 
     def _on_predownload_failed(self, profile: str, operation: str, message: str) -> None:
         self._predownload_idle(profile)
+        if profile in self._auto_predownloading():
+            self._auto_predownloading().discard(profile)
+            self._auto_predownload_paused().discard(profile)
+            self._auto_failure(profile, message)
+            return
         self._show_predownload_error(profile, message)
 
     def _on_predownload_cancelled(self, profile: str, operation: str) -> None:
         self._predownload_idle(profile)
+        if profile in self._auto_predownloading():
+            self._auto_predownloading().discard(profile)
+            if profile in self._auto_predownload_paused():
+                self._auto_update_resume_after_play()
+            else:
+                self._auto_failure(profile, "Predownload stopped.")
 
     def _show_predownload_error(self, profile: str, message: str) -> None:
         """The one place a predownload error is shown (tests replace this)."""

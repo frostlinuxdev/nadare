@@ -509,6 +509,21 @@ def _write_bytes(root: Path, entries: list[Mapping[str, Any]]) -> int:
     return total + largest_diff
 
 
+def peak_bytes(info: PatchInfo, work: Path, writes: int) -> int:
+    """Additional room beside the old game, including patch staging (#2371, #2375)."""
+    held = 0
+    for part in info.parts:
+        for candidate in (work / part.path, work / (part.path + ".part")):
+            size = _regular_size(candidate)
+            if size is not None:
+                held += min(size, int(part.size or 0))
+    # The publisher's total may or may not cover what the files unpack to; the larger of it and
+    # the download plus the new files counted from the list is the peak (#2371).
+    return (
+        max(info.total_size - held, info.package_size - held + writes, 0) + SPARE_BYTES
+    )
+
+
 def _download_parts(
     info: PatchInfo,
     work: Path,
@@ -519,17 +534,7 @@ def _download_parts(
     emit: Any,
     cancel: Any,
 ) -> tuple[list[Path], int]:
-    held = 0
-    for part in info.parts:
-        for candidate in (work / part.path, work / (part.path + ".part")):
-            size = _regular_size(candidate)
-            if size is not None:
-                held += min(size, int(part.size or 0))
-    # The publisher's total may or may not cover what the files unpack to; the larger of it and
-    # the download plus the new files counted from the list is the peak (#2371).
-    need = (
-        max(info.total_size - held, info.package_size - held + writes, 0) + SPARE_BYTES
-    )
+    need = peak_bytes(info, work, writes)
     try:
         free = free_bytes(work.parent)
     except Exception as exc:  # noqa: BLE001 - an unknown free space is no patch
@@ -680,6 +685,25 @@ class _Applier:
             staged.unlink(missing_ok=True)
 
 
+def work_folder(info: PatchInfo, root: Path) -> Path:
+    """Validate the staging location before measuring or writing it."""
+    if not (
+        directdl.plain_version_name(info.from_version)
+        and directdl.plain_version_name(info.to_version)
+    ):
+        raise PatchUnavailable("the patch's versions are not plain version names")
+    if not all(_plain_file_name(part.path) for part in info.parts):
+        raise PatchUnavailable("a patch part's name is not a plain file name")
+    root = Path(root)
+    try:
+        directdl._check_work_dirs(root)  # a linked .nadare would move the work elsewhere (#2232)
+    except directdl.DirectError as exc:
+        raise PatchUnavailable(str(exc)) from exc
+    work = root / directdl.STATE_DIR / WORK_DIR / f"{info.from_version}-{info.to_version}"
+    _check_work_path(root, work)
+    return work
+
+
 def apply(
     info: PatchInfo,
     root: Path,
@@ -700,20 +724,8 @@ def apply(
     """
     from .diskspace import free_bytes as disk_free
 
-    if not (
-        directdl.plain_version_name(info.from_version)
-        and directdl.plain_version_name(info.to_version)
-    ):
-        raise PatchUnavailable("the patch's versions are not plain version names")
-    if not all(_plain_file_name(part.path) for part in info.parts):
-        raise PatchUnavailable("a patch part's name is not a plain file name")
     root = Path(root)
-    try:
-        directdl._check_work_dirs(root)  # a linked .nadare would move the work elsewhere (#2232)
-    except directdl.DirectError as exc:
-        raise PatchUnavailable(str(exc)) from exc
-    work = root / directdl.STATE_DIR / WORK_DIR / f"{info.from_version}-{info.to_version}"
-    _check_work_path(root, work)
+    work = work_folder(info, root)
     entries = _load_list(info, fetch)
     try:
         _clear_work(root, keep=work)

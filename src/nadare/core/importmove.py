@@ -451,7 +451,7 @@ def _remove_if_empty(folder: Path) -> None:
 
 def relink_plan(profile: dict, move: ImportMove) -> relink.Relink:
     """The profile changes after :func:`run`: the new places, owned by Nadare from now on."""
-    changes: dict = {}
+    changes = relink.path_changes(profile, [(src, dst) for _, src, dst in move.trees])
     moved = [key for key, _, _ in move.trees]
     for key, _, destination in move.trees:
         if key == "prefix" and str(profile.get("installed_prefix") or "") == str(
@@ -464,6 +464,7 @@ def relink_plan(profile: dict, move: ImportMove) -> relink.Relink:
     changes["owned_dirs"] = [str(move.home)]
     changes["owned_trees"] = moved
     changes["owned_paths"] = {key: str(Path(changes[key]).resolve()) for key in moved}
+    relink.refresh_location(profile, changes, move.name)
     notes = [f"Game folder: {move.home}"]
     return relink.Relink(changes=changes, notes=notes)
 

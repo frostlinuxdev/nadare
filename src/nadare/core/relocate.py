@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import diskspace, folderproof, prefixmove
+from . import diskspace, folderproof, prefixmove, storage
 from .events import Cancel
 
 #: Left free on the destination disk besides the size of the copy.
@@ -631,7 +631,12 @@ def _repoint(value: Any, old: Path, new: Path) -> None:
     """Rewrite stored paths under ``old`` to the same place under ``new``, in place."""
     items = value.items() if isinstance(value, dict) else enumerate(value)
     for key, item in list(items):
-        if isinstance(item, str) and item.strip() and "\x00" not in item:
+        if key == storage.REMOVED_HERE_KEY and isinstance(item, list):
+            # A missing-drive override must never be granted to the destination.
+            value[key] = [
+                v for v in item if not isinstance(v, str) or not Path(v).is_relative_to(old)
+            ]
+        elif isinstance(item, str) and item.strip() and "\x00" not in item:
             try:
                 path = Path(os.path.expanduser(item))
                 if path == old or old in path.parents:

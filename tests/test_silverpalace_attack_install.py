@@ -139,7 +139,7 @@ def test_a_cancelled_download_stops_play_and_leaves_nothing(prefix, tmp_path):  
     with pytest.raises(Cancelled):
         _ensure(prefix, tmp_path, download=cancel_download)
     assert not spl.launcher_path(prefix).exists()
-    assert list((tmp_path / "data" / "silverpalace").iterdir()) == []
+    assert not (tmp_path / "data" / "silverpalace").exists()  # no empty cache folder left (#2453)
 
 
 def test_a_failed_download_leaves_no_installer_behind(prefix, tmp_path):  # held
@@ -149,7 +149,7 @@ def test_a_failed_download_leaves_no_installer_behind(prefix, tmp_path):  # held
 
     with pytest.raises(spl.SilverPalaceLauncherError, match="connection reset"):
         _ensure(prefix, tmp_path, download=broken)
-    assert list((tmp_path / "data" / "silverpalace").iterdir()) == []
+    assert not (tmp_path / "data" / "silverpalace").exists()  # no empty cache folder left (#2453)
 
 
 def test_a_failed_unpack_leaves_no_installer_behind(prefix, tmp_path):  # held
@@ -166,7 +166,7 @@ def test_a_failed_unpack_leaves_no_installer_behind(prefix, tmp_path):  # held
     with pytest.raises(spl.SilverPalaceLauncherError, match="Data Error"):
         _ensure(prefix, tmp_path, run=failing_7z)
     assert not spl.launcher_path(prefix).exists()
-    assert list((tmp_path / "data" / "silverpalace").iterdir()) == []
+    assert not (tmp_path / "data" / "silverpalace").exists()  # no empty cache folder left (#2453)
 
 
 def test_a_payload_with_launcher_exe_but_no_app_folder_installs_nothing(prefix, tmp_path):  # held

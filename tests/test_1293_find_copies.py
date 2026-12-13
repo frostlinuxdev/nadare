@@ -52,7 +52,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     drive = tmp_path / "drive" / "Gacha games"
     drive.mkdir(parents=True)
-    return Config.load(tmp_path / "config.json"), drive
+    cfg = Config.load(tmp_path / "config.json")
+    cfg.data["install_id"] = "maker"
+    return cfg, drive
 
 
 def _game_tree(
@@ -84,6 +86,7 @@ def _game_tree(
         (game_dir / "prefix" / "drive_c" / "windows").mkdir(parents=True)
         data["prefix"] = "prefix"
         made.append("prefix")
+    data["install_id"] = "maker"
     data["made_by_nadare"] = made
     if manifest:
         (game_dir / libraries.MANIFEST_NAME).write_text(json.dumps(data))
@@ -100,6 +103,7 @@ def _nikke_tree(game_dir: Path) -> Path:
         "title": NIKKE.title,
         "prefix": "prefix",
         "made_by_nadare": ["prefix"],
+        "install_id": "maker",
     }
     (game_dir / libraries.MANIFEST_NAME).write_text(json.dumps(data))
     return game_dir
@@ -625,3 +629,28 @@ def test_after_use_the_game_shows_installed(env):
     assert create("hsr", cfg).status().state == "not_installed"
     gamefinder.use(cfg, "hsr", gamefinder.repairs(cfg, SPECS)["hsr"][0])
     assert create("hsr", cfg).status().state != "not_installed"
+
+
+def test_repair_does_not_claim_or_rewrite_foreign_copy(env):
+    cfg, drive = env
+    _set_libraries(cfg, drive)
+    real = _game_tree(drive / "Nadare/HSR", HSR)
+    _profile(cfg, "hsr", HSR, drive / "Nadare/Old")
+    cfg.data["install_id"] = "different"
+    before = _snapshot(real)
+    (copy,) = gamefinder.find_copies(cfg, "hsr", HSR)
+    gamefinder.use(cfg, "hsr", copy)
+    libraries.backfill(cfg)
+    assert not cfg.profiles["hsr"].get("owned_trees")
+    assert not cfg.profiles["hsr"].get("owned_dirs")
+    assert _snapshot(real) == before
+
+
+def test_repairs_skip_linked_nadare_base(env):
+    cfg, drive = env
+    _set_libraries(cfg, drive)
+    _profile(cfg, "hsr", HSR, drive / "Nadare/Old")
+    _game_tree(drive.parent / "elsewhere/HSR", HSR)
+    _game_tree(drive.parent / "elsewhere/Nadare/HSR", HSR)
+    (drive / "Nadare").symlink_to(drive.parent / "elsewhere")
+    assert not gamefinder.find_copies(cfg, "hsr", HSR)

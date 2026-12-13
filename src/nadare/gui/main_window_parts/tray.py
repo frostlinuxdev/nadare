@@ -79,6 +79,7 @@ class TrayMixin:
         return [(p, self._game_title(p)) for p in self.controller.launching_profiles()]
 
     def _refresh_tray_tooltip(self) -> None:
+        self._auto_update_tick()
         if self._tray is not None:
             self._tray.setToolTip(tooltip_text([t for _p, t in self._running_games()]))
 

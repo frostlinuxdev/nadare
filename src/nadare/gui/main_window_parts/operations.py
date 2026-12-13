@@ -7,7 +7,6 @@ Widget adapter for :mod:`nadare.gui.operation_presentation`.
 
 from __future__ import annotations
 
-import copy
 import logging
 import time
 from typing import Any
@@ -74,6 +73,8 @@ def _status_error_text(kind: str, message: str) -> str:
     which says what to do and where the old files are; the generic text would say "add it
     again" (seen in the b23-rc1 click-through).
     """
+    if kind == core_backends.OLD_FGO:
+        return core_backends.FGO_UNAVAILABLE
     if core_backends.retired_replacement(kind) is not None:
         return message
     if not kind or not core_backends.is_available(kind):
@@ -167,8 +168,11 @@ class OperationsMixin:
             if profile == self._current_profile:
                 self._sync_patch(profile)  # apply, remove, update and repair change the files
                 self._sync_external(profile)  # and so can a third-party tool
+                if operation == "launch":
+                    self._sync_page_options(profile)
             if operation == "launch":
                 self.controller.launch_ended(profile)
+                self._auto_update_resume_after_play()
             self._maybe_finish_background_close()
         if profile == self._current_profile and active:
             self.game.set_busy(self._operations.view(profile).busy)
@@ -292,11 +296,20 @@ class OperationsMixin:
         if self._closing:
             return
         self._operations.paused(profile, operation)
+        if profile in self._auto_paused():
+            self._auto_update_resume_after_play()
         if profile == self._current_profile:
             self.game.set_paused(self._operations.view(profile).paused)
 
     # ---- controller fan-out -------------------------------------------------
     def _on_event(self, profile: str, event: Event) -> None:
+        notice = (event.data or {}).get("notify")
+        if notice and profile == self._current_profile:
+            # Play can turn a switch off before opening the official launcher (#2455).
+            self._sync_page_options(profile)
+        if notice and self.config.data.get("notify_when_done", True):
+            # A backend's word to the player during Play (#1979: the launcher opened instead).
+            notify.send(self._game_title(profile), str(notice))
         if (
             event.kind == "error"
             and self._busy.get(profile) == "launch"
@@ -457,6 +470,10 @@ class OperationsMixin:
             snap = self._snapshot(profile)
             self._record_played(profile, snap.get("status"), result)
             snap["status"] = result
+            if gamefacts.is_running(result):
+                self._auto_update_pause_for_play(profile)
+            elif self._auto_paused():
+                self._auto_update_resume_after_play()
             snap["status_at"] = time.monotonic()
             if probe.state == "error":
                 self._status_errors[profile] = self._status_errors.get(profile, 0) + 1
@@ -471,6 +488,13 @@ class OperationsMixin:
                 title = self._game_title(profile)
                 if gamefacts.is_running(result):
                     self._set_side_status(f"Playing {title}")
+                elif (
+                    snap.get("auto_update_message")
+                    and self._auto_update_held_until().get(profile, 0) > time.monotonic()
+                    and (gamefacts.update_available(result)
+                         or (result.data or {}).get("predownload_version"))
+                ):
+                    self._set_side_status(snap["auto_update_message"])
                 else:
                     self._set_side_status(
                         f"{result.state.replace('_', ' ').title()} · {title}"
@@ -632,6 +656,8 @@ class OperationsMixin:
             if self._start(profile, "status", silent=True) and profile == self._current_profile:
                 self.game.await_status()
             return
+        if operation == "update":
+            self._auto_update_ended(profile)
         if operation in ("repair", "install", "update"):
             # Fresh files supersede the failed check (Repair, or an install/update rewrote them).
             self._verify_failures.pop(profile, None)
@@ -655,6 +681,7 @@ class OperationsMixin:
         self._notify_finished(profile, operation, True)
         if operation == "launch":
             self.controller.launch_ended(profile)
+            self._auto_update_resume_after_play()
             self._maybe_finish_background_close()
 
     def _notify_finished(self, profile: str, operation: str, ok: bool) -> None:
@@ -669,7 +696,9 @@ class OperationsMixin:
         """Show a failed check (and keep it in the snapshot) until a retry works."""
         kind = self._backend_kind(profile)
         message = _status_error_text(kind, message)
-        retired = core_backends.retired_replacement(kind) is not None
+        retired = (
+            kind == core_backends.OLD_FGO or core_backends.retired_replacement(kind) is not None
+        )
         status = Status(state="error", message=message, data={"retired": True} if retired else {})
         self._status_errors[profile] = self._status_errors.get(profile, 0) + 1
         snap = self._snapshot(profile)
@@ -716,6 +745,13 @@ class OperationsMixin:
             self._mark_status_error(profile, message)  # its error status ends any wait too
             return
         terms = self._is_terms_failure(profile, operation, message)
+        if operation == "update" and self._auto_update_ended(profile, ok=False):
+            # The plan can be refused before a single file changed. Leave Update available.
+            if profile == self._current_profile:
+                self.game.cancelled()
+            self._auto_failure(profile, friendly.split(message)[0])
+            self._start(profile, "status", silent=True)
+            return
         if profile == self._current_profile:
             # The terms dialog below says what to do; a Retry box first only fails again.
             self.game.fail(self._operations.view(profile).failure or message, quiet=terms)
@@ -742,6 +778,7 @@ class OperationsMixin:
             self._start(profile, "status", silent=True)
         if operation == "launch":
             self.controller.launch_ended(profile)
+            self._auto_update_resume_after_play()
             self._maybe_finish_background_close()
         if terms:
             self._offer_terms(profile, operation)
@@ -773,8 +810,7 @@ class OperationsMixin:
             # The worker threads must not read the live Config (a Settings save could resize
             # it), and each call takes the settings as they are now: "Remember me" turned off
             # while the dialog was open must hold for the agreement (#799).
-            with self.config.locked():
-                return Config(path=self.config.path, data=copy.deepcopy(self.config.data))
+            return self.config.snapshot()
 
         shown: dict[str, object] = {}
 
@@ -824,6 +860,8 @@ class OperationsMixin:
         if self._closing or self._stale_worker_result(profile, operation):
             return
         self._operations.complete(profile, operation, "cancelled")
+        if operation == "update":
+            self._auto_update_ended(profile, ok=False)
         if operation in LIBRARY_BUSY_STATES:
             self.library.set_busy(profile, None)  # a queued job that never ran has no busy(False)
         if operation == "status":
@@ -835,6 +873,7 @@ class OperationsMixin:
             self._remember_notice.pop(profile, None)
         if operation == "launch":
             self.controller.launch_ended(profile)
+            self._auto_update_resume_after_play()
             self._maybe_finish_background_close()
         if operation == "install" and profile in self._remove_after_cancel:
             self._remove_after_cancel.discard(profile)

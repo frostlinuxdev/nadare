@@ -31,6 +31,7 @@ def _copy_folder(base: Path, folder: str, made=("install", "prefix"), backend="d
                 "install": "install",
                 "prefix": "prefix",
                 "made_by_nadare": list(made),
+                "install_id": "maker",
             }
         )
     )
@@ -48,6 +49,7 @@ def case(tmp_path, monkeypatch):
     spare = _copy_folder(base, "Honkai Star Rail old")
     old = base / "Nadare" / "Honkai Star Rail"
     config = Config.load(tmp_path / "config.json")
+    config.data["install_id"] = "maker"
     config.data[libraries.CONFIG_KEY] = [{"path": str(base)}]
     config.add_profile(
         "hsr",
@@ -257,3 +259,13 @@ def test_the_running_check_reads_the_real_process_table(tmp_path, monkeypatch):
     monkeypatch.setattr(process, "prefix_pids", lambda p: [])
     assert gamefinder._prefix_in_use(prefix) is False
     assert seen == [prefix]
+
+
+def test_foreign_spare_is_never_deletable(case):
+    config, keep, spare = case
+    copies, chosen = _use(config, keep)
+    marker = spare / libraries.MANIFEST_NAME
+    data = json.loads(marker.read_text())
+    data["install_id"] = "someone-else"
+    marker.write_text(json.dumps(data))
+    assert not gamefinder.spares(config, "hsr", copies, chosen)

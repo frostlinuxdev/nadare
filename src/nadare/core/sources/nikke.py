@@ -33,7 +33,7 @@ MAX_OBJECT_BYTES = 32 << 20
 RETRY_DELAYS = (1.0, 2.0)
 
 Post = Callable[[str, bytes, Mapping[str, str]], bytes]
-Fetch = Callable[[str, int, str], bytes]
+Fetch = railrepo.Fetch
 
 
 def _retry_sleep(seconds: float) -> None:
@@ -184,7 +184,7 @@ def game_repositories(info: dict[str, Any]) -> list[railrepo.Repository]:
     return _cdn_repositories(info)
 
 
-def fetch_object(url: str, size: int, md5_hex: str) -> bytes:
+def fetch_object(url: str, size: int, md5_hex: str | None) -> bytes:
     """Fetch and verify one CDN object, retrying transient failures a few times."""
     if not cdn_url_allowed(url):
         raise railrepo.RailError(f"refusing to download from {url}")
@@ -203,7 +203,7 @@ def fetch_object(url: str, size: int, md5_hex: str) -> bytes:
                 raise railrepo.RailError(f"redirected to a disallowed URL: {final_url}")
             if len(data) != size:
                 last_error = f"size {len(data)} does not match {size}"
-            elif hashlib.md5(data).hexdigest() != md5_hex.lower():  # noqa: S324
+            elif md5_hex is not None and hashlib.md5(data).hexdigest() != md5_hex.lower():  # noqa: S324
                 last_error = "MD5 does not match the manifest"
             else:
                 return data

@@ -11,8 +11,11 @@ import html
 from typing import Any
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QCheckBox
 
 from ...core import externalpatch, gamefacts, patchspecs
+from ...core.backends import Option
+from ...core.config import as_bool, profile_value
 from ...core.gamefacts import SandboxFacts
 from .. import i18n
 from .shared import (
@@ -109,7 +112,31 @@ class SwitchesMixin:
 
     def _apply_sandbox_lock(self) -> None:
         self._apply_sandbox()
-        self._apply_graphics_lock()
+        self._apply_launch_options_lock()
+
+    def set_page_options(self, options: tuple[Option, ...], profile: dict[str, Any]) -> None:
+        """Show only this game's switches. Refreshing them never emits a click."""
+        keys = {option.key for option in options}
+        for key in self.page_switches.keys() - keys:
+            box = self.page_switches.pop(key)
+            self.switch_row.removeWidget(box)
+            box.hide()
+            box.deleteLater()
+        for option in options:
+            key = option.key
+            if key not in self.page_switches:
+                box = QCheckBox()
+                box.clicked.connect(
+                    lambda checked, key=key: self.page_option_toggled.emit(key, checked)
+                )
+                self.switch_row.addWidget(box)
+                self.page_switches[key] = box
+            box = self.page_switches[key]
+            box.setText(i18n.tr(option.label))  # i18n: dynamic
+            box.setToolTip(i18n.tr(option.help))  # i18n: dynamic
+            value = profile_value(profile, key)
+            box.setChecked(bool(as_bool(value, default=bool(option.default))))
+        self._apply_launch_options_lock()
 
     # ---- the Graphics API choice (#2219) ------------------------------------------------
     def set_graphics_api(self, choices: tuple[tuple[str, str], ...], value: str) -> None:
@@ -129,13 +156,15 @@ class SwitchesMixin:
         shown = bool(choices)
         combo.setVisible(shown)
         self.graphics_label.setVisible(shown)
-        self._apply_graphics_lock()
+        self._apply_launch_options_lock()
 
-    def _apply_graphics_lock(self) -> None:
+    def _apply_launch_options_lock(self) -> None:
         """Locked while the game runs: it was started with the old switch."""
         if not hasattr(self, "graphics_combo"):
             return
         running = self._busy_op == "launch" or gamefacts.is_running(self._status)
+        for box in self.page_switches.values():
+            box.setEnabled(not running)
         self.graphics_combo.setEnabled(not running)
         self.graphics_combo.setToolTip(
             "The game is running: stop the game to change the graphics API."

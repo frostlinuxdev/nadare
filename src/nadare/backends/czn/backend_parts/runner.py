@@ -13,6 +13,7 @@ from pathlib import Path
 
 from ....core import download as net
 from ....core import runners as core_runners
+from ....core import steamdeck
 from ....core.backends import (
     BackendError,
 )
@@ -20,7 +21,9 @@ from ....core.events import Cancelled, Event
 
 log = logging.getLogger("nadare.backends.czn.backend")
 
-DEFAULT_RUNNER = core_runners.DEFAULT_FAMILY  # the tested DW-Proton release
+#: The family CZN gets today; :meth:`_default_family` asks core so CZN cannot drift from the
+#: other Proton games (#2322 architecture 2).
+DEFAULT_RUNNER = core_runners.DEFAULT_FAMILY
 
 #: Runner-install failure codes -> a user-safe message. 4 means the GitHub
 #: runner download failed, not that the game's STOVE server is unreachable.
@@ -149,6 +152,15 @@ class RunnerMixin:
             self._fail(f"runner {rid}", 4 if offline else 1, RUNNER_EXIT_MESSAGES, exc)
         raise AssertionError("unreachable")  # pragma: no cover - _fail always raises
 
+    def _default_family(self) -> str:
+        """The runner family a profile that names none gets, chosen in core like every other
+        Proton game's (#2322 architecture 2)."""
+        kind = getattr(self, "kind", None)
+        data = getattr(getattr(self.ctx, "config", None), "data", None)
+        return core_runners.default_family(
+            kind, deck_mode=steamdeck.applies(data if isinstance(data, dict) else {}, kind)
+        )
+
     def resolve_runner(self) -> tuple[str, str]:
         """Return ``(protonpath, kind)`` where kind is ``proton`` or ``wine``.
 
@@ -160,7 +172,7 @@ class RunnerMixin:
         if not rid or rid.lower() in ("wine", "system", "none"):
             # One meaning in every Proton game: these words mean the default runner, never
             # plain system Wine (#1310 W9-1).
-            rid = DEFAULT_RUNNER
+            rid = self._default_family()
         if rid in core_runners.RUNNERS:
             return str(self._pinned_runner(rid)), "proton"
         try:

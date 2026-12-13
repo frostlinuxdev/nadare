@@ -37,7 +37,7 @@ class StoreActionsMixin:
         The page's own Launch button then applies every check the Library does (an install
         in progress, login, notices). With several copies the first one opens.
         """
-        for name, data in self.config.profiles.items():
+        for name, data in self.config.profiles_copy().items():
             if kind in steamstore.installed_kinds({name: data}):
                 self.open_game(name)
                 return
@@ -59,7 +59,7 @@ class StoreActionsMixin:
         if fields is None:
             return
         name = next(
-            (n for n, data in self.config.profiles.items()
+            (n for n, data in self.config.profiles_copy().items()
              if kind in steamstore.installed_kinds({n: data})),
             "",
         )

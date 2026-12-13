@@ -97,3 +97,19 @@ def test_catalog_on_can_commit_catalog_with_generated_files(tmp_path):
     assert result.returncode == 0, result.stderr
     committed = set(_git(repo, "show", "--pretty=format:", "--name-only", "HEAD").splitlines())
     assert committed == {"webview2/installer.json", "catalog/index.json"}
+
+
+def test_silverpalace_list_is_committed_by_the_refresh_job(tmp_path):
+    # publish_index.py writes silverpalace/ when the node has the generator (#1979); the
+    # staging guard must commit it like the other generated paths, or the list never ships.
+    repo = _repo(tmp_path)
+    sp = repo / "silverpalace"
+    sp.mkdir()
+    (sp / "silverpalace.json").write_text('{"version": "1.0.0.1"}\n')
+    (sp / "index.json").write_text('{"silverpalace": {}}\n')
+
+    result = _run_helper(repo, "0")
+
+    assert result.returncode == 0, result.stderr
+    committed = set(_git(repo, "show", "--pretty=format:", "--name-only", "HEAD").splitlines())
+    assert committed == {"silverpalace/silverpalace.json", "silverpalace/index.json"}

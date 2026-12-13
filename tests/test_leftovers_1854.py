@@ -18,10 +18,17 @@ from pathlib import Path
 
 import pytest
 from _httpserver import Server
+from _timing import scaled
 
 from nadare.core import directdl as dd
 from nadare.core import download as dl
 from nadare.core.events import Cancel, Cancelled
+
+#: The stall tests' socket timeout and server hold. Long, so the stop bound below can allow
+#: for a loaded runner (#2412) while a stop that only ends by timing out still fails.
+_STALL = 20
+#: How long a stop may take on a stalled download: well under _STALL.
+_STOP_BOUND = min(scaled(1.5), 8)
 
 SEVENZ = Path(__file__).parent / "fixtures" / "sevenz"
 
@@ -675,7 +682,7 @@ def test_stop_during_stalled_single_pack_multipart_returns_quickly(tmp_path, mon
             self.wfile.write(b"z" * 1024)
             self.wfile.flush()
             stalled.set()
-            release.wait(10)
+            release.wait(_STALL)
             self.close_connection = True
 
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -685,7 +692,7 @@ def test_stop_during_stalled_single_pack_multipart_returns_quickly(tmp_path, mon
     real_download = dd.download
 
     def short_timeout(*args, **kwargs):
-        kwargs.setdefault("timeout", 4)
+        kwargs.setdefault("timeout", _STALL)
         return real_download(*args, **kwargs)
 
     monkeypatch.setattr(dd, "download", short_timeout)
@@ -704,24 +711,26 @@ def test_stop_during_stalled_single_pack_multipart_returns_quickly(tmp_path, mon
         ),
     )
     cancel = Cancel()
+    asked: list[float] = []
 
     def stopper() -> None:
         assert stalled.wait(5), "part 1 never reached the stalling handler"
         time.sleep(0.05)
+        asked.append(time.monotonic())
         cancel.cancel()
 
     threading.Thread(target=stopper, daemon=True).start()
-    began = time.monotonic()
     try:
         with pytest.raises(Cancelled):
             dd.sync(plan, tmp_path, cancel=cancel, workers=2)
+        stopped = time.monotonic()
     finally:
         release.set()
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=5)
-    elapsed = time.monotonic() - began
-    assert elapsed < 1.5, f"Stop took {elapsed:.2f}s on stalled single-pack multi-part"
+    elapsed = stopped - asked[0]  # the stop itself, not the setup or the server teardown
+    assert elapsed < _STOP_BOUND, f"Stop took {elapsed:.2f}s on stalled single-pack multi-part"
 
 
 @pytest.mark.parametrize("shared_pool", [False, True], ids=["own-pool", "shared-pool"])
@@ -763,7 +772,7 @@ def test_stop_during_stalled_ranged_download_returns_quickly(tmp_path, monkeypat
             self.wfile.write(b"z" * min(256, span))
             self.wfile.flush()
             stalled.set()
-            release.wait(10)
+            release.wait(_STALL)
             self.close_connection = True
 
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -772,26 +781,28 @@ def test_stop_during_stalled_ranged_download_returns_quickly(tmp_path, monkeypat
     url = f"http://127.0.0.1:{httpd.server_port}/big.bin"
     monkeypatch.setattr(dl, "RANGE_THRESHOLD", 4096)
     cancel = Cancel()
+    asked: list[float] = []
 
     def stopper() -> None:
         assert stalled.wait(5), "ranged worker never reached the stalling handler"
         time.sleep(0.05)
+        asked.append(time.monotonic())
         cancel.cancel()
 
     pool = dl.HttpClientPool(4) if shared_pool else None
     threading.Thread(target=stopper, daemon=True).start()
-    began = time.monotonic()
     try:
         with pytest.raises(Cancelled):
             dl.download(
                 url,
                 tmp_path / "big.bin",
                 expected_size=total_size,
-                timeout=4,
+                timeout=_STALL,
                 cancel=cancel,
                 pool=pool,
                 range_workers=2,
             )
+        stopped = time.monotonic()
     finally:
         if pool is not None:
             pool.close()
@@ -799,8 +810,8 @@ def test_stop_during_stalled_ranged_download_returns_quickly(tmp_path, monkeypat
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=5)
-    elapsed = time.monotonic() - began
-    assert elapsed < 1.5, f"Stop took {elapsed:.2f}s on stalled ranged download"
+    elapsed = stopped - asked[0]  # the stop itself, not the setup or the server teardown
+    assert elapsed < _STOP_BOUND, f"Stop took {elapsed:.2f}s on stalled ranged download"
 
 
 def test_stop_polling_handles_submit_error_without_unbound_local(tmp_path, monkeypatch):

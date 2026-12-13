@@ -64,7 +64,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install the check's tools (the versions in uv.lock)
-        run: python -m pip install --upgrade pip "pytest==9.1.1" "PyYAML==6.0.3"
+        run: python -m pip install --upgrade pip "pytest==9.2.0" "PyYAML==6.0.4"
 
       - name: Check the manifest's internal consistency
         # --noconftest: the check only reads repository files, so it needs neither Qt nor the

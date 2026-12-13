@@ -2,8 +2,7 @@
 """The Graphics API choice on the game page, for the games marked for it (#2219).
 
 It is the same ``graphics_api`` profile setting the game's Settings shows (#1940), so the two
-cannot disagree. Only ZZZ is marked so far; the default stays Automatic until the DX11/DX12
-research in #2219 is done.
+cannot disagree. The default stays Automatic.
 """
 
 from __future__ import annotations
@@ -34,7 +33,7 @@ def qapp():
 
 
 # ---- the table ---------------------------------------------------------------------------
-def test_only_zzz_shows_the_choice_on_its_page():
+def test_zzz_shows_the_choice_on_its_page():
     assert graphicsapi.page_choices("direct-zzz") == graphicsapi.choices("direct-zzz")
     assert [value for _label, value in graphicsapi.page_choices("direct-zzz")] == [
         "auto",

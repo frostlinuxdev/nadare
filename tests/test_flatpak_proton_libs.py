@@ -45,16 +45,13 @@ def stage():
 
 
 # ---- the pin list --------------------------------------------------------------------------------
-def test_every_package_is_pinned_by_sha256_for_both_architectures():
+def test_every_package_is_pinned_by_sha256_for_amd64():
     entries = json.loads(PINS.read_text())
     assert entries
     for entry in entries:
         assert entry["url"].startswith("https://deb.debian.org/debian/pool/main/"), entry
         assert len(entry["sha256"]) == 64 and int(entry["sha256"], 16) >= 0, entry
-        assert entry["arch"] in {"amd64", "i386"}, entry
-    names = {(e["url"].rsplit("/", 1)[1].split("_")[0], e["arch"]) for e in entries}
-    for package in {n for n, _a in names}:
-        assert (package, "amd64") in names and (package, "i386") in names, package
+        assert entry["arch"] == "amd64", entry
 
 
 # ---- unpacking a package -------------------------------------------------------------------------
@@ -146,7 +143,7 @@ def test_proton_direct_puts_the_shipped_libraries_on_the_library_path(tmp_path, 
     monkeypatch.setenv("LD_LIBRARY_PATH", "/already/there")
     _argv, env = sandbox.proton_direct(tmp_path / "runner", tmp_path / "prefix", ["game.exe"])
     parts = env["LD_LIBRARY_PATH"].split(":")
-    assert parts[:2] == [str(libs / "x86_64"), str(libs / "i386")]
+    assert parts == [str(libs / "x86_64")]
     # Host loader paths are not inherited by games (#1590); only the shipped folders.
     assert "/already/there" not in parts
 
