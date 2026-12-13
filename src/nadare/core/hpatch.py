@@ -454,7 +454,7 @@ def _apply_13(
         except krdiff.KrDiffError as exc:
             raise HPatchError(str(exc)) from exc
         old_pos = old_end - delta if first & 0x80 else old_end + delta
-        if gap > head.new_size - out.written:
+        if gap + length > head.new_size - out.written:
             raise HPatchError("the patch writes past its new file")
         _copy_new(out, data, rle.skip, gap)
         if length:
@@ -497,7 +497,7 @@ def _apply_sf(head: _Head, stream: _Section, old: BinaryIO | None, out: _Output)
             except (krdiff.KrDiffError, IndexError) as exc:
                 raise HPatchError("the patch's cover list runs out") from exc
             old_pos = old_end - delta if first & 0x80 else old_end + delta
-            if gap > head.new_size - new_end:
+            if gap + length > head.new_size - new_end:
                 raise HPatchError("the patch writes past its new file")
             left = gap
             while left:
@@ -580,6 +580,7 @@ def apply(
     out: Path,
     *,
     new_md5: str | None = None,
+    expected_new_size: int | None = None,
     cancel: Cancel | None = None,
 ) -> Path:
     """Write the new file of ``patch`` to ``out`` and return it.
@@ -597,6 +598,8 @@ def apply(
     except krdiff.KrDiffError as exc:
         raise HPatchError(str(exc)) from exc
     _check_head(head, patch_size)
+    if expected_new_size is not None and head.new_size != expected_new_size:
+        raise HPatchError("the patch does not match the expected file size")
 
     if cancel is not None:
         cancel.raise_if_cancelled()

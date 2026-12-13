@@ -8,14 +8,17 @@ after checking the new place really looks like the prefix.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from . import flatpakfs, folderproof, location, paths, prefixguard
+from . import flatpakfs, folderproof, location, paths, prefixguard, storage
+from .config import valid_profile_name
 from .libraries import MANIFEST_NAME, MANIFEST_TMP_NAME, default_root, game_folder_name
 from .shadercache import VERSIONS_FILE
+from .sources import silverpalace_rhi
 
 
 class RelinkError(ValueError):
@@ -202,22 +205,116 @@ def _is_profile_dir(home: Path) -> bool:
         return False
 
 
-#: Nadare's own records about a move in progress or still to finish: they name the old place
-#: on purpose and are not settings the game reads.
-_BOOKKEEPING_KEYS = frozenset(
-    {
-        "move_in_progress",
-        "move_originals_pending",
-        "removal_pending",
-        "moved_by_nadare",
-        "location",
-    }
-)
+# A setting in extra has the same meaning as at the top level. Unknown settings and
+# user commands stay conservative: never adopt a profile folder they refer into.
+PROFILE_PATHS = {
+    **dict.fromkeys((
+        "prefix", "wineprefix", "install_dir", storage.INSTALLED_PATHS_KEY,
+        silverpalace_rhi.RESTORE_KEY, "cover", "hero", "thumb", "artwork", "logo",
+        "custom_background", "icon", "media_file", "manifest_index", "manifest_file",
+    ), "follow"),
+    # Provenance only transfers on Nadare's own moves. Backups may travel independently.
+    **dict.fromkeys((
+        "installed_prefix", "prefix_backups", "owned_dirs", "owned_paths", "moved_by_nadare",
+    ), "ownership"),
+    # Config.save also rebuilds this derived record. Journals must retain original paths.
+    location.RECORD_KEY: "derived",
+    **dict.fromkeys(("move_in_progress", "move_originals_pending", "removal_pending"), "journal"),
+    storage.REMOVED_HERE_KEY: "discard",  # a missing-drive exception belongs to one place
+    "extra": "settings",
+    **dict.fromkeys((
+        "exe_name", "launch_exe", "script", "runner", "proton_runner", "wine_binary",
+        "umu_binary", "steam_binary",
+    ), "program"),
+    # Never reinterpret arguments, grant new sandbox access, or move unfinished rebuilds.
+    **dict.fromkeys((
+        "launch_args", "installer_args", "extra_env", "legacy", "prefix_rebuild",
+        "sandbox_bind", "sandbox_read_only", "sandbox_symlinks", "sandbox_tmpfs",
+    ), "guard"),
+}
 
-#: Profile keys ``plan_home_move`` re-roots when the folder moves.
-_REROOTED_KEYS = frozenset(
-    {"prefix", "install_dir", "installed_prefix", "prefix_backups", "owned_dirs", "owned_paths"}
-)
+
+def _reroot(value: Any, roots: list[tuple[Path, Path]]) -> Any:
+    """Return a new value, leaving the live profile untouched until the plan is accepted."""
+    if isinstance(value, str) and value.startswith(("/", "~")) and "\x00" not in value:
+        path = _absolute(value)
+        for old, new in roots:
+            inside = _under(path, old)
+            if inside is not None:
+                return str(new / inside)
+    elif isinstance(value, dict):
+        return {key: _reroot(item, roots) for key, item in value.items()}
+    elif isinstance(value, list):
+        return [_reroot(item, roots) for item in value]
+    return value
+
+
+def path_changes(
+    profile: Mapping[str, Any], roots: list[tuple[Path, Path]], *, whole: bool = False
+) -> dict[str, Any]:
+    """Follow only the trees that actually moved, never synthesizing install evidence."""
+    changes = {}
+    for key, value in profile.items():
+        policy = PROFILE_PATHS.get(key)
+        if policy == "settings" and isinstance(value, dict):
+            updated = {**value, **path_changes(value, roots, whole=whole)}
+        elif policy == "discard" and isinstance(value, list):
+            updated = [item for item in value if _reroot(item, roots) == item]
+        elif policy in ("follow", "program") or (whole and policy == "ownership"):
+            updated = _reroot(value, roots)
+        else:
+            continue
+        if updated != value:
+            changes[key] = updated
+    return changes
+
+
+def refresh_location(profile: Mapping[str, Any], changes: dict[str, Any], name: str) -> None:
+    """Keep an existing location current even before the next Config.save."""
+    if location.RECORD_KEY in profile:
+        changes[location.RECORD_KEY] = location.build_record({**profile, **changes}, name)
+
+
+# Installer/build caches and Endfield's last good shader cache. Only these plain
+# files can travel with their game.
+CACHE_FILES = {
+    "silverpalace": ("direct-silverpalace", ()),  # empty directory from older versions
+    "sp-shim-": ("direct-silverpalace", ("sp_handoff.exe",)),
+    "nte": ("direct-nte", ("NTE_setup.exe",)),
+    "tof": ("direct-tof", ("ToF_setup.exe",)),
+    "strinova": ("direct-strinova", ("Strinova_Launcher_setup.exe",)),
+    "shim": ("direct-endfield", ("Games.exe", "suspend_start.exe")),
+    "pso-backup": ("direct-endfield", ("vulkan_pso_cache.bin",)),
+}
+
+
+def _travels_with_game(profile: Mapping[str, Any], entry: Path) -> bool:
+    if entry.is_symlink() or not entry.is_dir():
+        return False
+    if re.fullmatch(r"prefix[.]broken-\d{8}-\d{6}(?:-\d+)?", entry.name):
+        backups = profile.get("prefix_backups")
+        return isinstance(backups, list) and str(entry.resolve()) in backups
+    key = "sp-shim-" if re.fullmatch(r"sp-shim-[a-z0-9_]{8}", entry.name) else entry.name
+    cache = CACHE_FILES.get(key)
+    if not cache or cache[0] != profile.get("backend"):
+        return False
+    return all(
+        child.name in cache[1] and not child.is_symlink() and child.is_file()
+        for child in entry.iterdir()
+    )
+
+
+def _settings_move(profile: Mapping[str, Any], home: Path) -> bool:
+    for key, value in profile.items():
+        policy = PROFILE_PATHS.get(key)
+        if policy == "settings" and isinstance(value, dict):
+            if not _settings_move(value, home):
+                return False
+        elif policy in (None, "guard", "program", "settings"):
+            for text in _strings(value):
+                if text.startswith(("/", "~")) and _under(_absolute(text), home) is not None:
+                    return False
+    return True
 
 
 def _strings(value: Any):
@@ -234,10 +331,9 @@ def _strings(value: Any):
 def _profile_dir_moves_whole(profile: Mapping[str, Any], home: Path, *, exists: bool) -> bool:
     """True when ``<data>/profiles/<id>`` holds nothing but the game and its prefix.
 
-    The backends keep their own state (sign-in, stubs, caches) in that folder, found by the game's
-    name, so moving it whole would strand that state in the library. Paths the profile keeps
-    elsewhere (an absolute exe, a script, an ``extra`` setting) inside it would be left pointing at
-    the old place. Either keeps the game on the prefix-only move.
+    Sign-in, stubs and other state found by profile name must stay in place. Only the
+    game's trees, recorded rebuild backups, known caches and our own markers
+    can move. Unknown settings or user commands referring inside also prevent adoption.
     """
     if exists:
         try:
@@ -247,17 +343,14 @@ def _profile_dir_moves_whole(profile: Mapping[str, Any], home: Path, *, exists: 
             # A proof marker (folderproof) is Nadare's own as well.
             allowed = {"prefix", "install", MANIFEST_NAME, MANIFEST_TMP_NAME, VERSIONS_FILE}
             allowed |= folderproof.MARKER_NAMES
-            if any(entry.name not in allowed for entry in home.iterdir()):
+            if any(
+                entry.name not in allowed and not _travels_with_game(profile, entry)
+                for entry in home.iterdir()
+            ):
                 return False
         except OSError:
             return False
-    for key, value in profile.items():
-        if key in _REROOTED_KEYS or key in _BOOKKEEPING_KEYS:
-            continue
-        for text in _strings(value):
-            if text.startswith(("/", "~")) and _under(_absolute(text), home) is not None:
-                return False
-    return True
+    return _settings_move(profile, home)
 
 
 def _legacy_dirs(owned: list[Any], prefix: str, install: str) -> list[str]:
@@ -504,15 +597,15 @@ def plan_home_move(
             "This game's folders were not laid out by Nadare, so they cannot move together."
         )
     new = _absolute(new_home)
-    changes: dict[str, Any] = {}
+    roots = [(home, new)]
+    changes = path_changes(profile, roots, whole=True)
     notes: list[str] = []
-    for key in ("prefix", "install_dir", "installed_prefix"):
-        value = str(location._setting(profile, key) or "")
-        if not value:
-            continue
-        inside = _under(Path(value).expanduser(), home)
-        if inside is not None:
-            changes[key] = str(new / inside)
+    # Legacy profiles can supply these settings only in extra. Publish the effective
+    # paths at the top level too, as ownership and validation expect.
+    for key in ("prefix", "install_dir"):
+        value = location._setting(profile, key)
+        if value and key not in changes:
+            changes[key] = _reroot(value, roots)
     prefix = Path(changes["prefix"])
     if not prefix.is_dir() or not _has_drive_c(prefix):
         raise RelinkError(f"The prefix did not arrive at the new place ({prefix}).")
@@ -522,30 +615,17 @@ def plan_home_move(
     notes.append(f"Wine prefix: {prefix}")
     if install:
         notes.append(f"Game folder: {install}")
-    dirs = profile.get("owned_dirs")
-    changes["owned_dirs"] = [
-        str(new) if _same(Path(str(entry)).expanduser(), home) else entry
-        for entry in (dirs if isinstance(dirs, list) else [])
-    ]
+    changes.setdefault("owned_dirs", [])
     if str(new) not in changes["owned_dirs"]:
         changes["owned_dirs"].append(str(new))  # a legacy profile learns its home on the move
     owned = profile.get("owned_trees")
-    recorded = profile.get("owned_paths")
+    recorded = changes.get("owned_paths", profile.get("owned_paths"))
     paths = dict(recorded) if isinstance(recorded, dict) else {}
     for key in ("install_dir", "prefix"):
         if isinstance(owned, list) and key in owned and key in changes:
             paths[key] = str(Path(changes[key]).resolve())
     changes["owned_paths"] = paths
-    backups = profile.get("prefix_backups")
-    if isinstance(backups, list):
-        # Old prefixes a rebuild parked next to the prefix travel with the folder.
-        changes["prefix_backups"] = [
-            str(new / inside)
-            if isinstance(entry, str)
-            and (inside := _under(Path(entry).expanduser(), home)) is not None
-            else entry
-            for entry in backups
-        ]
+    refresh_location(profile, changes, home.name)
     return Relink(changes=changes, notes=notes)
 
 
@@ -588,6 +668,16 @@ def moved_by_nadare(profile: Mapping[str, Any], path: Path) -> bool:
     return False
 
 
+def prefix_source(profile: Mapping[str, Any], name: str | None) -> Path | None:
+    """The Wine backend's old prefix, including legacy and implicit settings."""
+    configured = _setting(profile, "prefix") or _setting(profile, "wineprefix")
+    if configured:
+        return _absolute(configured)
+    if name and valid_profile_name(name):
+        return paths.profiles_dir() / name / "prefix"
+    return None
+
+
 def plan_relink(
     profile: dict[str, Any],
     new_prefix: str | Path,
@@ -611,12 +701,13 @@ def plan_relink(
             f"{new} does not look like a Wine prefix (no drive_c folder). "
             "Pick the folder you moved."
         )
-    old_text = str(_setting(profile, "prefix") or "")
-    old = _absolute(old_text) if old_text else None
-    if old is not None and _same(old, new):
+    old = prefix_source(profile, name)
+    # An implicit prefix may itself be the folder the user wants to record.
+    if old is not None and _same(old, new) and _setting(profile, "prefix"):
         raise RelinkError("The game already uses that prefix.")
 
-    changes: dict[str, Any] = {"prefix": str(new)}
+    changes = path_changes(profile, [(old, new)]) if old is not None else {}
+    changes["prefix"] = str(new)
     notes: list[str] = []
     warnings: list[str] = []
     owned = profile.get("owned_trees")
@@ -714,6 +805,7 @@ def plan_relink(
                     f"This folder is also used by {other.get('title') or other_name}. "
                     "The two games would share one Wine prefix."
                 )
+    refresh_location(profile, changes, name or (old.parent.name if old else ""))
     return Relink(changes=changes, notes=notes, warnings=warnings, sibling_install=sibling)
 
 
@@ -723,6 +815,10 @@ def follow_install(profile: dict[str, Any], plan: Relink, install_dir: str | Pat
     Like the prefix, a folder moved by hand is no longer one Nadare knows it made.
     """
     changes = dict(plan.changes)
+    old = location._setting(profile, "install_dir")
+    if old:
+        roots = [(_absolute(old), _absolute(install_dir))]
+        changes.update(path_changes({**profile, **changes}, roots))
     changes["install_dir"] = str(Path(install_dir))
     owned = changes.get("owned_trees", profile.get("owned_trees"))
     if isinstance(owned, list) and "install_dir" in owned:
@@ -731,6 +827,7 @@ def follow_install(profile: dict[str, Any], plan: Relink, install_dir: str | Pat
         changes["owned_paths"] = {
             key: value for key, value in (paths or {}).items() if key != "install_dir"
         }
+    refresh_location(profile, changes, Path(old).parent.name if old else "")
     return replace(plan, changes=changes, sibling_install=None)
 
 

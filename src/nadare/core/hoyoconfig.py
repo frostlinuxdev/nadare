@@ -32,7 +32,8 @@ def read_game_version(install_dir: Path | str | None) -> str | None:
         return None
     path = Path(install_dir) / CONFIG_NAME
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(path, flags)
     except OSError:
         return None
     try:

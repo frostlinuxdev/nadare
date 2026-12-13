@@ -2,11 +2,9 @@
 """The Flatpak manifest is the release build's only description of the wrapper (#1596).
 
 The release does not run ``flatpak-builder`` any more (#104): ``packaging/flatpak/stage_repo.py``
-reads the app id, runtime, command, finish-args and modules out of
-``packaging/flatpak/io.github.frostlinuxdev.Nadare.yml`` and stages the AppImage payload itself.
-Nothing reads the manifest's source list, its desktop/metainfo/licence install commands or its
-32-bit extensions, so a typo there only turned up in a release. These checks fail CI instead; the
-``flatpak-manifest`` workflow runs them when packaging files change, and weekly.
+reads the app id, runtime, command and finish arguments from the manifest. These offline
+checks also cover the sources and the desktop, metainfo and licence install commands.
+The ``flatpak-manifest`` workflow runs them on packaging changes and weekly.
 
 Everything here is offline: the manifest names no download, only files in this repository and the
 payload staged next to it.
@@ -174,29 +172,8 @@ def check_manifest(
                 problems.append(f"module {name}: a source has no type")
 
     runtime, sdk = manifest.get("runtime"), manifest.get("sdk")
-    version = str(manifest.get("runtime-version"))
     if not isinstance(runtime, str) or not isinstance(sdk, str):
         problems.append("runtime/sdk: must both be named")
-    extensions = manifest.get("add-extensions") or {}
-    for name, settings in extensions.items():
-        for key in ("directory", "version"):
-            if key not in settings:
-                problems.append(f"add-extensions: {name} has no {key}")
-    compat = extensions.get("org.freedesktop.Platform.Compat.i386") or {}
-    if "version" in compat and str(compat["version"]) != version:
-        problems.append(
-            f"add-extensions: Compat.i386 version {compat['version']} "
-            f"does not match runtime-version {version}"
-        )
-    gl32 = extensions.get("org.freedesktop.Platform.GL32") or {}
-    branches = [branch.strip() for branch in str(gl32.get("versions") or "").split(";")]
-    if gl32 and version not in branches:
-        problems.append(f"add-extensions: GL32 versions does not list runtime-version {version}")
-    if gl32 and str(gl32.get("version")) not in branches:
-        problems.append(
-            f"add-extensions: GL32 version {gl32.get('version')} is not in its versions"
-        )
-
     finish_args = manifest.get("finish-args")
     if not isinstance(finish_args, list) or not finish_args:
         problems.append("finish-args: must be a non-empty list")
@@ -254,14 +231,6 @@ def _module(manifest: dict, name: str) -> dict:
     raise AssertionError(f"no module {name!r}")
 
 
-def _inline_source(manifest: dict, dest_filename: str) -> dict:
-    for module in manifest["modules"]:
-        for source in module.get("sources") or []:
-            if source.get("dest-filename") == dest_filename:
-                return source
-    raise AssertionError(f"no inline source {dest_filename!r}")
-
-
 def _rename_app_id(manifest: dict) -> None:
     manifest["id"] = "io.github.example.Nadare"
 
@@ -286,21 +255,9 @@ def _typo_the_source_path(manifest: dict) -> None:
     _module(manifest, "nadare")["sources"][0]["path"] = "staging-typo"
 
 
-def _bump_the_compat_version(manifest: dict) -> None:
-    manifest["add-extensions"]["org.freedesktop.Platform.Compat.i386"]["version"] = "24.08"
-
-
-def _drop_the_gl32_runtime_version(manifest: dict) -> None:
-    manifest["add-extensions"]["org.freedesktop.Platform.GL32"]["versions"] = "1.4"
-
-
 def _drop_the_licence_install(manifest: dict) -> None:
     module = _module(manifest, "nadare")
     module["build-commands"] = [c for c in module["build-commands"] if "LICENSE" not in c]
-
-
-def _rename_the_inline_file(manifest: dict) -> None:
-    _inline_source(manifest, "ld.so.conf")["dest-filename"] = "ld.so.conf.d"
 
 
 def _drop_an_icon_size(manifest: dict) -> None:
@@ -339,10 +296,7 @@ BROKEN = [
     ("home access", _grant_the_whole_home, "whole home folder"),
     ("managed updates", _drop_managed_updates, "NADARE_MANAGED_UPDATES=1"),
     ("source path", _typo_the_source_path, "is not in the repository"),
-    ("compat version", _bump_the_compat_version, "does not match runtime-version"),
-    ("gl32 versions", _drop_the_gl32_runtime_version, "does not list runtime-version"),
     ("licence install", _drop_the_licence_install, "LICENSE"),
-    ("inline file", _rename_the_inline_file, "is not used by any build command"),
     ("icon sizes", _drop_an_icon_size, "icon sizes"),
     ("desktop name", _install_desktop_under_another_name, "installs it under the app id"),
     ("desktop icon", _drop_the_desktop_icon, "sets the icon to the app id"),

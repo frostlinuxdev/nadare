@@ -285,7 +285,7 @@ def test_tall_store_dialog_scrolls_content_while_keeping_buttons_fixed(
 
 
 @pytest.mark.parametrize("px", TEXT_SIZES)
-@pytest.mark.parametrize("kind", ["direct-dna", "fgo-lepton"])
+@pytest.mark.parametrize("kind", ["direct-dna"])
 def test_account_notice_dialog_never_clips_and_fits_1280x720(
     qapp, text_size_env, monkeypatch, kind, px
 ):

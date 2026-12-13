@@ -33,7 +33,6 @@ def qapp():
 @pytest.fixture
 def page(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(DiskSpacePanel, "refresh", lambda self: None)
-    monkeypatch.setattr(SettingsPage, "_check_fgo_selinux_module", lambda self: None)
     monkeypatch.setattr(SettingsPage, "_refresh_prefix_lock", lambda self, *a, **k: None)
     config = Config.load(tmp_path / "config.json")
     config.add_profile("sample", backend="wine")

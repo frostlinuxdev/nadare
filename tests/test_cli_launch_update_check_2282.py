@@ -281,6 +281,31 @@ def test_cli_launch_optional_updates_fails_open_with_one_log_line(tmp_path, monk
     assert len(lines) == 1
 
 
+def test_page_timeout_keeps_cache_and_allows_launch(tmp_path, monkeypatch):
+    import json
+    import time
+
+    _, backend, started = _setup_direct_profile(tmp_path, monkeypatch)
+    backend._write_latest("1.0.0")
+    cache = backend._latest_path()
+    old = json.loads(cache.read_text())
+    old["checked_at"] = time.time() - 901
+    cache.write_text(json.dumps(old))
+    attempts = []
+
+    def offline():
+        attempts.append(1)
+        raise TimeoutError
+
+    monkeypatch.setattr(backend, "_load_manifest", offline)
+    backend.ctx.game_page = True
+    backend.check_update()
+    assert attempts == [1]
+    assert backend._read_latest() == old
+    assert launchgate.play(backend) == 0
+    assert started == ["launched"]
+
+
 def test_gui_launch_with_update_available_is_unchanged(tmp_path, monkeypatch):
     _config_path, backend, started = _setup_direct_profile(
         tmp_path, monkeypatch, installed="1.0.0", published="1.2.0"

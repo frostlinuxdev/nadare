@@ -6,7 +6,7 @@ A rail_setup repository is a QQTEA-wrapped manifest (zstd-compressed protobuf) p
 content-addressed chunks on the launcher CDN.  The manifest lists every file with its
 MD5 and the chunks that make it up; the file names themselves are stored in an
 AES-128-CBC encrypted ``EncryptInfo`` message.  Nothing the publisher ships is executed:
-Nadare reads the public data itself, verifies every manifest and chunk against its MD5,
+Nadare reads the public data itself, verifies every manifest and file against its MD5,
 and only then writes the files below the chosen destination.
 
 Only the standard library, :mod:`zstandard` and :mod:`cryptography` are used here.
@@ -22,9 +22,10 @@ import struct
 import tempfile
 import time
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import zstandard
 from cryptography.hazmat.primitives import padding
@@ -298,6 +299,15 @@ class Chunk:
 
 
 @dataclass(frozen=True)
+class _PackedChunk(Chunk):
+    group_id: int
+    chunk_id: int
+    wire_id: int
+    group_size: int
+    offset: int
+
+
+@dataclass(frozen=True)
 class Entry:
     path: str
     size: int
@@ -418,12 +428,60 @@ def _parse_chunk(fields: _Fields) -> Chunk:
     )
 
 
-def _parse_entry(fields: _Fields, path: str) -> Entry:
+def _check_bundle(group_id: int, size: int) -> None:
+    if not 0 <= group_id < 2**64 or not 0 < size <= _MAX_CHUNK_WIRE:
+        raise RailError("manifest chunk group size or bundle ID is out of range")
+
+
+def _packed_chunks(repository: _Fields) -> dict[tuple[int, int], Chunk]:
+    # #2381. Index shared chunks once so files can reference them in any order.
+    index: dict[tuple[int, int], Chunk] = {}
+    for group in repository.messages(14):
+        group_id = group.integer(3)
+        group_size = group.integer(2)
+        _check_bundle(group_id, group_size)
+        raw = wire = 0
+        for fields in group.messages(4):
+            chunk = _PackedChunk(
+                size=fields.integer(1),
+                compressed_size=fields.integer(2),
+                compressed_md5=b"",
+                md5=b"",
+                method=fields.integer(4),
+                group_id=group_id,
+                group_size=group_size,
+                offset=wire,
+                chunk_id=fields.integer(3),
+                wire_id=fields.integer(5),
+            )
+            key = (chunk.size, chunk.chunk_id)
+            if key in index:
+                raise RailError("duplicate chunk in manifest")
+            index[key] = chunk
+            raw += chunk.size
+            wire += chunk.compressed_size
+        if raw != group.integer(1) or wire != group_size:
+            raise RailError("manifest chunk group size does not match its chunks")
+    return index
+
+
+def _parse_entry(
+    fields: _Fields, path: str, index: dict[tuple[int, int], Chunk] | None = None
+) -> Entry:
     size = fields.integer(1)
-    attribute = fields.integer(2)
-    flag = fields.integer(3)
-    md5 = fields.blob(4)
-    chunks = tuple(_parse_chunk(chunk) for chunk in fields.messages(5))
+    if index is None:
+        attribute = fields.integer(2)
+        flag = fields.integer(3)
+        md5 = fields.blob(4)
+        chunks = tuple(_parse_chunk(chunk) for chunk in fields.messages(5))
+    else:
+        attribute = fields.integer(3)
+        flag = fields.integer(4)
+        md5 = fields.blob(2)
+        try:
+            chunks = tuple(index[ref.integer(1), ref.integer(3)] for ref in fields.messages(5))
+        except KeyError as exc:
+            raise RailError(f"unknown chunk in {path!r}") from exc
     if flag != 0 or attribute not in (16, 32, 128):
         raise RailError(f"unsupported attributes on {path!r}")
     is_dir = bool(attribute & 16)
@@ -447,7 +505,8 @@ def _parse_manifest(data: bytes, repo: Repository) -> list[Entry]:
     manifest = _Fields(raw)
     header = _Fields(manifest.blob(1))
     body = manifest.blob(2)
-    if header.integer(1) != 2:
+    version = header.integer(1)
+    if version not in (2, 3):
         raise RailError("unsupported manifest version")
     body_size = header.integer(2)
     if body_size > _MAX_MANIFEST_BODY:
@@ -459,8 +518,9 @@ def _parse_manifest(data: bytes, repo: Repository) -> list[Entry]:
     uncompressed = _zstd_decompress(body, body_size, "manifest")
     if len(uncompressed) != body_size:
         raise RailError("decompressed manifest has the wrong size")
-    # The repository holds a few header fields and one field per file.
-    repository = _Fields(uncompressed, limit=_MAX_FILES + 64)
+    # Allow a separate bounded set of chunk groups in v3.
+    limit = _MAX_FILES if version == 2 else 2 * _MAX_FILES
+    repository = _Fields(uncompressed, limit=limit + 64)
     if repository.integer(1) != repo.repository_id:
         raise RailError("manifest belongs to another repository")
     if repo.algorithm != 6:
@@ -483,7 +543,7 @@ def _parse_manifest(data: bytes, repo: Repository) -> list[Entry]:
         paths = [path.decode("utf-8") for path in enc_info.blobs(1)]
     except UnicodeDecodeError as exc:
         raise RailError("manifest path is not UTF-8") from exc
-    files = repository.messages(13)
+    files = repository.messages(13 if version == 2 else 15)
     if len(paths) != len(files):
         raise RailError("manifest path count differs from its file count")
     if len(files) > _MAX_FILES:
@@ -491,7 +551,8 @@ def _parse_manifest(data: bytes, repo: Repository) -> list[Entry]:
     pack = _Fields(repository.blob(11))
     if pack.integer(3) != 0:
         raise RailError("encrypted chunks are unsupported")
-    return [_parse_entry(fields, path) for fields, path in zip(files, paths, strict=True)]
+    index = _packed_chunks(repository) if version == 3 else None
+    return [_parse_entry(fields, path, index) for fields, path in zip(files, paths, strict=True)]
 
 
 def parse_manifest(data: bytes, repo: Repository) -> list[Entry]:
@@ -509,12 +570,16 @@ def parse_manifest(data: bytes, repo: Repository) -> list[Entry]:
 # ---------------------------------------------------------------------------
 def chunk_url(cdn_root: str, chunk: Chunk) -> str:
     """The content-addressed CDN URL of ``chunk``."""
+    if isinstance(chunk, _PackedChunk):
+        _check_bundle(chunk.group_id, chunk.group_size)
+        ident = f"{chunk.group_id:016x}"
+        return f"{cdn_root}/bundles/{ident[:2]}/{ident}{chunk.group_size:08x}.bundle"
     digest = chunk.md5.hex()
     return f"{cdn_root}/chunksv2/{digest[:2]}/{digest}{chunk.size:x}.wgc"
 
 
 def decode_chunk(data: bytes, chunk: Chunk) -> bytes:
-    """Verify and decompress one wire chunk, checking both sizes and both MD5s."""
+    """Verify and decompress one wire chunk, checking both sizes and any available MD5s."""
     if not isinstance(data, (bytes, bytearray)):
         raise RailError("chunk data is not bytes")
     data = bytes(data)
@@ -524,6 +589,21 @@ def decode_chunk(data: bytes, chunk: Chunk) -> bytes:
         raise RailError("chunk wire size is out of range")
     if len(data) != chunk.compressed_size:
         raise RailError("chunk wire size does not match the manifest")
+    if isinstance(chunk, _PackedChunk):
+        if chunk.method != 3:
+            raise RailError(f"unsupported chunk compression method {chunk.method}")
+        try:
+            size = zstandard.frame_content_size(data)
+            if size not in (-1, chunk.size):
+                raise RailError("chunk frame size does not match the manifest")
+            out = zstandard.ZstdDecompressor().decompress(
+                data, max_output_size=chunk.size + 1, allow_extra_data=False
+            )
+        except zstandard.ZstdError as exc:
+            raise RailError("invalid zstd chunk") from exc
+        if len(out) != chunk.size:
+            raise RailError("chunk content does not match the manifest")
+        return out
     if hashlib.md5(data).digest() != chunk.compressed_md5:  # noqa: S324
         raise RailError("chunk wire MD5 does not match the manifest")
     method = chunk.method
@@ -573,8 +653,11 @@ def _md5_file(path: Path) -> bytes:
     return digest.digest()
 
 
+Fetch = Callable[[str, int, str | None], bytes]
+
+
 def _fetch_verified(
-    fetch: Callable[[str, int, str], bytes], url: str, size: int, md5_hex: str
+    fetch: Fetch, url: str, size: int, md5_hex: str
 ) -> bytes:
     data = fetch(url, size, md5_hex)
     if not isinstance(data, (bytes, bytearray)):
@@ -671,12 +754,44 @@ def _keep_existing(path: Path, size: int, md5: bytes) -> bool:
         raise RailError(f"cannot inspect {path}: {exc}") from exc
 
 
+class _ChunkSource:
+    """Keep compressed bundles in a single temporary file for this install."""
+
+    def __init__(self, fetch: Fetch, stack: ExitStack) -> None:
+        self.fetch = fetch
+        self.stack = stack
+        self.cache: BinaryIO | None = None
+        self.offsets: dict[str, int] = {}
+        self.downloaded_bytes = 0
+
+    def read(self, root: str, chunk: Chunk, partial: Path) -> bytes:
+        url = chunk_url(root, chunk)
+        if not isinstance(chunk, _PackedChunk):
+            data = _fetch_verified(
+                self.fetch, url, chunk.compressed_size, chunk.compressed_md5.hex()
+            )
+            self.downloaded_bytes += len(data)
+            return data
+
+        if self.cache is None:
+            self.cache = self.stack.enter_context(tempfile.TemporaryFile(dir=partial))
+        if url not in self.offsets:
+            bundle = self.fetch(url, chunk.group_size, None)
+            if not isinstance(bundle, (bytes, bytearray)) or len(bundle) != chunk.group_size:
+                raise RailError("bundle size does not match the manifest")
+            self.offsets[url] = self.cache.seek(0, os.SEEK_END)
+            self.cache.write(bundle)
+            self.downloaded_bytes += len(bundle)
+        self.cache.seek(self.offsets[url] + chunk.offset)
+        return self.cache.read(chunk.compressed_size)
+
+
 def _download_file(
     dest: Path,
     parts: tuple[str, ...],
     entry: Entry,
     cdn_root: str,
-    fetch: Callable[[str, int, str], bytes],
+    source: _ChunkSource,
     cancel: Cancel | None,
     partial: Path,
 ) -> None:
@@ -694,10 +809,7 @@ def _download_file(
                 for chunk in entry.chunks:
                     if cancel is not None:
                         cancel.raise_if_cancelled()
-                    url = chunk_url(cdn_root, chunk)
-                    wire = _fetch_verified(
-                        fetch, url, chunk.compressed_size, chunk.compressed_md5.hex()
-                    )
+                    wire = source.read(cdn_root, chunk, partial)
                     out.write(decode_chunk(wire, chunk))
                 out.flush()
                 os.fsync(out.fileno())
@@ -725,9 +837,9 @@ def _download_file(
 
 
 def _install(
+    source: _ChunkSource,
     repos: Iterable[Repository],
     dest: Path,
-    fetch: Callable[[str, int, str], bytes],
     emit: Callable[[Event], None] | None,
     cancel: Cancel | None,
     ledger: str | None = None,
@@ -749,7 +861,9 @@ def _install(
     for repo in repos:
         if cancel is not None:
             cancel.raise_if_cancelled()
-        data = _fetch_verified(fetch, repo.manifest_url, repo.manifest_size, repo.manifest_md5)
+        data = _fetch_verified(
+            source.fetch, repo.manifest_url, repo.manifest_size, repo.manifest_md5
+        )
         if cancel is not None:
             cancel.raise_if_cancelled()
         for entry in parse_manifest(data, repo):
@@ -808,7 +922,7 @@ def _install(
                 raise RailError(f"cannot inspect {target}: {exc}") from exc
             if partial is None:
                 partial = _ensure_partial_dir(dest)
-            _download_file(dest, parts, entry, repo.cdn_root, fetch, cancel, partial)
+            _download_file(dest, parts, entry, repo.cdn_root, source, cancel, partial)
             downloaded += 1
         done_files += 1
         done_bytes += entry.size
@@ -819,6 +933,7 @@ def _install(
                     "progress",
                     f"{done_files}/{total_files} files",
                     progress=fraction,
+                    data={"downloaded_bytes": source.downloaded_bytes},
                 )
             )
     if total_files == 0 and emit is not None:
@@ -881,18 +996,20 @@ def install(
     repos: Iterable[Repository],
     dest: Path,
     *,
-    fetch: Callable[[str, int, str], bytes],
+    fetch: Fetch,
     emit: Callable[[Event], None] | None = None,
     cancel: Cancel | None = None,
     ledger: str | None = None,
 ) -> InstallResult:
     """Fetch and install every file of ``repos`` below ``dest``, verifying all bytes.
 
+    Fetch receives None for bundles without an object MD5.
     With ``ledger``, the installed files are recorded under that name and a later install
     removes the ones its manifest dropped (#1825). Leave it out for a folder not Nadare's own.
     """
     try:
-        return _install(repos, dest, fetch, emit, cancel, ledger)
+        with ExitStack() as stack:
+            return _install(_ChunkSource(fetch, stack), repos, dest, emit, cancel, ledger)
     except (RailError, Cancelled):
         _drop_empty_partial_dir(dest)
         raise

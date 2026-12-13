@@ -8,23 +8,41 @@ the call for a menu choice and words the result for a person.
 
 from __future__ import annotations
 
+import functools
 import logging
 import struct
+from pathlib import Path
 from typing import Any
 
 from PyQt6.QtWidgets import QMessageBox
 
-from ...core import shortcuts
+from ...core import shortcuts, steamdeck
 from .. import i18n
 
 log = logging.getLogger(__name__)
 
-ACTIONS = ("menu-add", "menu-remove", "steam-add", "steam-remove")
-
-_CLOSE_STEAM = (
-    "Close Steam first, then try again. Steam rewrites its list of games when it exits, "
-    "so a change made while it runs would be lost."
+ACTIONS = (
+    "menu-add",
+    "menu-remove",
+    "desktop-add",
+    "desktop-remove",
+    "steam-add",
+    "steam-remove",
 )
+
+
+def _steam_is_running_text() -> str:
+    """Why a Steam shortcut was not changed while Steam runs, worded for this session."""
+    if steamdeck.in_game_mode():
+        # Steam never closes in Gaming Mode, so "close Steam" cannot be done there (#2282).
+        return i18n.tr(
+            "In Gaming Mode Steam is always running, so add Steam shortcuts from Desktop Mode "
+            "with Steam closed."
+        )
+    return i18n.tr(
+        "Close Steam first, then try again. Steam rewrites its list of games when it exits, "
+        "so a change made while it runs would be lost."
+    )
 
 
 def shortcut_state(profile: str) -> tuple[bool, bool]:
@@ -38,6 +56,21 @@ def shortcut_state(profile: str) -> tuple[bool, bool]:
     except OSError:
         in_steam = False
     return in_menu, in_steam
+
+
+@functools.cache
+def desktop_folder() -> Path:
+    """The Desktop folder, asked once: it runs ``xdg-user-dir``, and the menu opens often."""
+    return shortcuts.desktop_dir()
+
+
+def on_desktop(profile: str) -> bool:
+    """``profile`` has a Nadare entry on the desktop (#2342); unreadable counts as absent."""
+    try:
+        entries = shortcuts.installed_desktop_entries(applications_dir=desktop_folder())
+    except OSError:
+        return False
+    return any(owner == profile for _, owner in entries)
 
 
 def apply_shortcut(config: Any, profile: str, action: str) -> tuple[bool, str]:
@@ -59,12 +92,34 @@ def apply_shortcut(config: Any, profile: str, action: str) -> tuple[bool, str]:
                 "or after you log in again."
             )
         if action == "menu-remove":
-            removed = shortcuts.remove_desktop_entries(profile)
+            # The desktop entry, if any, still uses the game's icon (#2342).
+            removed = shortcuts.remove_desktop_entries(profile, also_check=desktop_folder())
             if not removed:
                 return True, f"{title} was not in the app menu."
             return True, f"{title} is no longer in the app menu."
+        if action == "desktop-add":
+            shortcuts.install_desktop_entry(
+                profile,
+                title,
+                desktop_dir=desktop_folder(),
+                argv=shortcuts.launcher_argv(),
+                profiles=config.profiles,
+                menu=False,
+            )
+            # GNOME and KDE ask once before they start a launcher put on the desktop (#2342).
+            return True, (
+                f"{title} is on the desktop. The first time you open it, your desktop may ask "
+                "whether to trust or allow launching it."
+            )
+        if action == "desktop-remove":
+            removed = shortcuts.remove_desktop_entries(
+                profile, desktop_dir=desktop_folder(), menu=False
+            )
+            if not removed:
+                return True, f"{title} was not on the desktop."
+            return True, f"{title} is no longer on the desktop."
         if shortcuts.steam_running():
-            return False, _CLOSE_STEAM
+            return False, _steam_is_running_text()
         if action == "steam-add":
             files = shortcuts.find_steam_shortcut_files()
             if not files:
@@ -88,7 +143,7 @@ def apply_shortcut(config: Any, profile: str, action: str) -> tuple[bool, str]:
     except shortcuts.ShortcutError as exc:
         text = str(exc)
         if text.startswith("Steam is running"):
-            return False, _CLOSE_STEAM
+            return False, _steam_is_running_text()
         return False, text
     except (OSError, ValueError, struct.error) as exc:
         log.warning("shortcut %s for %s failed: %s", action, profile, exc)

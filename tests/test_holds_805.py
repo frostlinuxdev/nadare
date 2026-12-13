@@ -298,7 +298,7 @@ def test_the_system_check_prints_the_hold_line(tmp_path, monkeypatch):
     monkeypatch.setattr(process, "which", lambda name, **k: "/usr/bin/umu-run")
     monkeypatch.setattr(runners, "all_runners", list)
     monkeypatch.setattr(holds, "system_check_line", lambda: "holds: test line")
-    out = app._doctor_text(Config.load(tmp_path / "config.json"))
+    out = app.doctor_text(Config.load(tmp_path / "config.json"))
     assert "holds: test line" in out
 
 

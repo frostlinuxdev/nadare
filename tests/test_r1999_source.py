@@ -222,7 +222,7 @@ def test_backend_version_input_and_update(tmp_path, monkeypatch):
     backend._write_version_file("3.9.1", "r1999")
     additions, _, _ = backend._direct_status_parts(None, False)
     assert additions["update_available"] is False
-    assert directkinds.tier_of(backend.kind) == "Experimental"
+    assert directkinds.tier_of(backend.kind) == "Verified"
     assert profilenames.SHORT_NAMES[backend.kind] == "r1999"
 
 

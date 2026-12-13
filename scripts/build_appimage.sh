@@ -352,6 +352,10 @@ for lib in "$internal"/libpython3*.so.1.0; do
     [[ -e "$lib" ]] && strip --strip-all "$lib"
 done
 
+# Libraries every host has, which a bundled copy would shadow (#2355; the C++ runtime broke
+# Mesa on newer hosts). The GLVND stack and the fontconfig fallback above stay.
+bash scripts/drop_host_libs.sh "$internal"
+
 # Optional GTK3 platform theme plugin: it needs libgtk-3 we do not bundle and
 # Qt falls back to its own theme cleanly. Drop it so the bundle has no dangling
 # shared-library dependency.
@@ -363,12 +367,9 @@ cp LICENSE AppDir/usr/share/licenses/nadare/LICENSE
 # Third-party licence texts: Python wheels from their metadata, system libraries via dpkg (#587).
 "$PY" scripts/collect_licences.py --internal "$internal" --toc build/nadare/PYZ-00.toc --out AppDir/usr/share/licenses/nadare/third-party
 
-cp packaging/nadare.desktop AppDir/nadare.desktop
-cp packaging/nadare.svg AppDir/nadare.svg
-cp packaging/nadare.desktop AppDir/usr/share/applications/nadare.desktop
-cp packaging/nadare.svg AppDir/usr/share/icons/hicolor/scalable/apps/nadare.svg
-cp packaging/flatpak/io.github.frostlinuxdev.Nadare.metainfo.xml \
-    AppDir/usr/share/metainfo/io.github.frostlinuxdev.Nadare.metainfo.xml
+# Desktop entry, icon and metainfo, named so catalogs can link them (#2352); the PNG
+# .DirIcon is rendered with the build interpreter's PyQt6 (#2355).
+PYTHON="$PY" bash scripts/stage_appimage_metadata.sh AppDir
 ln -sf usr/bin/nadare AppDir/AppRun
 
 # Check the final executable payload after stripping, before hashing/wrapping it.

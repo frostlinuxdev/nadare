@@ -62,8 +62,8 @@ def test_petit_planet_catalog_kinds_and_metadata():
     assert kind in dk.DIRECT_KINDS
     assert kind in dk.HOYO_KINDS
     assert kind not in dk.HELD_BACK_KINDS
-    assert kind not in dk.VERIFIED_KINDS
-    assert dk.tier_of(kind) == dk.TIER_EXPERIMENTAL
+    assert kind in dk.VERIFIED_KINDS
+    assert dk.tier_of(kind) == dk.TIER_VERIFIED
     assert dk.ART[kind] is None
     assert profilenames.SHORT_NAMES[kind] == "petit-planet"
     assert kind in artwork._PUBLISHER_HOYO

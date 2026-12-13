@@ -29,6 +29,7 @@ import os
 import re
 import stat
 import zlib
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -235,10 +236,19 @@ def needs_check(runtime: Path) -> bool:
 
 def problems(runtime: Path, *, sandboxed: bool) -> list[str]:
     """Platform problems of one runtime folder; a sandboxed launch only marks it unchecked."""
+    return check_runtimes((runtime,), sandboxed=sandboxed)
+
+
+def check_runtimes(
+    runtimes: Iterable[Path], *, sandboxed: bool, on_check: Callable[[], None] | None = None
+) -> list[str]:
+    """Check all platforms in one pass, announcing the first slow verification only."""
     state = _load_state()
     found: list[str] = []
     changed = False
-    for platform in _platforms(runtime):
+    platforms = (platform for folder in runtimes for platform in _platforms(folder))
+    for platform in platforms:
+        runtime = platform.parent
         if _top_rows(runtime, platform) is None:
             continue  # an older runtime without platform lines: nothing to check against
         key = str(platform)
@@ -251,6 +261,9 @@ def problems(runtime: Path, *, sandboxed: bool) -> list[str]:
         snapshot = _snapshot(platform)
         if not record.get("unchecked") and record.get("snapshot") == snapshot:
             continue
+        if on_check is not None:
+            on_check()
+            on_check = None
         bad = verify(platform, runtime)
         if bad:
             found.extend(bad)
@@ -263,4 +276,4 @@ def problems(runtime: Path, *, sandboxed: bool) -> list[str]:
     return found
 
 
-__all__ = ["LOCK_NAME", "STATE_FILE", "needs_check", "problems", "verify"]
+__all__ = ["LOCK_NAME", "STATE_FILE", "check_runtimes", "needs_check", "problems", "verify"]

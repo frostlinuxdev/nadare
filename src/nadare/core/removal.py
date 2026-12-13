@@ -93,7 +93,7 @@ def _setting(profile, key: str):
     return None
 
 
-def _shared_with(config_profiles, name: str, resolved: Path) -> str:
+def shared_with(config_profiles, name: str, resolved: Path) -> str:
     """Name of another game whose folders overlap ``resolved`` ("" if none).
 
     The one answer to "used by another game" (:func:`location.overlapping`, #1372 step 2):
@@ -176,7 +176,7 @@ def tree_safety(config_profiles, name: str, path) -> tuple[bool, str]:
             if adopted is not None and (resolved == adopted or adopted in resolved.parents):
                 continue
             return False, "is inside nadare's own directories"
-    other = _shared_with(config_profiles, name, expanded)
+    other = shared_with(config_profiles, name, expanded)
     if other:
         return False, f"shared with {other}"
     return True, ""
@@ -1365,7 +1365,7 @@ def _remove_locked(
                     inside = resolved.is_relative_to(root)
                 except OSError:
                     inside = False
-                other = _shared_with(config.profiles, name, resolved) if inside else ""
+                other = shared_with(config.profiles, name, resolved) if inside else ""
                 if not inside:
                     result.warnings.append(f"refusing to delete outside {root}: {target}")
                 elif other:
@@ -1408,7 +1408,7 @@ def _remove_locked(
     # another game's cache or user files. Never follow profile environment overrides.
     if not keep_profile:
         try:
-            target = shadercache.vkd3d_dir(name)
+            target = shadercache.game_dir(name)
             relative = target.relative_to(paths.cache_dir())
         except ValueError:
             target = None
@@ -1422,10 +1422,11 @@ def _remove_locked(
                 for part in relative.parts:
                     current = current / part
                     linked = linked or current.is_symlink()
-                if linked:
+                # Refuse linked driver folders just as for VKD3D (#2465).
+                if linked or any(p.is_symlink() for _, p in shadercache.game_layers(name).values()):
                     result.warnings.append(f"refusing to delete linked shader cache: {target}")
-                elif target.parent.is_dir():
-                    outcome = _rmtree_safely(target.parent)
+                elif target.is_dir():
+                    outcome = _rmtree_safely(target)
                     for mount in outcome.mounts:
                         result.warnings.append(
                             f"shader cache {mount} is a mounted drive, left alone"

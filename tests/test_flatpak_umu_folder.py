@@ -46,7 +46,7 @@ def test_the_runtime_is_found_where_umu_puts_it(tmp_path, monkeypatch):
     assert umu.runtime_downloaded() is False
     copy = _srt(home / ".local" / "share")
     assert umu.runtime_downloaded() is True
-    assert str(copy) in userns._srt_bwrap_paths()
+    assert str(copy) in userns.srt_bwrap_paths()
 
 
 def test_a_copy_under_xdg_data_home_still_counts_once(tmp_path, monkeypatch):
@@ -54,4 +54,4 @@ def test_a_copy_under_xdg_data_home_still_counts_once(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share") + "/")
     copy = _srt(home / ".local" / "share")
-    assert userns._srt_bwrap_paths() == [str(copy)]
+    assert userns.srt_bwrap_paths() == [str(copy)]

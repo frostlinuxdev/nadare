@@ -21,8 +21,8 @@ Start it from a terminal, so you see what it prints, and run its own check:
   standard program loader. Use the Flatpak (`services.flatpak.enable = true;`). The AppImage
   also starts with `appimage-run`, but games then need `pkgs.umu-launcher` in
   `environment.systemPackages` too (NixOS has no `/usr/bin/python3` for Nadare's own copy).
-- **"Vulkan unavailable" or "software-only":** install your GPU's Vulkan driver, including its
-  32-bit part (games need it); `doctor` prints the command for Debian/Ubuntu, Fedora and Arch.
+- **Vulkan unavailable:** update your GPU driver and Flatpak runtime.
+  For the AppImage, install the driver's 32-bit support too.
 - **The Flatpak does nothing, and the terminal shows `bwrap: Can't bind mount /oldroot/run ...
   remount "/run/media/<name>": No such device`:** a network share or drive listed under
   `/run/media` cannot be reached (for example a share in `/etc/fstab` whose server is on another
@@ -66,8 +66,6 @@ the Support report warns when one is on disk.
 | Genshin shows `-1-4308` now and then | One report says this stopped with ntsync. If `nadare doctor` says `ntsync: /dev/ntsync available`, try a Proton build that supports ntsync. |
 | "the shipped PCSDK stub … is missing or damaged" | Reinstall Nadare (the stub ships with it; nothing is built on your machine). |
 | WebView2 install fails | Delete `~/.cache/nadare/czn/MicrosoftEdgeWebView2RuntimeInstallerX64.exe` and retry; the prefix must be writable. |
-| FGO host check fails | Run `lepton-fgo`'s `check-host.sh` and install what it lists. |
-| FGO + SELinux | Run the printed one-time `sudo .../setup-host-selinux.sh` as root, then retry. |
 | "keyring unavailable" notice | Account logins are keyring-only. Install a Secret Service provider (gnome-keyring, KWallet) to enable **Remember me**; otherwise log in again each session — tokens are never written in plaintext. See [PRIVACY.md](../PRIVACY.md). |
 | A game's login or web-page button does nothing (the game says it opened your browser, but no window appears) | The game asks `xdg-desktop-portal` to open the browser. If that service started before your desktop session (a lingering user manager, or a compositor config that does not export the display), it has no `DISPLAY`/`WAYLAND_DISPLAY` and the browser exits at once with "no DISPLAY environment variable specified". Check with `journalctl --user -b \| grep "no DISPLAY"`, then run `dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY` followed by `systemctl --user restart xdg-desktop-portal`, and click the button again. To make it stick on Hyprland, Sway or niri, put the first command in your compositor's startup section. Plasma and GNOME normally do this for you. |
 | A laptop game runs at 15 FPS and the discrete GPU looks idle | The game may already be on the discrete card: on a laptop without a mux switch, a monitor or a GPU tool can show the idle integrated card. To see what rendered, use MangoHud, or the launch log: `gpu available:` lists every GPU Nadare found and says `the driver chooses` when Nadare did not ask for one; `renderer: DXVK on Vulkan, device 1002:731f` names the card the game opened. `DRI_PRIME` only moves OpenGL/EGL, not the Vulkan path Proton games use. DXVK picks a discrete card itself; if it does not, set `DXVK_FILTER_DEVICE_NAME` (part of the card's name in the launch log) or `MESA_VK_DEVICE_SELECT=vvvv:dddd!` in the profile's `extra_env`. A card with 6 GB can also be short of VRAM on a first run or in a busy area. |
@@ -110,11 +108,6 @@ because Steam, Lutris, Heroic and other umu apps share that folder. Add `--with-
 delete it too. It is skipped while a game runs from it, and any app that needs it
 downloads it again.
 
-On a build that includes Fate/Grand Order, if its SELinux policy module
-(`lepton_binder`) is loaded, the plan also prints the command that removes it. Add
-`--remove-selinux-module` to run it; that asks for your password. Without the flag the
-module is kept.
-
 **From source:** delete the checkout and its venv. Then remove Nadare's data
 (its own data lives only under XDG directories; shortcuts are listed below):
 
@@ -140,10 +133,6 @@ secret-tool clear service nadare-launcher token:czn   # one per profile
 or delete them in Seahorse / KWallet. Non-account secrets may use the plaintext
 fallback at `~/.config/nadare/secrets.json` when no keyring is present; delete
 that file too if it exists.
-
-**FGO's own data** (context, APKs, assets) is managed by lepton-fgo:
-`lepton-fgo uninstall fgo [--purge]`. The game's `--purge` is explicit for a
-reason — read its warning first.
 
 From a checkout, `nadare remove` drops a profile from the library (its shortcuts
 and config entry) and keeps the game files unless you ask otherwise:

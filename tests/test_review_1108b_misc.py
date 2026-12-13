@@ -183,7 +183,7 @@ def test_doctor_prints_already_collected_diagnostics_when_a_later_probe_fails(
         cli_app._run_doctor(object())
     assert "GPU/Vulkan: fake but useful" in capsys.readouterr().out
 
-    text = cli_app._doctor_text(object())
+    text = cli_app.doctor_text(object())
     assert "GPU/Vulkan: fake but useful" in text
     assert "unavailable: vulkaninfo exploded" in text
 

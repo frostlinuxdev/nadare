@@ -391,6 +391,7 @@ def _bare_bd2(lib: Path, manifest: bool = False) -> Path:
                     "install": "install",
                     "prefix": "prefix",
                     "made_by_nadare": ["install", "prefix"],
+                    "install_id": "maker",
                 }
             )
         )
@@ -420,6 +421,7 @@ def test_an_install_reuses_the_games_folder_already_in_the_library(env, qapp):
 def test_a_reused_folder_with_its_manifest_keeps_its_ownership(env, qapp):
     cfg, home, tmp = env
     lib = home / "Games"
+    cfg.data["install_id"] = "maker"
     _bare_bd2(lib, manifest=True)
     d = _bd2_dialog(cfg, tmp, qapp)
     try:
@@ -569,6 +571,7 @@ def test_a_reused_manifest_does_not_claim_a_prefix_the_user_picked(env, qapp):
     transfer to a prefix the user chose instead, or Remove would offer to delete it."""
     cfg, home, tmp = env
     lib = home / "Games"
+    cfg.data["install_id"] = "maker"
     _bare_bd2(lib, manifest=True)
     own = home / "MyPrefixes" / "bd2"
     (own / "drive_c").mkdir(parents=True)
@@ -758,6 +761,7 @@ def test_a_prefix_only_game_reuses_its_folder_already_in_the_library(env, qapp):
                 "title": "Chaos Zero Nightmare",
                 "prefix": "prefix",
                 "made_by_nadare": ["prefix"],
+                "install_id": libraries.install_id(cfg),
             }
         )
     )
@@ -890,3 +894,117 @@ def test_picking_a_librarys_nadare_folder_selects_that_library(qapp, monkeypatch
         assert dialog.chosen_folder == str(lib)
     finally:
         dialog.deleteLater()
+
+
+def test_add_library_offers_best_copy_and_steam_once(env, qapp):
+    cfg, home, _ = env
+    lib = home / "Games"
+    _library_game(lib, "Old")
+    for folder, version in (("BD2", "1.0"), ("New", "2.0")):
+        (lib / folder).mkdir()
+        (lib / folder / "BrownDust II.exe").touch()
+        (lib / folder / ".nadare-version.json").write_text(json.dumps({"version": version}))
+    steam = lib / "steamapps/common/Wuthering Waves"
+    steam.mkdir(parents=True)
+    (steam / "Wuthering Waves.exe").touch()
+    (lib / "PGR.exe").touch()
+    panel, asked = _panel(cfg, qapp)
+    assert panel.add_folder(str(lib)) == ""
+    _settle(qapp)
+    assert len(asked) == 1 and len(asked[0].splitlines()) == 3
+    installs = {p["backend"]: p["install_dir"] for p in cfg.profiles.values()}
+    assert installs == {KIND: str(lib / "New"), "direct-wuwa": str(steam), "direct-pgr": str(lib)}
+
+
+def test_startup_and_refresh_scan_returned_library(env, qapp, monkeypatch):
+    import threading
+
+    from nadare.gui.main_window import MainWindow
+
+    cfg, home, _ = env
+    lib = home / "Games"
+    lib.mkdir()
+    libraries.add_library(cfg, lib)
+    cfg.save()
+    _library_game(lib)
+    offered = []
+    monkeypatch.setattr(LibrariesPanel, "_choose_box", lambda self, items: offered.extend(items))
+    threads = []
+    scan = libraries.scan
+
+    def observe(config, root):
+        threads.append(threading.current_thread())
+        return scan(config, root)
+
+    monkeypatch.setattr(libraries, "scan", observe)
+    monkeypatch.setattr(libraries, "find_unmarked", lambda *_: pytest.fail("deep walk"))
+    window = MainWindow(Config.load(cfg.path))
+    _settle(qapp)
+    assert len(offered) == 1 and "Brown Dust 2" in offered[0][0]
+    assert threads and threading.current_thread() not in threads
+    lib.rename(home / "offline")
+    window.refresh_library()
+    _settle(qapp)
+    (home / "offline").rename(lib)
+    _library_game(lib, "Moved")
+    (lib / "Nadare/Brown Dust 2").rename(home / "removed")
+    window.refresh_library()
+    _settle(qapp)
+    window.close()
+    window.deleteLater()
+    assert len(offered) == 2 and "Moved" in offered[-1][0]
+
+
+def test_new_manifest_keeps_maker_across_restarts(env, qapp):
+    cfg, home, tmp = env
+    lib = home / "Games"
+    lib.mkdir()
+    dialog = _bd2_dialog(cfg, tmp, qapp)
+    dialog.location_toggle.click()
+    dialog.set_install_dir(str(lib))
+    name = dialog.create_profile()
+    folder = Path(cfg.profiles[name]["owned_dirs"][0])
+    (folder / "install").mkdir(exist_ok=True)
+    marker = folder / libraries.MANIFEST_NAME
+    original = marker.read_bytes()
+    saved = Config.load(tmp / "config.json")
+    assert json.loads(original)["install_id"] == saved.data["install_id"]
+    saved.remove_profile(name)
+    (candidate,), _ = libraries.scan(saved, lib)
+    other = Config.load(tmp / "other.json")
+    guest = other.profiles[libraries.adopt(other, candidate)]
+    assert not guest.get("owned_dirs") and not guest.get("owned_trees")
+    maker = saved.profiles[libraries.adopt(saved, candidate)]
+    assert maker["owned_dirs"] == [str(folder)]
+    assert "install_dir" in maker["owned_trees"]
+    assert marker.read_bytes() == original
+
+
+def test_reuse_leaves_foreign_manifest_intact(env, qapp):
+    cfg, home, tmp = env
+    lib = home / "Games"
+    folder = _bare_bd2(lib, manifest=True)
+    marker = folder / libraries.MANIFEST_NAME
+    before = marker.read_bytes()
+    dialog = _bd2_dialog(cfg, tmp, qapp)
+    dialog.location_toggle.click()
+    dialog.set_install_dir(str(lib))
+    profile = cfg.profiles[dialog.create_profile()]
+    assert not profile.get("owned_dirs") and not profile.get("owned_trees")
+    libraries.backfill(cfg)
+    assert marker.read_bytes() == before
+
+
+def test_prefix_offer_shows_what_will_be_reused(env, qapp):
+    cfg, home, _ = env
+    lib = home / "Games"
+    prefix = lib / "Bottles/Brown"
+    install = prefix / "drive_c/Program Files/BD2"
+    install.mkdir(parents=True)
+    (prefix / "system.reg").touch()
+    (install / "BrownDust II.exe").touch()
+    panel, asked = _panel(cfg, qapp)
+    panel.add_folder(str(lib))
+    _settle(qapp)
+    assert len(asked) == 1 and "Wine prefix" in asked[0]
+    assert cfg.profiles["bd2"]["prefix"] == str(prefix)

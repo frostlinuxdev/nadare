@@ -151,7 +151,7 @@ def test_azupro_identity_and_catalog(tmp_path):
         "launcher-pkg-azupro-jp.yo-star.com",
     )
     row = next(row for row in storecatalog.entries() if row.kind == "azurpromilia-jp-yostar")
-    assert row.tier == "Experimental"
+    assert row.tier == "Verified"
     assert row.title == "Azur Promilia (JP)"
     assert row.has_art is True  # the Store asks the index for its cover
     from nadare.gui.add_game import PREFIX_KINDS, _catalog
@@ -160,7 +160,7 @@ def test_azupro_identity_and_catalog(tmp_path):
     assert "azurpromilia-jp-yostar" in PREFIX_KINDS
     assert wizard.install_subdir == "AZUPRO_JP"
     assert wizard.exes == ("AzurPromiliaJP.exe",)
-    assert wizard.badge == "Experimental"
+    assert wizard.badge == "Verified"
 
     # Registration points a new Yostar game needs (HBR's list, #1786).
     from nadare.core import artindex, installercache, profilenames, runners

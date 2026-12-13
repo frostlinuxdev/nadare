@@ -37,7 +37,7 @@ def test_a_report_that_cannot_be_built_says_so_instead_of_raising(qapp, monkeypa
 
 def test_a_working_report_is_still_delivered_as_is(qapp, monkeypatch):
     monkeypatch.setattr("nadare.core.report.build_report", lambda *a, **k: "THE REPORT")
-    monkeypatch.setattr("nadare.app._doctor_text", lambda config: "doctor")
+    monkeypatch.setattr("nadare.doctor.doctor_text", lambda config: "doctor")
     task = ReportTask({}, "any")
     seen: list[str] = []
     task.signals.finished.connect(seen.append)

@@ -244,14 +244,14 @@ def test_clear_temp_asks_with_the_size_and_deletes_it(qapp, tmp_path, monkeypatc
 
 
 def test_clear_shader_asks_with_the_size_and_deletes_it(qapp, tmp_path, monkeypatch):
-    mesa = _dir(shadercache.mesa_dir(), files=1, size=8 * MIB)
+    mesa = _dir(paths.shader_cache_dir() / "games/g/mesa", files=1, size=8 * MIB)
     monkeypatch.setattr(storagecard, "steamapps_dirs", lambda: [])
     monkeypatch.setattr(storagecard, "is_running", lambda _prefix: False)
     asked: list[str] = []
     monkeypatch.setattr(
         DiskSpacePanel, "_ask", lambda self, title, text: asked.append(text) or True
     )
-    panel = _panel(tmp_path)
+    panel = _panel(tmp_path, ("g", {"backend": "wine"}))
     try:
         assert _wait(qapp, lambda: panel.report is not None)
         row = next(row for row in panel.shader_rows if "Mesa" in row.label.text())
@@ -339,5 +339,27 @@ def test_review_unknown_shader_size_is_left_alone(qapp, tmp_path, monkeypatch):
         assert not panel.categories["shader"].button.isEnabled()
         assert "Nothing to clear" in panel.categories["shader"].label.text()
         assert not asked
+    finally:
+        panel.deleteLater()
+
+def test_clear_all_shaders_skips_shared_caches(qapp, tmp_path, monkeypatch):
+    shared = _dir(shadercache.mesa_dir(), size=MIB)
+    game = paths.shader_cache_dir() / "games/g"
+    owned = [_dir(game / layer, size=MIB) for layer in ("nvidia", "mesa")]
+    monkeypatch.setattr(storagecard, "steamapps_dirs", lambda: [])
+    monkeypatch.setattr(storagecard, "is_running", lambda _: False)
+    asked = []
+    monkeypatch.setattr(
+        DiskSpacePanel, "_ask", lambda self, title, text: asked.append(text) or True
+    )
+    panel = _panel(tmp_path, ("g", {"backend": "wine"}))
+    try:
+        assert _wait(qapp, lambda: panel.report is not None)
+        legacy = next(row for row in panel.shader_rows if row.item.profile is None)
+        assert not legacy.button.isEnabled()
+        panel.categories["shader"].button.click()
+        assert _wait(qapp, lambda: panel.cleared_once)
+        assert "shared" not in asked[0] and shared.exists()
+        assert all(not folder.exists() for folder in owned)
     finally:
         panel.deleteLater()

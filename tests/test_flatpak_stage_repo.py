@@ -30,9 +30,8 @@ def test_finish_arguments_match_the_manifest(stage):
     assert argv[-1] == "root"
     for arg in manifest["finish-args"]:
         assert arg in argv
-    assert "--talk-name=org.freedesktop.Flatpak" in argv  # Nadare installs missing extensions
-    assert any(a.startswith("--extension=org.freedesktop.Platform.GL32=") for a in argv)
-    assert any(a.startswith("--extension=org.freedesktop.Platform.Compat.i386=") for a in argv)
+    assert "--talk-name=org.freedesktop.Flatpak" in argv
+    assert not any(a.startswith("--extension=") for a in argv)
 
 
 def test_the_runtime_provided_libraries_are_removed(stage):
@@ -69,7 +68,8 @@ def test_staging_keeps_symlinks_and_never_mirrors_flathub(stage, tmp_path, no_ic
     assert (
         out / "files" / "share" / "metainfo" / "io.github.frostlinuxdev.Nadare.metainfo.xml"
     ).is_file()
-    assert not (out / "files" / "lib" / "i386-linux-gnu" / "libc.so.6").exists()
+    assert not (out / "files/lib/i386-linux-gnu").exists()
+    assert not (out / "files/etc/ld.so.conf").exists()
 
 
 def test_the_desktop_entry_has_each_key_once(stage, tmp_path, no_icon_tools):

@@ -8,6 +8,7 @@ replaced with a fake, so no test touches the network.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -190,6 +191,43 @@ class TestSyncRecordsVersions:
 
 
 class TestGuiWiring:
+    def test_page_refreshes_old_answer_but_background_waits(self, tmp_path, monkeypatch):
+        from nadare.gui import workers
+
+        backend = _installed(tmp_path, {"manifest_file": str(_manifest_file(tmp_path))})
+        backend._write_version_file("1.0.0", "Arknights_EN")
+        backend._write_latest("1.0.0")
+        cache = backend._latest_path()
+        old = json.loads(cache.read_text())
+        old["checked_at"] = time.time() - (6 * 3600 - 60)
+        cache.write_text(json.dumps(old))
+        monkeypatch.setattr(workers, "create", lambda *a, **kw: backend)
+        config = backend.ctx.config
+        workers.BackendWorker(config, "ak", "check_update").run()
+        assert backend._read_latest() == old
+        old["checked_at"] = time.time() - 890
+        cache.write_text(json.dumps(old))
+        workers.BackendWorker(config, "ak", "check_update", payload="game_page").run()
+        assert backend._read_latest() == old
+        old["checked_at"] = time.time() - 901
+        cache.write_text(json.dumps(old))
+        workers.BackendWorker(config, "ak", "check_update", payload="game_page").run()
+        assert backend.status().data["update_available"] is True
+
+    def test_other_page_status_never_requests_a_check(self, tmp_path, qapp, monkeypatch):
+        window, config = self._window(tmp_path)
+        try:
+            config.data["check_updates"] = True
+            window._current_profile = "another"
+            monkeypatch.setattr(
+                window, "_maybe_start_check_update", lambda p: pytest.fail(p)
+            )
+            window._after_status("sample")
+        finally:
+            window.close()
+            window.deleteLater()
+            qapp.processEvents()
+
     def test_worker_dispatches_check_update(self, tmp_path, monkeypatch):
         from nadare.gui import workers
 
@@ -258,6 +296,8 @@ class TestGuiWiring:
     @staticmethod
     def _record_start(monkeypatch, window, seen):
         def start(profile, op, payload=None, silent=False):
+            if op == "check_update":
+                assert payload == "game_page"
             seen.append(op)
             return True
 
@@ -271,6 +311,10 @@ class TestGuiWiring:
             window._update_checked.clear()
             seen: list[str] = []
             self._record_start(monkeypatch, window, seen)
+            monkeypatch.setattr(
+                type(window), "_maybe_start_check_update",
+                type(window)._real_maybe_start_check_update,
+            )
             window._after_status("sample")
             assert "check_update" not in seen
         finally:
@@ -278,9 +322,11 @@ class TestGuiWiring:
             window.deleteLater()
             qapp.processEvents()
 
-    def test_main_window_requests_once_per_six_hours(self, tmp_path, qapp, monkeypatch):
+    @pytest.mark.parametrize("kind", ["stellasora-yostar", "stove-czn"])
+    def test_page_rechecks_after_fifteen_minutes(self, tmp_path, qapp, monkeypatch, kind):
         window, config = self._window(tmp_path)
         try:
+            config.profiles["sample"]["backend"] = kind
             config.data["check_updates"] = True
             window._current_profile = "sample"
             window._update_checked.clear()
@@ -292,8 +338,12 @@ class TestGuiWiring:
                 type(window)._real_maybe_start_check_update,
             )
             window._after_status("sample")
+            window._update_checked["sample"] = time.monotonic() - 890
             window._after_status("sample")
             assert seen.count("check_update") == 1
+            window._update_checked["sample"] = time.monotonic() - 901
+            window._after_status("sample")
+            assert seen.count("check_update") == 2
         finally:
             window.close()
             window.deleteLater()

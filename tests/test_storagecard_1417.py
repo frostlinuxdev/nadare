@@ -64,7 +64,7 @@ def test_scan_sizes_every_category_in_a_fake_home(tmp_path: Path) -> None:
     _backup(compatdata, "5019180.bak-pre-webview2", 40, age=2 * DAY)
     _backup(compatdata, "5019180.bak-pre-webview2-2", 60, age=DAY)
 
-    mesa = _dir(shadercache.mesa_dir(), files=1, size=11)
+    mesa = _dir(paths.shader_cache_dir() / "games/czn/mesa", files=1, size=11)
     vkd3d = _dir(shadercache.vkd3d_dir("czn"), files=1, size=5)
 
     report = storagecard.scan(
@@ -97,9 +97,9 @@ def test_scan_sizes_every_category_in_a_fake_home(tmp_path: Path) -> None:
     assert [b.newest for b in report.backups] == [False, True]
     assert sum(b.size for b in report.backups) == 40 + 60
     layers = {row.label: row for row in report.shaders}
-    assert layers["Mesa"].size == 11
+    assert layers["Mesa · CZN"].size == 11
     assert layers["VKD3D · CZN"].size == 5
-    assert layers["Mesa"].folders == (mesa,)
+    assert layers["Mesa · CZN"].folders == (mesa,)
     assert layers["VKD3D · CZN"].folders == (vkd3d,)
 
 
@@ -420,7 +420,7 @@ def test_review_newest_backup_uses_copy_time_not_source_mtime(tmp_path):
     assert not next(b for b in report.backups if b.path == old).newest
 
 
-def test_review_shared_mesa_rechecks_all_prefixes(tmp_path, monkeypatch):
+def test_shared_mesa_is_kept_when_a_game_starts(tmp_path, monkeypatch):
     prefix = tmp_path / "prefix"
     prefix.mkdir()
     mesa = _dir(shadercache.mesa_dir(), size=7)
@@ -457,3 +457,30 @@ def test_review_shader_scan_keeps_unknown_and_empty_caches(tmp_path, monkeypatch
     assert layers["mesa"].size is None
     assert layers["vkd3d:g"].size == 0
     assert layers["dxvk:g"].size is None, "a partial sum must not be shown as the total"
+
+@pytest.mark.parametrize("layer", ["mesa", "nvidia"])
+def test_driver_cache_clear_rechecks_running_game(tmp_path, monkeypatch, layer):
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    folder = _dir(paths.shader_cache_dir() / "games/g" / layer, size=17)
+    report = storagecard.scan({"g": {"prefix": str(prefix)}}, steamapps=[], running=lambda _: False)
+    row = next(row for row in report.shaders if row.key == f"{layer}:g")
+    assert row.size == 17 and row.profile == "g"
+    monkeypatch.setattr(storagecard, "is_running", lambda p: p == prefix)
+    assert storagecard.clear_shader(row).kept == [folder] and folder.exists()
+    monkeypatch.setattr(storagecard, "is_running", lambda _: False)
+    assert storagecard.clear_shader(row).freed == 17 and not folder.exists()
+
+
+def test_old_driver_caches_are_read_only():
+    folders = {
+        _dir(paths.cache_dir().parent / "nvidia/GLCache"),
+        _dir(paths.cache_dir() / "sandbox-cache/nvidia/GLCache"),
+        _dir(paths.shader_cache_dir() / "mesa"),
+    }
+    rows = storagecard.scan({}, steamapps=[]).shaders
+    assert {row.folders[0] for row in rows} == folders
+    for row in rows:
+        assert "shared, from before" in row.label and row.size == 10
+        assert storagecard.clear_shader(row).kept == list(row.folders)
+        assert row.folders[0].exists()

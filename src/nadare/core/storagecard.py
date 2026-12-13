@@ -9,7 +9,7 @@ Five kinds of data Nadare keeps that the player may want back:
   while that game runs;
 * old Steam prefix copies next to ``compatdata`` (``<appid>.bak-pre-*``), one row
   each, with the newest of an app id marked so the card can keep it by default;
-* the shader caches #1364 owns (shared Mesa, per-game VKD3D and DXVK);
+* per-game shader caches and read-only shared caches (#2465);
 * each launcher's embedded browser cache in a game's prefix (NIKKE's CEF, Snowbreak's
   CEF, WebView2 apps), only on request and never the profile's sign-in data.
 
@@ -75,7 +75,7 @@ WEB_PROFILE_MARKERS = (
 WEB_PROFILE_DEPTH = 5
 WEB_PROFILE_DIRS = 2000
 
-#: One game's VKD3D and DXVK caches together over this get a warning on its rows.
+#: One game's shader caches together over this get a warning on its rows.
 GAME_WARN_BYTES = 1024**3
 #: Every shader cache together over this, or over ``TOTAL_WARN_SHARE`` of the free
 #: space on Nadare's cache disk (whichever is smaller), get one warning line.
@@ -122,7 +122,7 @@ class Backup:
 
 @dataclass(frozen=True)
 class ShaderCache:
-    """One shader cache layer #1364 owns (Mesa, or a game's VKD3D or DXVK)."""
+    """A per-game shader cache or a read-only shared cache."""
 
     key: str
     label: str
@@ -136,6 +136,10 @@ class ShaderCache:
     warning: str = ""
     #: The measured size of each folder in ``folders`` (used to count shared ones once).
     folder_sizes: tuple[int | None, ...] = ()
+
+    @property
+    def read_only(self) -> bool:
+        return self.profile is None
 
 
 @dataclass(frozen=True)
@@ -541,33 +545,33 @@ def _shaders(profiles: Mapping[str, Any], probe: Callable[[Path], bool]) -> list
             busy[name] = True
 
     rows: list[ShaderCache] = []
-    mesa = shadercache.mesa_dir()
-    size = _cache_bytes(mesa) if _under_cache(mesa) else None
-    if _real_dir(mesa) and _under_cache(mesa):
+    shared = {
+        "mesa": ("Mesa (shared, from before)", shadercache.mesa_dir()),
+        **shadercache.shared_nvidia(paths.cache_dir().parent),
+    }
+    for key, (label, folder) in shared.items():
+        if not _under_cache(folder, paths.cache_dir().parent) or not _real_dir(folder):
+            continue
+        size = _cache_bytes(folder)
         rows.append(
             ShaderCache(
-                key="mesa",
-                label="Mesa",
-                profile=None,
-                folders=(mesa,),
-                size=size,
-                running=any(busy.values()),
-                prefixes=tuple(p for p in busy_prefixes.values() if p is not None),
-                folder_sizes=(size,),
+                key=key, label=label, profile=None, folders=(folder,),
+                size=size, running=False, folder_sizes=(size,),
             )
         )
 
     for name in sorted(prefixes):
         title = titles[name]
-        vkd3d = shadercache.vkd3d_dir(name)
-        size = _cache_bytes(vkd3d) if _under_cache(vkd3d) else None
-        if _real_dir(vkd3d) and _under_cache(vkd3d):
+        for layer, (_, folder) in shadercache.game_layers(name).items():
+            if not _under_cache(folder) or not _real_dir(folder):
+                continue
+            size = _cache_bytes(folder)
             rows.append(
                 ShaderCache(
-                    key=f"vkd3d:{name}",
-                    label=f"VKD3D · {title}",
+                    key=f"{layer.lower()}:{name}",
+                    label=f"{layer} · {title}",
                     profile=name,
-                    folders=(vkd3d,),
+                    folders=(folder,),
                     size=size,
                     running=busy.get(name, False),
                     prefix=busy_prefixes[name],
@@ -894,13 +898,14 @@ def clear_backup(entry: Backup) -> ClearResult:
     return result
 
 
-def _under_cache(path: Path) -> bool:
-    """``path`` is below Nadare's cache dir and none of its components is a link."""
+def _under_cache(path: Path, root: Path | None = None) -> bool:
+    """The path is below the cache root and none of its components is a link."""
+    root = root or paths.cache_dir()
     try:
-        relative = path.relative_to(paths.cache_dir())
+        relative = path.relative_to(root)
     except ValueError:
         return False
-    current = paths.cache_dir()
+    current = root
     if current.is_symlink():
         return False
     for part in relative.parts:
@@ -945,22 +950,21 @@ def _safe_shader(entry: ShaderCache, folder: Path) -> bool:
             return False
     except OSError:
         return False
-    if entry.key == "mesa":
-        return folder == shadercache.mesa_dir() and _under_cache(folder)
-    if entry.key.startswith("vkd3d:"):
-        name = entry.key.split(":", 1)[1]
-        try:
-            expected = shadercache.vkd3d_dir(name)
-        except ValueError:
-            return False
-        return folder == expected and _under_cache(folder)
+    if entry.profile is None:
+        return False
+    try:
+        for layer, (_, expected) in shadercache.game_layers(entry.profile).items():
+            if entry.key == f"{layer.lower()}:{entry.profile}":
+                return folder == expected and _under_cache(folder)
+    except ValueError:
+        return False
     if entry.key.startswith("dxvk:"):
         return entry.prefix is not None and _is_dxvk(folder, entry.prefix)
     return False
 
 
 def clear_shader(entry: ShaderCache) -> ClearResult:
-    """Delete the listed shader cache folders; never NVIDIA's host cache."""
+    """Clear a per-game shader cache. Old shared caches are read-only."""
     result = ClearResult()
     if entry.running or any(is_running(prefix) for prefix in entry.prefixes):
         for folder in entry.folders:

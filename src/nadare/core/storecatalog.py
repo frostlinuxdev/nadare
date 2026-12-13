@@ -26,21 +26,13 @@ from .directkinds import (
     tier_of,
 )
 
-CONTAINER_LABEL = "Android container"
-
-#: Older backends the Add Game wizard offers but ``directkinds`` does not list.
-_LEGACY_ROWS: tuple[tuple[str, str, str, str], ...] = (
-    ("stove-czn", "Chaos Zero Nightmare", DIRECT_LABEL, TIER_VERIFIED),
-    ("arknights-yostar", "Arknights", DIRECT_LABEL, TIER_VERIFIED),
-    ("stellasora-yostar", "Stella Sora", DIRECT_LABEL, TIER_VERIFIED),
-    ("hbr-yostar", "Heaven Burns Red", DIRECT_LABEL, TIER_EXPERIMENTAL),
-    (
-        "azurpromilia-jp-yostar",
-        "Azur Promilia (JP)",
-        DIRECT_LABEL,
-        TIER_EXPERIMENTAL,
-    ),
-    ("fgo-lepton", "Fate/Grand Order", CONTAINER_LABEL, TIER_EXPERIMENTAL),
+#: Older games use the same support tiers as the direct catalog.
+_LEGACY_ROWS = (
+    ("stove-czn", "Chaos Zero Nightmare"),
+    ("arknights-yostar", "Arknights"),
+    ("stellasora-yostar", "Stella Sora"),
+    ("hbr-yostar", "Heaven Burns Red"),
+    ("azurpromilia-jp-yostar", "Azur Promilia (JP)"),
 )
 
 
@@ -61,6 +53,7 @@ class StoreEntry:
     group: str = ""
     #: What this build is, shown in the version picker (``""`` for a game with one build).
     variant: str = ""
+    available: bool = True
 
 
 #: Builds of one game that the catalog lists separately: kind -> (game, what this build is).
@@ -85,7 +78,8 @@ def _catalog_rows() -> list[tuple[str, str, str, str]]:
             (kind, title, NATIVE_LABEL, tier_of(kind))
             for kind, title, *_ in NATIVE_WIZARD
         ),
-        *_LEGACY_ROWS,
+        *((kind, title, DIRECT_LABEL, tier_of(kind)) for kind, title in _LEGACY_ROWS),
+        ("fgo", "Fate/Grand Order", "Not available yet", TIER_EXPERIMENTAL),
         *(
             (game.kind, game.title, steamstore.DELIVERY_LABEL, TIER_VERIFIED)
             for game in steamstore.store_games()
@@ -96,11 +90,9 @@ def _catalog_rows() -> list[tuple[str, str, str, str]]:
 def unavailable_games() -> list[tuple[str, str]]:
     """Catalog kinds this build could not load, as ``(kind, title)`` pairs.
 
-    A kind the build leaves out on purpose is not a fault: optional backends and
-    games hidden by ``NADARE_HIDE_HOYO`` are ignored, as are builtins outside the
-    store catalog.
+    A kind the build leaves out on purpose is not a fault: hidden games are skipped.
     """
-    unavailable = set(backends.unavailable()) - backends.OPTIONAL_KINDS - HELD_BACK_KINDS
+    unavailable = set(backends.unavailable()) - HELD_BACK_KINDS
     unavailable -= gated_off_kinds()
     if not hoyo_visible():
         unavailable -= HOYO_KINDS
@@ -140,6 +132,7 @@ def entries(
         result.append(
             StoreEntry(
                 kind=kind,
+                available=kind != "fgo",
                 title=title,
                 tier=game_tier,
                 tier_help=steamstore.TIER_HELP

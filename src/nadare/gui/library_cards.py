@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core import gamefacts
-from ..core.backends import Status
+from ..core.backends import OLD_FGO, Status
 from ..core.directkinds import (
     DIRECT_KINDS,
     DIRECT_LABEL,
@@ -124,6 +124,7 @@ _FOCUS_RING = (
 
 #: Friendly descriptions for the internal backend kinds shown on cards and pages.
 _BACKEND_LABELS = {
+    OLD_FGO: "Unavailable",
     "stove-czn": "Windows game via Proton",
     # Launcher-free from the Yostar manifest by default, as the Store says (#1413, #1450).
     "arknights-yostar": DIRECT_LABEL,
@@ -133,7 +134,6 @@ _BACKEND_LABELS = {
     **dict.fromkeys(DIRECT_KINDS, DIRECT_LABEL),
     **dict.fromkeys(LAUNCHER_KINDS, LAUNCHER_LABEL),
     **dict.fromkeys(NATIVE_KINDS, NATIVE_LABEL),
-    "fgo-lepton": "Android container",
     **dict.fromkeys(RETIRED_KINDS, "Old launcher (retired)"),
     "wine": "Wine / Proton game",
     "steam": "Steam game",

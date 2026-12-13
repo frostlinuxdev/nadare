@@ -39,18 +39,19 @@ from typing import Any
 
 from . import diskspace, hpatch
 from . import download as download_module
-from .backends import BackendError
 from .events import Cancelled
 from .sophon import (
     _CHUNK_NAME_RE,
     _MAX_MANIFEST_BYTES,
     _MAX_MANIFEST_UNPACKED,
+    LDIFF_DIR,
     STATE_DIR,
     FileEntry,
     PatchSource,
     SophonError,
     SophonPackage,
     _check_state_storage,
+    _discard_diffs,
     _fetch_bytes,
     _read_fields,
     _safe_relative_path,
@@ -62,8 +63,6 @@ from .sophon import (
 
 log = logging.getLogger(__name__)
 
-#: Where the diff blobs wait while they are applied, inside the install's state folder.
-LDIFF_DIR = "ldiff"
 #: A new file with no old name is the slice itself in these modes; in mode 2 it is a patch
 #: from nothing.
 _COPY_MODES = (0, 1)
@@ -80,6 +79,7 @@ class _Slice:
     length: int
     old_name: str
     old_size: int
+    old_md5: str
 
 
 @dataclass(frozen=True)
@@ -114,6 +114,7 @@ def _parse_slice(data: bytes) -> _Slice:
         length=_int(values.get(7, 0), "diff length"),
         old_name=old_name,
         old_size=_int(values.get(9, 0), "old size"),
+        old_md5=_string(values.get(10, b""), "old file md5").lower(),
     )
     if found.offset + found.length > found.blob_size:
         raise SophonError(f"diff slice runs past the end of blob {blob}")
@@ -186,7 +187,12 @@ def _regular_size(root: Path, relative: str) -> int | None:
 
 
 def _plan(
-    root: Path, mode: int, files: dict[str, _PatchFile], work: Iterable[FileEntry], tag: str
+    root: Path,
+    mode: int,
+    files: dict[str, _PatchFile],
+    work: Iterable[FileEntry],
+    tag: str,
+    cancel: Any,
 ) -> list[_Work]:
     planned: list[_Work] = []
     for entry in work:
@@ -198,6 +204,9 @@ def _plan(
             continue
         if diff.old_name:
             if _regular_size(root, diff.old_name) != diff.old_size:
+                continue
+            old = _target_path(root, diff.old_name)
+            if diff.old_md5 and _file_md5(old, cancel) != diff.old_md5:
                 continue
         elif mode in _COPY_MODES:
             if diff.length != entry.size:
@@ -212,6 +221,36 @@ def _file_md5(path: Path, cancel: Any) -> str:
     return download_module.hash_file(path, ("md5",), cancel=cancel)["md5"]
 
 
+def _missing_blobs(
+    folder: Path, blobs: dict[str, tuple[int, str]], cancel: Any
+) -> tuple[dict[str, tuple[int, str]], int]:
+    """Keep verified blobs and resumable downloads. Return missing blobs and bytes."""
+    missing = blobs.copy()
+    partial: dict[str, int] = {}
+    for path in folder.iterdir():
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            path.unlink()
+            continue
+        if path.name in blobs:
+            size, digest = blobs[path.name]
+            if info.st_size == size and _file_md5(path, cancel) == digest:
+                del missing[path.name]
+                continue
+        # Let download() resume its own spans. Credit only the contiguous part,
+        # since a different range layout can require starting the spans over.
+        blob, marker, suffix = path.name.rpartition(".part")
+        if marker and blob in blobs:
+            if not suffix and info.st_size <= blobs[blob][0]:
+                partial[blob] = info.st_size
+                continue
+            if suffix.startswith(("-", ".ranges.")):
+                continue
+        path.unlink()
+    need = sum(size - partial.get(blob, 0) for blob, (size, _) in missing.items())
+    return missing, need
+
+
 def _fetch_blobs(
     pool: Any,
     source: PatchSource,
@@ -219,14 +258,13 @@ def _fetch_blobs(
     blobs: dict[str, tuple[int, str]],
     cancel: Any,
 ) -> set[str]:
-    """Download (or find already downloaded) each blob; the ids that check out."""
+    """Download missing blobs and return the ids that check out."""
     ready: set[str] = set()
     for blob, (size, digest) in blobs.items():
         dest = folder / blob
         try:
-            if not (dest.is_file() and dest.stat().st_size == size):
-                url = f"{source.diff_url}/{blob}{source.diff_suffix}"
-                download_module.download(url, dest, expected_size=size, cancel=cancel, pool=pool)
+            url = f"{source.diff_url}/{blob}{source.diff_suffix}"
+            download_module.download(url, dest, expected_size=size, cancel=cancel, pool=pool)
             if _file_md5(dest, cancel) == digest:
                 ready.add(blob)
                 continue
@@ -277,11 +315,50 @@ def _build(root: Path, item: _Work, mode: int, folder: Path, staged: Path, cance
             return
         else:
             old = None
-        hpatch.apply(old, piece, staged, new_md5=item.entry.md5, cancel=cancel)
+        hpatch.apply(
+            old,
+            piece,
+            staged,
+            new_md5=item.entry.md5,
+            expected_new_size=item.entry.size,
+            cancel=cancel,
+        )
         if staged.stat().st_size != item.entry.size:
             raise SophonError(f"patched {item.entry.path} is not the size the build says")
     finally:
         piece.unlink(missing_ok=True)
+
+
+def _phase_room(source: Any, items: list[_Work], missing: dict[str, tuple[int, str]]) -> int:
+    """Room past the blobs themselves: the range join or the staged outputs, whichever is larger."""
+    joins = (
+        download_module.join_room(f"{source.diff_url}/{blob}{source.diff_suffix}", size)
+        for blob, (size, _) in missing.items()
+    )
+    staging = sum(item.entry.size for item in items) + max(item.diff.length for item in items)
+    return max(staging, max(joins, default=0))
+
+
+def prepare(
+    pool: Any, pkg: SophonPackage, installed: str | None, root: Path, work: list[FileEntry],
+    cancel: Any = None,
+) -> tuple[Any, list[_Work]]:
+    """Resolve the diff list without downloading any blob, for a space estimate (#2375)."""
+    if pkg.patch is None or installed is None or not work:
+        return None, []
+    source = pkg.patch(installed)
+    if source is None:
+        return None, []
+    mode, files = _load(pool, source, cancel)
+    return source, _plan(root, mode, files, work, source.tag, cancel)
+
+
+def peak_bytes(source: Any, items: list[_Work]) -> int:
+    """Worst case of apply_patches' own check: every blob still to fetch (#2375)."""
+    if source is None or not items:
+        return 0
+    blobs = {item.diff.blob: (item.diff.blob_size, item.diff.blob_md5) for item in items}
+    return sum(size for size, _ in blobs.values()) + _phase_room(source, items, blobs)
 
 
 def apply_patches(
@@ -293,61 +370,65 @@ def apply_patches(
     *,
     cancel: Any = None,
     changed: threading.Event | None = None,
-    staging_paths: list[Path] | None = None,
-) -> set[str]:
-    """Update what it can of ``work`` from the diffs of the ``installed`` version.
-
-    Returns the paths now in place, each one checked against its size and md5. Everything else
-    (and everything, when the patch build cannot be had) is left as it was for the chunk path.
-    """
-    if pkg.patch is None or installed is None or not work:
-        return set()
-    try:
-        source = pkg.patch(installed)
-        if source is None:
-            return set()
-        mode, files = _load(pool, source, cancel)
-    except Cancelled:
-        raise
-    except Exception:  # noqa: BLE001 - no diffs is the safe answer
-        log.info("no diffs for %s from %s", pkg.name, installed, exc_info=True)
-        return set()
-    items = _plan(root, mode, files, work, source.tag)
-    if not items:
-        return set()
-
+) -> tuple[set[str], int]:
+    """Return verified placements and transferred blob bytes, leaving the rest to chunks."""
     _check_state_storage(root)
     folder = root / STATE_DIR / LDIFF_DIR
-    blobs = {item.diff.blob: (item.diff.blob_size, item.diff.blob_md5) for item in items}
-    need = sum(size for size, _ in blobs.values())
-    # Every new file may wait staged until its old copy has fed the others, and one slice at a
-    # time is cut out of its blob.
-    need += sum(item.entry.size for item in items)
-    need += max(item.diff.length for item in items)
-    try:
-        diskspace.check_space(folder, need)
-    except BackendError:
-        log.info("not enough space to update %s from diffs", pkg.name, exc_info=True)
-        return set()
-    (root / STATE_DIR).mkdir(exist_ok=True)
-    _check_state_storage(root)
-    folder.mkdir(exist_ok=True)
-    if folder.is_symlink() or not folder.is_dir():
+    if folder.is_symlink():
         raise SophonError(f"{STATE_DIR}/{LDIFF_DIR} is not a folder")
 
+    done: set[str] = set()
+    fetched = 0
+    keep = False
     try:
-        ready = _fetch_blobs(pool, source, folder, blobs, cancel)
+        if pkg.patch is None or installed is None or not work:
+            return done, 0
+        try:
+            source = pkg.patch(installed)
+            if source is None:
+                return done, 0
+            mode, files = _load(pool, source, cancel)
+            items = _plan(root, mode, files, work, source.tag, cancel)
+        except Cancelled:
+            raise
+        except Exception:  # noqa: BLE001 - no diffs is the safe answer
+            log.info("no diffs for %s from %s", pkg.name, installed, exc_info=True)
+            return done, 0
+        if not items:
+            return done, 0
+
+        _check_state_storage(root)
+        folder.mkdir(exist_ok=True)
+        if folder.is_symlink() or not folder.is_dir():
+            raise SophonError(f"{STATE_DIR}/{LDIFF_DIR} is not a folder")
+        blobs = {item.diff.blob: (item.diff.blob_size, item.diff.blob_md5) for item in items}
+        missing, need = _missing_blobs(folder, blobs, cancel)
+        # The range join and patch staging happen in different phases. Existing files
+        # and retained blobs already occupy space on the volume.
+        diskspace.check_space(folder, need + _phase_room(source, items, missing))
+
+        meter = download_module.current_transfer()
+        before = meter.bytes
+        try:
+            ready = blobs.keys() - missing.keys()
+            ready.update(_fetch_blobs(pool, source, folder, missing, cancel))
+        finally:
+            fetched = meter.bytes - before
         items = [item for item in items if item.diff.blob in ready]
-        done = _patch_all(root, items, mode, folder, cancel, changed, staging_paths)
+        _patch_all(root, items, mode, folder, cancel, changed, done)
     except Cancelled:
-        raise  # the blobs are reused by the retry
-    except BaseException:
-        shutil.rmtree(folder, ignore_errors=True)  # not left to fill the disk (#2260)
+        keep = True  # the retry can reuse completed blobs
         raise
-    shutil.rmtree(folder, ignore_errors=True)
+    except SophonError:
+        raise  # unsafe install or state path
+    except Exception:  # noqa: BLE001 - verified placements stand, chunks finish the rest
+        log.info("finishing %s with chunks", pkg.name, exc_info=True)
+    finally:
+        if not keep:
+            _discard_diffs(root)
     if done:
         log.info("%s: %d files updated from diffs", pkg.name, len(done))
-    return done
+    return done, fetched
 
 
 def _patch_all(
@@ -357,17 +438,19 @@ def _patch_all(
     folder: Path,
     cancel: Any,
     changed: threading.Event | None,
-    staging_paths: list[Path] | None,
-) -> set[str]:
+    done: set[str],
+) -> None:
     # An old file can feed another file's diff and be replaced itself: a new file is only moved
     # into place once no diff still to run reads the path it replaces.
     readers = Counter(item.diff.old_name for item in items if item.diff.old_name)
     waiting: dict[str, Path] = {}
-    done: set[str] = set()
 
     def place(path: str) -> None:
         target = _target_path(root, path)
-        staged = _target_path(root, path + ".nadare-new")
+        staged = waiting.pop(path)
+        _check_state_storage(root, staged)
+        if folder.is_symlink():
+            raise SophonError(f"{STATE_DIR}/{LDIFF_DIR} is not a folder")
         if target.is_file():
             shutil.copymode(target, staged)
         with open(staged, "r+b") as fh:
@@ -378,15 +461,15 @@ def _patch_all(
         os.replace(staged, target)
         done.add(path)
 
-    for item in items:
+    for index, item in enumerate(items):
         path = item.entry.path
         if cancel is not None:
             cancel.raise_if_cancelled()
         target = _target_path(root, path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        staged = _target_path(root, path + ".nadare-new")
-        if staging_paths is not None:
-            staging_paths.append(staged)
+        # Keep hpatch's random temporary outputs inside our private scratch directory.
+        # A retry can clean them without guessing ownership from names in the game tree.
+        staged = folder / f".{index}.nadare-new"
         try:
             _build(root, item, mode, folder, staged, cancel)
         except Cancelled:
@@ -399,8 +482,4 @@ def _patch_all(
         if item.diff.old_name:
             readers[item.diff.old_name] -= 1
         for ready_path in [p for p in waiting if readers[p] <= 0]:
-            del waiting[ready_path]
             place(ready_path)
-    for ready_path in waiting:  # every reader has run by now
-        place(ready_path)
-    return done

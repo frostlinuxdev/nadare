@@ -38,6 +38,10 @@ def voice_predownload(game_biz: str) -> staticmethod:
 class HoyoVoicesMixin:
     """A chosen set of voice packs, and the game's own list of them (#1946)."""
 
+    def _latest_variant(self) -> str:
+        """Keep the update estimate with the voice packs it includes."""
+        return "-".join(self.plan_kwargs().get("languages", hoyovoices.DEFAULT))
+
     def plan_kwargs(self) -> dict[str, Any]:
         """``{}`` for the default set, so plans and predownload receipts stay as before."""
         voices = hoyovoices.chosen(profile_setting(self.ctx.profile, hoyovoices.OPTION_KEY, None))

@@ -480,13 +480,11 @@ class OptionsMixin:
                     if option.kind == "runner"
                     else self._option_value(data, option.key)
                 )
-                if (
-                    option.key == "graphics_api"
-                    and graphicsapi.removed_note(kind, value) is not None
+                if option.key == "graphics_api" and (
+                    value == graphicsapi.AUTOMATIC or graphicsapi.removed_note(kind, value)
                 ):
-                    # A choice Nadare removed shows as Automatic instead of "(not recognised)"
-                    # (#2286); saving the page clears the stale value.
-                    value = graphicsapi.AUTOMATIC
+                    # Show the recommendation for legacy and retired choices (#2468, #2286).
+                    value = option.default
                 self._set_editor(option, editor, value, self._option_default(option, backend))
 
     def _refuse_broken_values(self, backend: str, runner_text: str, index: int) -> bool:

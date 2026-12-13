@@ -52,6 +52,7 @@ from ...core import sandbox as sandbox  # noqa: E402, F401
 from ...core import umu as umu_mod  # noqa: E402, F401
 from ...core.backends import (
     PREFIX_HELP,
+    UPDATE_CHECK_INTERVAL,
     BackendError,
     GameBackend,
     Option,
@@ -239,7 +240,7 @@ GAME_SUBDIR = gameversion.CZN_GAME_SUBDIR
 SERVICE = gameversion.CZN_SERVICE
 SHIELD_NAME = "ssr-stove-shield.exe"
 #: How old the cached published version may be before the background check asks again (#1480).
-PUBLISHED_CHECK_INTERVAL = 6 * 60 * 60
+PUBLISHED_CHECK_INTERVAL = UPDATE_CHECK_INTERVAL
 PUBLISHED_CACHE = "published-version.json"
 #: The WebView2 pipeline lives in :mod:`nadare.core.webview2` so every
 #: Wine-family backend shares one verifier and installer. Re-exported here
@@ -508,7 +509,7 @@ class CznBackend(
         if installed is None:
             return
         cached = self._read_published()
-        if cached is not None and 0 <= time.time() - cached[1] < PUBLISHED_CHECK_INTERVAL:
+        if cached is not None and self.ctx.published_version_fresh(cached[1]):
             return
         from . import update as czn_update
 
@@ -687,9 +688,9 @@ class CznBackend(
         prefixguard.require_owned(self.prefix())
         # Only this game's folder is restored, so another profile's game in the same prefix
         # would be left in the backup (#919).
-        from ...core.removal import _shared_with
+        from ...core.removal import shared_with
 
-        other = _shared_with(self.ctx.config.profiles, self.ctx.name, self.prefix().resolve())
+        other = shared_with(self.ctx.config.profiles, self.ctx.name, self.prefix().resolve())
         if other:
             raise BackendError(
                 f"refusing to rebuild {self.prefix()}: it is shared with profile {other!r}"

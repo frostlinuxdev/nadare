@@ -289,7 +289,7 @@ def ensure_launcher(
                 redirect_allowed=silverpalace.installer_host_allowed,
             )
 
-    cache = Path(data_dir) / "silverpalace"
+    cache = Path(data_dir)
     if emit is not None:
         emit(Event("step", "Downloading the Silver Palace launcher (one time)"))
     try:

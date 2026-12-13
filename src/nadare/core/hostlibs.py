@@ -128,6 +128,10 @@ def missing_32bit(run=subprocess.run) -> list[str] | None:  # noqa: ANN001
     "unknown", never a block.
     Never raises.
     """
+    from . import sandbox
+
+    if sandbox.in_flatpak():
+        return []
     for candidate in ("/usr/sbin/ldconfig", "/sbin/ldconfig", "/usr/bin/ldconfig", "ldconfig"):
         try:
             result = run(

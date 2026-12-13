@@ -22,7 +22,9 @@ def test_linked_prefix_keeps_busy_shader_caches(tmp_path, start_after_scan, expl
     dxvk.mkdir(parents=True)
     (dxvk / "shader.bin").write_bytes(b"dxvk")
     files = []
-    for folder in (shadercache.mesa_dir(), shadercache.vkd3d_dir("game")):
+    for folder in (
+        shadercache.mesa_dir("game"), shadercache.vkd3d_dir("game"), shadercache.nvidia_dir("game")
+    ):
         folder.mkdir(parents=True)
         file = folder / "shader.bin"
         file.write_bytes(b"shader")
@@ -35,7 +37,7 @@ def test_linked_prefix_keeps_busy_shader_caches(tmp_path, start_after_scan, expl
         assert all(file.read_bytes() == b"shader" for file in files)
         assert all(not result.removed for result in results)
         assert all(row.running == (not start_after_scan) for row in report.shaders)
-    assert {row.key for row in report.shaders} == {"mesa", "vkd3d:game"}
+    assert {row.key for row in report.shaders} == {"mesa:game", "vkd3d:game", "nvidia:game"}
     # The linked prefix is retained for busy checks, but never scanned for DXVK.
     assert all(storagecard.clear_shader(row).removed for row in idle.shaders)
 
@@ -130,7 +132,12 @@ def test_web_cache_requires_browser_marker_file(tmp_path, marker, after_scan):
 
 
 @pytest.mark.parametrize(
-    "key,layer", [("MESA_SHADER_CACHE_DIR", "Mesa"), ("VKD3D_SHADER_CACHE_PATH", "VKD3D")]
+    "key,layer",
+    [
+        ("MESA_SHADER_CACHE_DIR", "Mesa"),
+        ("VKD3D_SHADER_CACHE_PATH", "VKD3D"),
+        ("__GL_SHADER_DISK_CACHE_PATH", "NVIDIA"),
+    ],
 )
 def test_empty_shader_override_is_unknown_without_scanning_cwd(tmp_path, monkeypatch, key, layer):
     cwd = tmp_path / "cwd"

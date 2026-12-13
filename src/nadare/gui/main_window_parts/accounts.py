@@ -105,6 +105,33 @@ class AccountsMixin:
             self._sync_sandbox(profile)
             QMessageBox.critical(self, "Sandbox", f"Could not save config: {exc}")
 
+    def _sync_page_options(self, profile: str) -> None:
+        data = self.config.profiles.get(profile) or {}
+        options = core_backends.page_options(str(data.get("backend") or ""))
+        self.game.set_page_options(options, data)
+
+    def _on_page_option_toggled(self, key: str, enabled: bool) -> None:
+        profile = self._current_profile
+        data = self.config.profiles.get(profile)
+        if not data:
+            return
+        options = core_backends.page_options(str(data.get("backend") or ""))
+        option = next((item for item in options if item.key == key), None)
+        if option is None:
+            return
+        try:
+            # Settings holds the config lock and publishes the edit only after saving.
+            with self.config.edit_settings(profile) as draft:
+                assert draft.profile is not None
+                draft.profile[key] = enabled
+        except OSError as exc:
+            self._sync_page_options(profile)
+            QMessageBox.critical(
+                self,
+                i18n.tr(option.label),  # i18n: dynamic
+                i18n.tr("Could not save this choice: {error}", error=exc),
+            )
+
     def _sync_graphics_api(self, profile: str) -> None:
         """Show the page's Graphics API choice for ``profile`` as saved (#2219)."""
         data = self.config.profiles.get(profile) or {}

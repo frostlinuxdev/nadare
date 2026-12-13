@@ -22,12 +22,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from . import download, hosting, paths, process
 from .events import Cancel, Emitter, Event, emitter
-from .runners import _github_asset_host_allowed
+from .runners import github_asset_host_allowed
 
 #: Pinned release, verified against the published asset.
 UMU_VERSION = "1.4.4"
@@ -471,7 +472,7 @@ def ensure_managed(
             headers={"Accept": "application/octet-stream"},
             emit=emit,
             cancel=cancel,
-            redirect_allowed=_github_asset_host_allowed,
+            redirect_allowed=github_asset_host_allowed,
         )
     except (download.DownloadError, OSError) as exc:
         try:
@@ -577,15 +578,14 @@ def resolve(
     if existing is not None:
         return str(existing)
 
-    global _last_setup_error
     if allow_download and _bundled_archive() is not None:
         try:
             found = str(ensure_managed(emit=emit, cancel=cancel))
         except UmuError as exc:
             log.info("bundled umu could not be set up: %s", exc)
-            _last_setup_error = str(exc)
+            _setup.error = str(exc)
         else:
-            _last_setup_error = ""
+            _setup.error = ""
             return found
 
     found = system("umu-run")
@@ -599,21 +599,27 @@ def resolve(
         found = str(ensure_managed(emit=emit, cancel=cancel))
     except UmuError as exc:
         log.info("managed umu unavailable: %s", exc)
-        _last_setup_error = str(exc)
+        _setup.error = str(exc)
         return None
-    _last_setup_error = ""
+    _setup.error = ""
     return found
 
 
-#: Why the last :func:`resolve` could not set umu up ("" when it could).
-_last_setup_error = ""
+class _SetupState(threading.local):
+    #: Why this thread's last :func:`resolve` could not set umu up ("" when it could). Per
+    #: thread: a launch running beside this one must not clear or replace its reason
+    #: (#2322 architecture 9).
+    error = ""
+
+
+_setup = _SetupState()
 
 
 def unavailable_message() -> str:
     """:data:`UNAVAILABLE_HINT`, plus the reason the last setup gave (python3 missing, a folder
     that cannot be written...): the generic "check your internet" alone misled (stress u1)."""
-    if _last_setup_error:
-        return f"{UNAVAILABLE_HINT} ({_last_setup_error})"
+    if _setup.error:
+        return f"{UNAVAILABLE_HINT} ({_setup.error})"
     return UNAVAILABLE_HINT
 
 
@@ -657,7 +663,7 @@ def runtime_downloaded(executable: str | None = None) -> bool:
             roots = ([runtime_base() / "umu"] if uses_owned_runtime(executable)
                      else shared_runtime_roots())
             return any(_has_runtime(root) for root in roots)
-        return bool(userns._srt_bwrap_paths())
+        return bool(userns.srt_bwrap_paths())
     except Exception:  # noqa: BLE001 - unknown: say nothing rather than fail a launch
         return True
 

@@ -70,8 +70,9 @@ stay in memory.
   is ignored; if umu later replaces its runtime, delete
   `~/.local/state/nadare/sandbox-runtime.json` to record the new one. The Sandbox also binds a
   cache folder of its own
-  (`~/.cache/nadare/sandbox-cache`), which holds the shader caches: the shared Mesa cache at
-  `shader-cache/mesa` and each game's VKD3D cache at `shader-cache/games/<profile>/vkd3d`.
+  (`~/.cache/nadare/sandbox-cache`), where each game has its own `mesa`, `nvidia` and
+  `vkd3d` folders under `shader-cache/games/<profile>/`. By default Mesa uses up to 2 GiB per
+  game and NVIDIA up to 4 GiB. Disk space shows old shared caches and leaves them alone.
   DXVK's cache stays in the game's prefix (`drive_c/users/<user>/AppData/Local/dxvk`)
 - the display (X11 or Wayland) and sound (PulseAudio, PipeWire)
 - its own temporary folder (`/tmp`) and its own process list. Of the host's `/tmp` it gets

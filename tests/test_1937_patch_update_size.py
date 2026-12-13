@@ -149,3 +149,31 @@ def test_a_failed_patch_build_is_asked_once_per_plan():
         with pytest.raises((OSError, directdl.DirectError)):
             pkg.patch(name)
     assert len(calls) == 1
+
+
+def test_voice_change_refreshes_the_sophon_estimate_even_with_a_fresh_check(tmp_path, monkeypatch):
+    backend = _hsr(tmp_path)
+    _ledgers(
+        backend.install_dir(), f"hsr-{INSTALLED}", f"hsr-{INSTALLED}-audio-en-us",
+        f"hsr-{INSTALLED}-audio-ja-jp",
+    )
+    _offline(monkeypatch)
+    sizes = {"game": "5000000000", "en-us": "300000000", "ja-jp": "400000000"}
+    backend._load_manifest = lambda: hoyo.resolve(
+        "hkrpg_global", hsr_fetch(), post=FakePost(_reply(sizes)), **backend.plan_kwargs()
+    )
+    backend.refresh_published_version()
+    assert backend.status().data["update_download_bytes"] == 5_300_000_000
+    backend.ctx.profile["hoyo_voices"] = ["ja-jp"]
+    assert "update_download_bytes" not in backend.status().data
+    backend.refresh_published_version()
+    assert backend.status().data["update_download_bytes"] == 5_400_000_000
+
+
+def test_sophon_update_notice_labels_the_estimate(tmp_path, monkeypatch):
+    from nadare.core import gamefacts
+
+    backend = _hsr(tmp_path)
+    _ledgers(backend.install_dir(), f"hsr-{INSTALLED}", f"hsr-{INSTALLED}-audio-en-us")
+    data = _check(backend, _plan({"game": "5000000000", "en-us": "300000000"}), monkeypatch)
+    assert gamefacts.update_size_line(data) == "Estimated update download is 4.9 GiB."

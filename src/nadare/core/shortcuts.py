@@ -228,9 +228,13 @@ def _host_path(path: Path) -> Path:
 def desktop_dir() -> Path:
     """The user's Desktop directory (XDG when available, else ``~/Desktop``)."""
     flatpak = sandbox.in_flatpak()
-    tool = sandbox.host_which("xdg-user-dir") if flatpak else shutil.which("xdg-user-dir")
+    # Prefer the sandbox's XDG view. Some runtimes only have the tool on the host.
+    tool = shutil.which("xdg-user-dir")
+    use_host = flatpak and not tool
+    if use_host:
+        tool = sandbox.host_which("xdg-user-dir")
     if tool:
-        argv = sandbox.host_argv([tool, "DESKTOP"]) if flatpak else [tool, "DESKTOP"]
+        argv = sandbox.host_argv([tool, "DESKTOP"]) if use_host else [tool, "DESKTOP"]
         try:
             result = subprocess.run(
                 argv,
@@ -296,13 +300,19 @@ def install_desktop_entry(
     desktop_dir: str | os.PathLike[str] | None = None,
     argv: list[str] | None = None,
     profiles: Mapping[str, Mapping[str, Any]] | None = None,
+    menu: bool = True,
 ) -> list[Path]:
-    """Write ``nadare-<slug>.desktop`` to the menu (and optionally the desktop)."""
+    """Write ``nadare-<slug>.desktop`` to the menu (and optionally the desktop).
+
+    ``menu=False`` writes the desktop entry only (#2342); it needs ``desktop_dir``.
+    """
+    if not menu and desktop_dir is None:
+        raise ValueError("menu=False needs a desktop_dir")
     resolved = list(argv) if argv is not None else launcher_argv()
     _make_icon(profile, profiles)
     text = desktop_entry(profile, title, resolved, profiles=profiles)
     name = f"nadare-{slug(profile)}.desktop"
-    dirs = [_applications_dir(applications_dir)]
+    dirs = [_applications_dir(applications_dir)] if menu else []
     if desktop_dir is not None:
         dirs.append(Path(desktop_dir))
     for directory in dirs:
@@ -326,9 +336,10 @@ def install_desktop_entry(
         ):
             raise ShortcutError(f"{candidate} belongs to someone else; it was not replaced")
     written = []
-    menu = _applications_dir(applications_dir) / name
-    _atomic_write(menu, text, 0o644)
-    written.append(menu)
+    if menu:
+        menu_entry = _applications_dir(applications_dir) / name
+        _atomic_write(menu_entry, text, 0o644)
+        written.append(menu_entry)
     if desktop_dir is not None:
         desk = Path(desktop_dir) / name
         _atomic_write(desk, text, 0o755)
@@ -341,11 +352,20 @@ def remove_desktop_entries(
     *,
     applications_dir: str | os.PathLike[str] | None = None,
     desktop_dir: str | os.PathLike[str] | None = None,
+    menu: bool = True,
+    also_check: Path | None = None,
 ) -> list[Path]:
-    """Delete Nadare-owned entries for ``profile``; never touch foreign files."""
-    dirs = [_applications_dir(applications_dir)]
+    """Delete Nadare-owned entries for ``profile``; never touch foreign files.
+
+    ``menu=False`` removes from ``desktop_dir`` only (#2342). The game's icon goes only when no
+    entry is left in the app menu, ``desktop_dir`` or ``also_check`` (the desktop folder when
+    only the menu entry is removed), and none in Steam.
+    """
+    dirs = [_applications_dir(applications_dir)] if menu else []
     if desktop_dir is not None:
         dirs.append(Path(desktop_dir))
+    still = [_applications_dir(applications_dir)]
+    still += [Path(d) for d in (desktop_dir, also_check) if d is not None]
     removed: list[Path] = []
     for directory in dirs:
         if not directory.is_dir():
@@ -358,7 +378,7 @@ def remove_desktop_entries(
             except FileNotFoundError:
                 continue
             removed.append(path)
-    if removed and not any(owner == profile for _, owner in _entries_in(dirs)):
+    if removed and not any(owner == profile for _, owner in _entries_in(still)):
         if not _in_steam(profile):
             gameicons.remove(profile)
     return removed

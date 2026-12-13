@@ -229,7 +229,9 @@ class TestBuildLaunch:
         monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: True)
         backend = _backend(tmp_path, {"prefix": str(prefix), "runner": "MyProton"})
         argv, env, target = backend.build_launch()
+        # No game id: protonfixes would guess one from the prefix path, so plain run (#2380).
         assert argv == [str(proton / "proton"), "run", str(exe)]
+        assert "UMU_ID" not in env
         assert env["STEAM_COMPAT_DATA_PATH"] == str(prefix)
         assert (prefix / "pfx").is_symlink()
         assert target == exe

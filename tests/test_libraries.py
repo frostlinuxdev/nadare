@@ -289,7 +289,7 @@ def test_scan_of_a_missing_library_finds_nothing(env):
 def test_adopt_makes_a_profile_with_the_game_folders(env):
     cfg, home = env
     lib = home / "Games"
-    game_dir = _library_game(lib)
+    game_dir = _library_game(lib, install_id=libraries.install_id(cfg))
     (found,), _ = libraries.scan(cfg, lib)
     name = libraries.adopt(cfg, found)
     assert name == "bd2"
@@ -611,7 +611,7 @@ def test_adopting_a_guess_owns_nothing(env):
     (found,) = libraries.find_unmarked(cfg, home / "Games", [SPEC])
     prof = cfg.profiles[libraries.adopt(cfg, found)]
     assert "owned_trees" not in prof
-    assert prof["owned_dirs"] == [str(found.game_dir)]
+    assert not prof.get("owned_dirs")
 
 
 def test_reusable_folder_in_a_library(env):
@@ -740,6 +740,7 @@ def test_an_adopted_default_library_game_keeps_its_folder_name_and_can_be_delete
                 "title": "Brown Dust 2",
                 "install": "install",
                 "made_by_nadare": ["install"],
+                "install_id": libraries.install_id(cfg),
             }
         )
     )
@@ -789,6 +790,7 @@ def test_an_adopted_default_library_game_gets_its_manifest_back(env):
         "title": "Brown Dust 2",
         "install": "install",
         "made_by_nadare": ["install"],
+        "install_id": libraries.install_id(cfg),
     }
     (old / libraries.MANIFEST_NAME).write_text(json.dumps(manifest))
     found, _notes = libraries.scan(cfg, libraries.default_root())
@@ -798,3 +800,191 @@ def test_an_adopted_default_library_game_gets_its_manifest_back(env):
     assert libraries.read_manifest(old) is not None
     assert libraries.read_manifest(old).kind == KIND
     assert name == "brown-dust-2"
+
+
+def _program(folder, exe="BrownDust II.exe"):
+    target = folder / exe
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"MZ")
+    return target
+
+
+def test_bounded_catalog_walk(env, monkeypatch):
+    cfg, home = env
+    lib = home / "Games"
+    _program(lib / "a/b/c/d/e/f/g/h")
+    _program(home / "elsewhere")
+    (lib / "outside").symlink_to(home / "elsewhere")
+    (lib / "loop").symlink_to(lib)
+    (lib / "BrownDust II.exe").symlink_to(home / "elsewhere/BrownDust II.exe")
+    _program(lib / "blocked")
+
+    original = os.scandir
+
+    def limited(path):
+        if str(path) == str(lib / "blocked"):
+            raise PermissionError
+        return original(path)
+
+    monkeypatch.setattr("os.scandir", limited)
+    assert not libraries.find_unmarked(cfg, lib, [SPEC])
+    _program(lib / "publisher/games/BD2", "browndust II.EXE")
+    (game,) = libraries.find_unmarked(cfg, lib, [SPEC])
+    assert game.install_dir == lib / "publisher/games/BD2"
+
+
+def test_layout_requires_the_relative_executable(env):
+    cfg, home = env
+    lib = home / "Games"
+    exe = "Game/Binaries/Win64/Game.exe"
+    spec = libraries.GameSpec("direct-snowbreak", "Snowbreak", (exe,))
+    _program(lib / "Fake", "Game.exe")
+    _program(home / "outside", exe)
+    (lib / "Fake/Game").symlink_to(home / "outside/Game")
+    assert not libraries.find_unmarked(cfg, lib, [spec])
+    _program(lib / "Fake/GameData/Win64", "Game.exe")
+    (lib / "Fake/Game").unlink()
+    (lib / "Fake/Game").mkdir()
+    (lib / "Fake/Game/Binaries").symlink_to(lib / "Fake/GameData")
+    assert not libraries.find_unmarked(cfg, lib, [spec])
+    _program(lib / "Snowbreak", exe)
+    (game,) = libraries.find_unmarked(cfg, lib, [spec])
+    assert game.install_dir == lib / "Snowbreak"
+
+
+def test_prefix_and_windows_boundary(env):
+    cfg, home = env
+    lib = home / "Games"
+    prefix = lib / "Heroic/Prefixes/BD2/pfx"
+    drive = prefix / "drive_c"
+    _program(drive / "Windows/system32")
+    (drive / "dosdevices").symlink_to(home)
+    assert not libraries.find_unmarked(cfg, lib, [SPEC])
+    install = drive / "Program Files/Publisher/Brown Dust II"
+    _program(install)
+    (game,) = libraries.find_unmarked(cfg, lib, [SPEC])
+    assert (game.install_dir, game.prefix) == (install, prefix)
+    (drive / "Windows").rename(drive / "empty")
+    (drive / "empty/system32/BrownDust II.exe").unlink()
+    (game,) = libraries.find_unmarked(cfg, lib, [SPEC])
+    assert game.prefix is None and game.install_dir == install
+
+
+def test_steam_library_uses_verified_app_id(env):
+    cfg, home = env
+    apps = home / "SteamLibrary/steamapps"
+    _program(apps / "common/BlueArchive", "BlueArchive.exe")
+    (apps / "appmanifest_3557620.acf").write_text('"installdir" "BlueArchive"')
+    (apps / "appmanifest_5019180.acf").write_text('"installdir" "../outside"')
+    _program(apps / "outside", "other.exe")
+    (game,) = libraries.find_unmarked(cfg, apps.parent, [SPEC])
+    assert game.game_dir == apps / "common/BlueArchive"
+    profile = cfg.profiles[libraries.adopt(cfg, game)]
+    assert profile["backend"] == "steam" and profile["steam_app_id"] == "3557620"
+    assert not profile.get("owned_dirs")
+    assert not libraries.find_unmarked(cfg, apps.parent, [SPEC])
+
+
+def test_import_version_and_copy_rank(env, tmp_path):
+    from _backend_helpers import make_context
+
+    from nadare.backends.direct import StarRailBackend
+    from nadare.backends.direct_games import EndfieldBackend
+
+    cfg, home = env
+    lib = home / "Games"
+    spec = libraries.GameSpec("direct-hsr", "Honkai", ("StarRail.exe",))
+    for name, version in (("A", "2.1"), ("B", "2.10"), ("C", "3.0")):
+        _program(lib / name, "StarRail.exe")
+        (lib / name / "config.ini").write_text(f"[general]\ngame_version={version}\n")
+    (lib / "A/.nadare-version.json").write_text('{"version":"2.9"}')
+    (lib / "C/.nadare-install-incomplete").touch()
+    (game,) = libraries.find_unmarked(cfg, lib, [spec])
+    assert game.install_dir == lib / "B" and game.version == "2.10"
+    profile = cfg.profiles[libraries.adopt(cfg, game)]
+    assert profile["install_dir"] == str(lib / "B")
+    backend = StarRailBackend(make_context(tmp_path, spec.kind, profile))
+    assert backend._installed_version() == "2.10"
+    assert not (lib / "B/.nadare-version.json").exists()
+
+    # The first update plan gets a version to request a patch from, without a download.
+    spec = libraries.GameSpec("direct-endfield", "Endfield", ("Endfield.exe",))
+    _program(lib / "D", "Endfield.exe")
+    (lib / "D/.nadare-version.json").write_text('{"version":"1.2.0"}')
+    (game,) = libraries.find_unmarked(cfg, lib, [spec])
+    profile = cfg.profiles[libraries.adopt(cfg, game)]
+    backend = EndfieldBackend(make_context(tmp_path, spec.kind, profile))
+    assert backend.plan_kwargs() == {"installed_version": "1.2.0"}
+
+
+def test_library_base_and_manifest_links_are_skipped(env):
+    cfg, home = env
+    lib = home / "Games"
+    lib.mkdir()
+    outside = _library_game(home / "elsewhere")
+    (lib / "Nadare").symlink_to(outside.parent)
+    assert libraries.scan(cfg, lib)[0] == []
+    (lib / "Nadare").unlink()
+    game = _library_game(lib)
+    (game / "install").rename(game / "actual")
+    (game / "install").symlink_to("actual")
+    assert libraries.scan(cfg, lib)[0] == []
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_foreign_adoption_only_forgets(env, tmp_path, legacy):
+    from nadare.core import removal
+
+    cfg, home = env
+    game = _library_game(home / "Games", **({} if legacy else {"install_id": "foreign"}))
+    cfg.data["install_id"] = "local"
+    marker = game / libraries.MANIFEST_NAME
+    original = marker.read_bytes()
+    (found,), _ = libraries.scan(cfg, home / "Games")
+    name = libraries.adopt(cfg, found)
+    libraries.backfill(cfg)
+    assert not cfg.profiles[name].get("owned_dirs")
+    assert not cfg.profiles[name].get("owned_trees")
+    assert not any(t.safe for t in removal.removable_trees(cfg, name))
+    removal.remove_game(cfg, name, delete_data=True, applications_dir=tmp_path / "apps")
+    assert name not in cfg.profiles
+    assert marker.read_bytes() == original and (game / "install/game.exe").exists()
+
+
+def test_default_foreign_game_survives_delete_data(env, tmp_path):
+    from nadare.core import removal
+
+    cfg, _ = env
+    root = libraries.default_root()
+    folder = root / "bd2"
+    program = _program(folder / "install")
+    (folder / "prefix/drive_c").mkdir(parents=True)
+    marker = folder / libraries.MANIFEST_NAME
+    marker.write_text(json.dumps({
+        "schema": 1, "backend": KIND, "title": SPEC.title, "install": "install",
+        "prefix": "prefix", "made_by_nadare": ["install", "prefix"],
+    }))
+    (found,), _ = libraries.scan(cfg, root)
+    name = libraries.adopt(cfg, found)
+    libraries.backfill(cfg)
+    assert not any(t.safe for t in removal.removable_trees(cfg, name))
+    removal.remove_game(cfg, name, delete_data=True, applications_dir=tmp_path / "apps")
+    assert program.exists() and marker.exists()
+
+
+def test_replaced_root_and_old_install_depth(env):
+    cfg, home = env
+    lib = home / "Games"
+    install = lib / "Nadare/Nadare/BD2/install"
+    _program(install / "bin/win64")
+    _library_game(lib)
+    libraries.add_library(cfg, lib)
+    lib.rename(home / "elsewhere")
+    lib.symlink_to(home / "elsewhere")
+    assert not libraries.scan(cfg, lib)[0]
+    assert not libraries.find_unmarked(cfg, lib, [SPEC])
+    assert (home / "elsewhere") not in libraries.library_roots(cfg)
+    lib.unlink()
+    (home / "elsewhere").rename(lib)
+    (game,) = libraries.find_unmarked(cfg, lib, [SPEC])
+    assert game.install_dir == install

@@ -3,8 +3,8 @@
 
 The run log header records the profile's chosen Graphics API key and the switch it adds (or the
 switch the player's own Launch arguments force) across every launch path: direct exe, publisher
-launcher, Proton/umu and plain Wine. Automatic stays ``auto``; games without a Graphics API choice
-show nothing new.
+launcher, Proton/umu and plain Wine. Defaults name the recommendation. Games without a Graphics
+API choice show nothing new.
 """
 
 from __future__ import annotations
@@ -116,19 +116,19 @@ def test_describe_launch_formats_explicit_choice_and_switch(kind, choice, expect
 
 
 
-def test_a_saved_stella_sora_dx12_choice_is_logged_as_automatic():
-    """#2286 took DirectX 12 off Stella Sora: an old saved choice starts as Automatic."""
-    assert graphicsapi.describe_launch("stellasora-yostar", "dx12") == ("auto", "auto")
+def test_a_saved_stella_sora_dx12_choice_is_logged_as_dx11():
+    """#2286 took DirectX 12 off Stella Sora: an old saved choice starts without an API switch."""
+    assert graphicsapi.describe_launch("stellasora-yostar", "dx12") == ("dx11", "dx11")
 
 @pytest.mark.parametrize("saved", [None, "", "auto", "dx9", 7])
-def test_describe_launch_keeps_automatic_as_auto(saved):
-    assert graphicsapi.describe_launch("direct-pgr", saved) == ("auto", "auto")
+def test_describe_launch_names_the_recommendation(saved):
+    assert graphicsapi.describe_launch("direct-pgr", saved) == ("dx11", "dx11")
 
 
 def test_describe_launch_reports_launch_args_override_over_auto():
     assert graphicsapi.describe_launch("direct-pgr", "auto", ("-popupwindow", "-force-d3d12")) == (
         "dx12",
-        "auto (launch args force dx12)",
+        "dx11 (launch args force dx12)",
     )
 
 
@@ -142,7 +142,7 @@ def test_describe_launch_reports_launch_args_override_over_profile_choice():
 def test_describe_launch_uses_last_matching_switch_in_launch_args():
     assert graphicsapi.describe_launch("direct-wuwa", "auto", ("-dx11", "-dx12")) == (
         "dx12",
-        "auto (launch args force dx12)",
+        "dx12 (launch args force dx12)",
     )
 
 
@@ -190,11 +190,11 @@ def test_direct_launch_header_records_launch_args_override(tmp_path: Path, monke
 
     assert backend.launch() == 0
     header = _header_lines(events)[0]
-    assert "graphics_api: auto (launch args force dx12)" in header
+    assert "graphics_api: dx11 (launch args force dx12)" in header
     assert "requested auto" in header  # the renderer setting, not the API
 
 
-def test_direct_launch_header_keeps_automatic_as_auto(tmp_path: Path, monkeypatch):
+def test_direct_launch_header_names_the_recommendation(tmp_path: Path, monkeypatch):
     events = []
     ctx = _make_ctx(
         tmp_path,
@@ -210,7 +210,7 @@ def test_direct_launch_header_keeps_automatic_as_auto(tmp_path: Path, monkeypatc
 
     assert backend.launch() == 0
     header = _header_lines(events)[0]
-    assert "graphics_api: auto" in header
+    assert "graphics_api: dx11" in header
     assert "requested auto" in header
 
 
@@ -260,7 +260,7 @@ def test_launcher_launch_header_records_launch_args_override(tmp_path: Path, mon
 
     assert backend.launch() == 0
     header = _header_lines(events)[0]
-    assert "graphics_api: auto (launch args force dx12)" in header
+    assert "graphics_api: dx11 (launch args force dx12)" in header
     assert "requested auto" in header  # the renderer setting, not the API
 
 

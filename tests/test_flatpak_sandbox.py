@@ -145,10 +145,11 @@ def test_owned_shader_paths_reach_the_flatpak_child(layout, monkeypatch):
     cache = Path(entries["XDG_CACHE_HOME"])
     assert entries["MESA_SHADER_CACHE_MAX_SIZE"] == "2G"
     assert f"--sandbox-expose-path={cache.resolve()}" in _spawn_args(argv)
-    for key in ("MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH"):
+    for key in ("MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH", "__GL_SHADER_DISK_CACHE_PATH"):
         folder = Path(entries[key])
         assert entries[key] == layout["env"][key]
         assert folder.is_absolute() and folder.is_dir() and folder.is_relative_to(cache)
+        assert folder.parent == cache / "shader-cache/games/My Game"
 
 
 def test_a_missing_folder_is_skipped_not_fatal(layout):

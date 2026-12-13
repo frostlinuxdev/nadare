@@ -1,15 +1,8 @@
 # Account safety — design brief
 
-Status: **CZN (section 1) implemented 2026-10-12; FGO (section 2) still a brief.**
-The section 4 tests for secrets/events/CZN are in place. Written 2026-10-12 as a
-test-first task list for the next implementation pass. It builds on the account rules already in lepton-fgo
-(`lepton/account-notice.txt`, `lepton-fgo backup`).
-
 Guiding rule: **anything that lets someone become you in the game is a
-credential.** For CZN that is the STOVE refresh token. For FGO it is the game's
-app data, which holds the login.
-Both get the same treatment: minimum kept, never in plaintext we control, never
-in logs, events or bug reports.
+credential.** For CZN that includes the STOVE refresh token. Keep the minimum
+required and exclude it from logs, events and bug reports.
 
 ---
 
@@ -56,38 +49,12 @@ older refresh chain (`44010`). Before launch, if another client (official STOVE,
 another launcher, a second Nadare profile on the same account) is detected or the refresh
 returns `44010`, stop and explain instead of retrying.
 
-## 2. FGO (lepton-fgo)
-
-FGO's game data on disk is sensitive: treat the whole FGO app-data area like a
-credential.
-
-Rules for Nadare:
-
-1. **First-run account notice** when an FGO profile is created: show lepton's
-   `account-notice.txt` text (link an Aniplex Online account where available,
-   otherwise save a transfer number) and require an acknowledgement checkbox
-   before the first launch. Store only that it was acknowledged.
-2. **Automatic encrypted backup before update / repair / uninstall**, via
-   `lepton-fgo backup <ctx>` (always encrypted). Failure aborts the operation
-   (user can override). Never produce a plaintext copy, never in `/tmp`.
-3. **Integrity check around update/repair**: if the game data changed when it
-   should not have, stop and warn; never overwrite or prune the last good
-   backup in that case.
-4. **No export/import or "copy to another install" feature.** Backups restore
-   only into the context they came from. Moving devices uses the game's own
-   transfer number or account linking.
-5. **Bug reports / log export** exclude the FGO data area; the log masker
-   masks paths under it.
-6. **Protection at rest** (encryption while the game is not running, an access
-   warning) is planned in lepton-fgo; the launcher only calls it.
-
-## 3. Both games
+## General precautions
 
 - README + first-run screen: unofficial, may be against the game's terms,
   ban risk exists, do not use an account you cannot afford to lose.
 - `SECURITY.md`: what to do if an account may be compromised (CZN: log in
-  again to invalidate the old session chain, change password; FGO: contact
-  support, re-secure with the game's own transfer/linking options).
+  again to invalidate the old session chain and change your password).
 
 ### Netmarble (Mongil: Star Dive)
 
@@ -159,7 +126,4 @@ step when the game's launcher was involved.
   not running). The host-only credential handoff stays in
   `$XDG_RUNTIME_DIR/nadare/<profile>/`.
 - `events`: no emitted event contains a token value (inject a sentinel token).
-- `fgo`: update/repair calls backup first and aborts on backup failure;
-  unexpected data change → warning + last backup protected; acknowledgement
-  gate blocks first launch.
-- `logging`: masking covers tokens and FGO data paths.
+- `logging` checks masking.

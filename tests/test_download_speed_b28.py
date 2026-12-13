@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
+from _timing import scaled
 
 from nadare.core import crc64
 from nadare.core import directdl as dd
@@ -222,7 +223,8 @@ def test_ranges_cancel_keeps_finished_parts(tmp_path, monkeypatch):
         before = len(s["requests"])
         dl.download(s["url"] + "/file", target, expected_size=len(data), range_workers=4)
         new = s["requests"][before:]
-        assert not any(r == f"bytes=0-{len(data) // 4 - 1}" for _, r in new)
+        first = len(data) // dl.range_spans(4) - 1
+        assert not any(r == f"bytes=0-{first}" for _, r in new)
     assert target.read_bytes() == data
     assert not list(tmp_path.glob("file.part-*"))
 
@@ -250,8 +252,10 @@ def test_global_limit_eight_workers_and_live_change(tmp_path, record_property):
                 time.sleep(0.2)
                 start = time.monotonic()
                 limiter.set_limit(0)
-                future.result(timeout=2)
-                assert time.monotonic() - start < 2
+                # Lifting the limit must reach the running download: still held at 0.01 MB/s,
+                # the 1.9 MB file would take minutes. Scaled for a loaded runner.
+                future.result(timeout=min(scaled(2), 10))
+                assert time.monotonic() - start < min(scaled(2), 10)
         finally:
             limiter.set_limit(0)
     assert all((tmp_path / str(i)).read_bytes() == data for i in range(8))
@@ -290,6 +294,7 @@ def test_settings_limit_persisted_and_live(tmp_path):
 
     app = QApplication.instance() or QApplication([])
     config = Config.load(tmp_path / "config.json")
+    config.use_download_budget()  # what the app does at start (#2322)
     page = SettingsPage()
     page.load_app_only(config)
     assert page.download_speed_limit.value() == 0
@@ -426,6 +431,7 @@ def test_speed_control_next_to_workers(tmp_path):
 
     app = QApplication.instance() or QApplication([])
     config = Config.load(tmp_path / "config.json")
+    config.use_download_budget()  # what the app does at start (#2322)
     config.add_profile("game", backend="direct-snowbreak")
     page = SettingsPage()
     page.load(config, "game")
@@ -511,6 +517,7 @@ def test_czn_passes_shared_budget_to_child(tmp_path):
     from nadare.core.config import Config
 
     config = Config.load(tmp_path / "config.json")
+    config.use_download_budget()  # what the app does at start (#2322)
     seen = []
     backend = type(
         "Backend",
