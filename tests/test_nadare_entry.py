@@ -47,6 +47,29 @@ def test_gui_path_sets_up_tls_trust(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == [1]
 
 
+def test_gui_path_installs_qt_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The packaged GUI starts without run_cli, so it must register the Qt hooks itself (#2449)."""
+    import nadare.gui as gui
+    import nadare.qtbridge as qtbridge
+    from nadare.core import imagecodec, inhibit
+
+    class Stop(Exception):
+        pass
+
+    def stop():
+        raise Stop
+
+    monkeypatch.setattr(qtbridge, "_installed", False)
+    monkeypatch.setattr(imagecodec, "_codec", None)
+    monkeypatch.setattr(inhibit, "_providers", [])
+    monkeypatch.setattr(gui, "_application", stop)
+    entry = _load()
+    with pytest.raises(Stop):
+        entry._run_gui()
+    assert imagecodec.current() is not None
+    assert inhibit._providers
+
+
 def test_cli_path_sets_up_tls_trust(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     from nadare import app
     from nadare.core import tls

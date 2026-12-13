@@ -12,7 +12,7 @@ import inspect
 
 import pytest
 
-from nadare.core import mangohud
+from nadare.core import autoupdate, mangohud
 from nadare.core.backends import OPTION_KINDS, Option, get, kinds
 
 
@@ -39,6 +39,8 @@ def test_every_registered_backend_declares_unique_real_options() -> None:
         # The per-game MangoHud option is read in core, by apply_env, which every Wine
         # launch path calls (#1848).
         source += inspect.getsource(mangohud)
+        # The auto-update option is read in core, by autoupdate.enabled (#2375).
+        source += inspect.getsource(autoupdate)
         for option in options:
             assert option.kind in OPTION_KINDS
             assert option.key in source, f"{kind}: {option.key!r} is not a real key"
@@ -49,7 +51,6 @@ def test_every_registered_backend_declares_unique_real_options() -> None:
 def test_expected_backends_are_covered() -> None:
     for kind in (
         "stove-czn",
-        "fgo-lepton",
         "arknights-yostar",
         "stellasora-yostar",
         "wine",

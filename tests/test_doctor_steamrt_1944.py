@@ -30,7 +30,7 @@ def test_it_finds_the_tool_next_to_the_runtime_the_sandbox_already_uses(
     tmp_path, monkeypatch
 ):
     _build, bwrap, tool = _runtime(tmp_path)
-    monkeypatch.setattr(userns, "_srt_bwrap_paths", lambda: [str(bwrap)])
+    monkeypatch.setattr(userns, "srt_bwrap_paths", lambda: [str(bwrap)])
     assert steamrt.find_tool() == tool
 
 
@@ -47,7 +47,7 @@ def test_the_runtime_layouts_that_carry_the_tool_are_all_searched(
     tmp_path, monkeypatch, relative
 ):
     _build, bwrap, tool = _runtime(tmp_path, relative)
-    monkeypatch.setattr(userns, "_srt_bwrap_paths", lambda: [str(bwrap)])
+    monkeypatch.setattr(userns, "srt_bwrap_paths", lambda: [str(bwrap)])
     assert steamrt.find_tool() == tool
 
 
@@ -59,21 +59,21 @@ def test_the_host_side_copy_is_preferred_over_the_containers(tmp_path, monkeypat
     host.parent.mkdir(parents=True)
     host.write_text("#!/bin/sh\n")
     host.chmod(0o755)
-    monkeypatch.setattr(userns, "_srt_bwrap_paths", lambda: [str(bwrap)])
+    monkeypatch.setattr(userns, "srt_bwrap_paths", lambda: [str(bwrap)])
     assert steamrt.find_tool() == host
 
 
 def test_a_runtime_without_the_tool_reports_why(tmp_path, monkeypatch):
     _build, bwrap, _tool = _runtime(tmp_path)
     _tool.unlink()
-    monkeypatch.setattr(userns, "_srt_bwrap_paths", lambda: [str(bwrap)])
+    monkeypatch.setattr(userns, "srt_bwrap_paths", lambda: [str(bwrap)])
     with pytest.raises(steamrt.Skipped) as exc:
         steamrt.save_report(tmp_path / "logs", run=lambda *a, **k: None)
     assert "no steam-runtime-system-info" in str(exc.value)
 
 
 def test_no_runtime_at_all_reports_why(tmp_path, monkeypatch):
-    monkeypatch.setattr(userns, "_srt_bwrap_paths", list)
+    monkeypatch.setattr(userns, "srt_bwrap_paths", list)
     with pytest.raises(steamrt.Skipped) as exc:
         steamrt.save_report(tmp_path / "logs", run=lambda *a, **k: None)
     assert "no Steam Runtime" in str(exc.value)
@@ -81,7 +81,7 @@ def test_no_runtime_at_all_reports_why(tmp_path, monkeypatch):
 
 def test_it_runs_verbose_with_a_timeout_and_writes_the_output(tmp_path, monkeypatch):
     _build, bwrap, tool = _runtime(tmp_path)
-    monkeypatch.setattr(userns, "_srt_bwrap_paths", lambda: [str(bwrap)])
+    monkeypatch.setattr(userns, "srt_bwrap_paths", lambda: [str(bwrap)])
     seen: dict[str, object] = {}
 
     def run(argv, **kwargs):
@@ -99,7 +99,7 @@ def test_it_runs_verbose_with_a_timeout_and_writes_the_output(tmp_path, monkeypa
 
 def test_a_timeout_is_skipped_and_leaves_no_log(tmp_path, monkeypatch):
     _build, bwrap, tool = _runtime(tmp_path)
-    monkeypatch.setattr(userns, "_srt_bwrap_paths", lambda: [str(bwrap)])
+    monkeypatch.setattr(userns, "srt_bwrap_paths", lambda: [str(bwrap)])
 
     def run(argv, **kwargs):
         raise subprocess.TimeoutExpired(argv, kwargs.get("timeout", 30))
@@ -119,7 +119,7 @@ def _quiet(monkeypatch) -> None:
 
 def test_the_default_log_folder_is_the_existing_log_directory(tmp_path, monkeypatch):
     _build, bwrap, tool = _runtime(tmp_path)
-    monkeypatch.setattr(userns, "_srt_bwrap_paths", lambda: [str(bwrap)])
+    monkeypatch.setattr(userns, "srt_bwrap_paths", lambda: [str(bwrap)])
 
     log = steamrt.save_report(
         run=lambda *a, **k: SimpleNamespace(returncode=0, stdout="System information:\n")

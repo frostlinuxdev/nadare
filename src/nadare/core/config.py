@@ -139,6 +139,7 @@ TOP_DEFAULTS: dict[str, Any] = {
     "inhibit_sleep": True,  # keep the screen awake and prevent sleep while a game runs
     "notify_when_done": True,  # a desktop notice when an install, update or repair ends
     "keep_in_tray": False,  # closing the window hides Nadare in the tray (#2256)
+    "sandbox_steam_runtime": False,  # Flatpak Sandbox: run Proton in the Steam Runtime (#2395)
     "steam_deck_mode": True,  # on a Steam Deck only: GE-Proton + native Wayland by default
     "dismissed_update": "",  # release version whose banner the user closed
     "dismissed_notices": [],  # ids of notices the user closed
@@ -155,7 +156,8 @@ TOP_DEFAULTS: dict[str, Any] = {
 #: Defaults that every reader takes with ``data.get(key, default)``. A save keeps them
 #: absent when the file never had them (following the default is not a choice).
 OPTIONAL_TOP_KEYS: frozenset[str] = frozenset(
-    {"download_speed_limit", "check_holds", "inhibit_sleep", "steam_deck_mode", "keep_in_tray"}
+    {"download_speed_limit", "check_holds", "inhibit_sleep", "steam_deck_mode", "keep_in_tray",
+     "sandbox_steam_runtime"}
 )
 
 #: The copy a save replaced, kept beside the config while it still listed games (#2015).
@@ -296,6 +298,9 @@ class Config:
     #: Set only on the detached copy :meth:`edit_settings` saves: the one game that edit is
     #: about, which must still be on disk if it was there when this process loaded it.
     _edited_profile: str | None = field(default=None, repr=False, compare=False)
+    #: This is the app's own config: its saves set the process-wide download speed limit
+    #: (see :meth:`use_download_budget`). A copy made by :meth:`edit_settings` keeps it.
+    _owns_budget: bool = field(default=False, repr=False, compare=False)
 
     # ---- lifecycle ---------------------------------------------------------
     @classmethod
@@ -402,11 +407,23 @@ class Config:
         if renames and isinstance(raw_active, str) and raw_active in renames:
             cfg._top_snapshot["active_profile"] = raw_active
         cfg._sweep_stale_temps()
+        return cfg
+
+    def use_download_budget(self) -> None:
+        """Make this the config that drives the process-wide download speed limit.
+
+        The app calls it once on the config it runs with (CLI, GUI). Loading any other
+        config (a key lookup, doctor, a migration) or a worker saving its own copy then
+        leaves the running limit alone (#2322 architecture 9).
+        """
+        self._owns_budget = True
+        self._apply_budget()
+
+    def _apply_budget(self) -> None:
         from .transfer import limiter
 
-        limiter.attach(cfg.path.with_name(cfg.path.name + ".download-budget"))
-        limiter.set_limit(cfg.data.get("download_speed_limit", 0))
-        return cfg
+        limiter.attach(self.path.with_name(self.path.name + ".download-budget"))
+        limiter.set_limit(self.data.get("download_speed_limit", 0))
 
     def _migrate_profile_dirs(self, renames: dict[str, str]) -> list[tuple[str, str]]:
         """Move ``profiles/<old>`` to ``profiles/<new>`` for renamed keys.
@@ -713,6 +730,25 @@ class Config:
         with self._lock:
             yield
 
+    def profiles_copy(self) -> dict[str, dict[str, Any]]:
+        """A deep copy of every profile, taken under the lock a worker's save holds.
+
+        For readers off the live dict (cleanup threads, the GUI): an unlocked copy can meet
+        a dict that a save is resizing (#2322 architecture 1).
+        """
+        with self.locked():
+            return copy.deepcopy(self.profiles)
+
+    def snapshot(self) -> Config:
+        """A detached copy of the settings, taken under the lock a worker's save holds.
+
+        For work on another thread that only reads them (#2322 architecture 1). Saving the
+        copy merges with the file like any save, but never changes this object, and the
+        copy never sets the process-wide download limit.
+        """
+        with self.locked():
+            return Config(path=self.path, data=copy.deepcopy(self.data))
+
     def _top_level(self) -> dict[str, Any]:
         return {k: copy.deepcopy(v) for k, v in self.data.items() if k != "profiles"}
 
@@ -853,10 +889,8 @@ class Config:
                 finally:
                     if os.path.exists(tmp):
                         os.unlink(tmp)
-            from .transfer import limiter
-
-            limiter.attach(self.path.with_name(self.path.name + ".download-budget"))
-            limiter.set_limit(self.data.get("download_speed_limit", 0))
+            if self._owns_budget:
+                self._apply_budget()
             return self.path
 
     @staticmethod

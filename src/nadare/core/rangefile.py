@@ -287,6 +287,8 @@ class RangeReader(io.RawIOBase):
                     delay = self._backoff * 2**attempt
                 if delay > 0:
                     download.wait(delay, self._cancel)
+                if error is not None:
+                    download.served_host_pause(error)
             attempt += 1
             if attempt > self._retries:
                 cause = download.scrub_exception(error) if error is not None else None

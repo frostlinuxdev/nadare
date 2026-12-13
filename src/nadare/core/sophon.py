@@ -43,6 +43,7 @@ _DIRECTORY_TYPE = 64
 _MAX_WORKERS = 32
 #: Marker directory (same as :mod:`directdl`).
 STATE_DIR = ".nadare"
+LDIFF_DIR = "ldiff"
 #: A chunk name is used as a file name in the predownload cache. Only this shape is accepted:
 #: no path separators, no leading dot, and short enough for every filesystem.
 _CHUNK_NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,199}")
@@ -732,6 +733,14 @@ def _cleanup_stale_files(
 
 
 
+def _discard_diffs(root: Path) -> None:
+    """Release the install's private patch scratch space under the install lock."""
+    _check_state_storage(root)
+    folder = root / STATE_DIR / LDIFF_DIR
+    if not folder.is_symlink() and folder.is_dir():
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def retire_packages(root: Path, pattern: str, keep: Iterable[str]) -> list[str]:
     """Remove the installed packages whose names fullmatch ``pattern``; return their names.
 
@@ -757,6 +766,12 @@ def retire_packages(root: Path, pattern: str, keep: Iterable[str]) -> list[str]:
             return []
         if matched and name not in keep_names:
             retiring[name] = ledger
+    if retiring:
+        # The player can drop a cancelled voice pack without installing another.
+        try:
+            _discard_diffs(root)
+        except (OSError, SophonError):
+            log.warning("could not remove unused diffs", exc_info=True)
     retired: list[str] = []
     for name, ledger in retiring.items():
         probe = SophonPackage(name, "", "", "", 0)
@@ -1159,8 +1174,8 @@ def sync_package(
     workers: int = 4,
     chunk_cache: Path | None = None,
     changed: threading.Event | None = None,
-) -> None:
-    """Install ``pkg`` into ``root``, fetching only missing or damaged chunks.
+) -> int:
+    """Install ``pkg`` into ``root`` and return the blob and chunk bytes transferred.
 
     ``changed`` is set just before the first file of the install is created or replaced, so a
     failure before that (manifest, local hash scan, disk space) leaves the game as it was (#1826).
@@ -1272,13 +1287,28 @@ def sync_package(
                 for chunk in entry.chunks:
                     add_progress(chunk.size)
 
-        # The publisher's diffs from the installed version come first (#1937): a file they
-        # build (checked against its md5) needs nothing from the chunk path below.
-        work = [entry for entry in files if entry.path not in unchanged]
-        if pkg.patch is not None and work:
+        def needs_download(entry: FileEntry) -> bool:
+            matched = matched_chunks.get(entry.path, set())
+            for chunk in entry.chunks:
+                if chunk in matched:
+                    continue
+                if cancel is not None:
+                    cancel.raise_if_cancelled()
+                if chunk_cache is None or not _CHUNK_NAME_RE.fullmatch(chunk.name):
+                    return True
+                if _read_cached_chunk(chunk_cache / chunk.name, chunk) is None:
+                    return True
+            return False
+
+        # A predownload can cover just some files, or just their changed chunks.
+        fetched = 0
+        if superseded and pkg.patch is not None:
             from . import sophon_ldiff
 
-            patched = sophon_ldiff.apply_patches(
+            work = [
+                entry for entry in files if entry.path not in unchanged and needs_download(entry)
+            ]
+            patched, fetched = sophon_ldiff.apply_patches(
                 pool,
                 pkg,
                 _installed_name(superseded),
@@ -1286,15 +1316,21 @@ def sync_package(
                 work,
                 cancel=cancel,
                 changed=changed,
-                staging_paths=staging_paths,
             )
             for entry in work:
                 if entry.path in patched:
                     unchanged.add(entry.path)
                     existing.add(entry.path)
                     add_progress(entry.size)
+        elif superseded or len(unchanged) < len(files):
+            # A new package may need the space held by a cancelled one. Leave it
+            # alone while rechecking earlier, already finished packages.
+            _discard_diffs(root)
         remaining = any(entry.path not in unchanged for entry in files)
         moved = _previous_chunks(pool, pkg, superseded, cancel) if remaining else {}
+        # Start after the manifest lookups. The chunk workers share this meter.
+        measurement = download_module.current_transfer()
+        before_chunks = measurement.bytes
 
         def install_chunks(
             entry: FileEntry,
@@ -1502,6 +1538,7 @@ def sync_package(
             except OSError:
                 log.warning("could not remove %s", stale, exc_info=True)
     say(Event("log", f"installed {pkg.name}", data={"sophon": pkg.name}))
+    return fetched + measurement.bytes - before_chunks
 
 
 def _predownload_ready_path(pkg: SophonPackage, cache: Path) -> Path:

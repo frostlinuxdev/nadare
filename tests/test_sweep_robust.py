@@ -15,7 +15,6 @@ from nadare.backends import arknights as ak
 from nadare.backends import steam as steam_backend
 from nadare.backends import wine
 from nadare.backends.arknights import ArknightsBackend
-from nadare.backends.fgo.backend import FgoLeptonBackend
 from nadare.backends.stellasora import StellaSoraBackend
 from nadare.core import process, vcredist
 from nadare.core.backends import BackendError
@@ -108,26 +107,6 @@ def test_steam_applaunch_pid_with_a_changed_start_time_is_not_signalled(
     monkeypatch.setattr(os, "kill", lambda target, _sig: signalled.append(target))
     wine.stop_pids([pid])
     assert signalled == []
-
-
-# ---- #358: FGO's launch error is actionable, the path goes to the log ------
-def test_fgo_launch_error_names_install_and_logs_the_prefix(tmp_path, caplog) -> None:
-    prefix = tmp_path / "lepton-nv"
-    backend = FgoLeptonBackend(
-        make_context(
-            tmp_path,
-            "fgo-lepton",
-            {"prefix": str(prefix), "accept_account_notice": True},
-        )
-    )
-    with caplog.at_level(logging.INFO, logger="nadare.backends.fgo.backend"):
-        with pytest.raises(BackendError) as excinfo:
-            backend.launch()
-
-    assert excinfo.value.message == (
-        "FGO is not installed for this profile. Press Install to set it up again."
-    )
-    assert any("lepton-nv" in record.getMessage() for record in caplog.records)
 
 
 # ---- #360: malformed Yostar manifests keep schema words out of the dialog --

@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from nadare import app
-from nadare.backends.fgo import readiness
 from nadare.core.backends import BackendError, BackendNotInstalled
 from nadare.core.config import Config
 
@@ -183,20 +182,6 @@ def test_readme_and_testers_agree_about_amd() -> None:
 
 
 # ---------------------------------------------------------------------------
-# #341 F-15: FGO prerequisites include zstd
-# ---------------------------------------------------------------------------
-@maintainer_docs
-def test_fgo_prerequisites_include_zstd() -> None:
-    readme = (REPO / "docs" / "SOURCE-INSTALL.md").read_text(encoding="utf-8")
-    start = readme.index("**For Fate/Grand Order (NA)**")
-    paragraph = readme[start : readme.index("## Install system packages", start)]
-
-    assert "`zstd`" in paragraph
-    testers = (REPO / "docs" / "TESTERS.md").read_text(encoding="utf-8")
-    assert "zstd" in testers
-
-
-# ---------------------------------------------------------------------------
 # #341 F-16: the fetch-art example uses a profile key, not the display title
 # ---------------------------------------------------------------------------
 def test_fetch_art_example_uses_a_profile_key() -> None:
@@ -231,30 +216,6 @@ def test_pyproject_ships_locale_package_data() -> None:
         data = tomllib.load(fh)
 
     assert "assets/locales/*.json" in data["tool"]["setuptools"]["package-data"]["nadare"]
-
-
-# ---------------------------------------------------------------------------
-# #336 F-06: doctor --fgo package-install fixes are run as root
-# ---------------------------------------------------------------------------
-@pytest.mark.parametrize("family", ["debian", "fedora", "arch", "suse"])
-def test_fgo_install_fixes_use_sudo(family) -> None:
-    command = readiness.install_command(["podman", "zstd"], family)
-
-    assert command.startswith("sudo ")
-    assert "zstd" in command
-
-
-# ---------------------------------------------------------------------------
-# #336 F-10: the tester guide does not claim the whole project lacks FGO
-# ---------------------------------------------------------------------------
-@maintainer_docs
-def test_tester_guide_fgo_wording_matches_the_packaged_builds() -> None:
-    testers = (REPO / "docs" / "TESTERS.md").read_text(encoding="utf-8")
-
-    assert "not** in the beta AppImage" in testers
-    assert "Source checkouts" in testers
-    assert "add-game wizard" in testers
-    assert "podman, zstd" in testers
 
 
 # ---------------------------------------------------------------------------

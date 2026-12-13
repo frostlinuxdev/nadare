@@ -43,8 +43,13 @@ class PublishedSizesMixin:
         sizes: dict[str, Any] = {}
         if size.download > 0:
             sizes[DOWNLOAD_KEY] = size.download
-        if size.install > 0:
-            sizes[INSTALL_KEY] = size.install
+        install = size.install
+        if install > 0 and directdl.plan_install_is_floor(plan):
+            # The archive bytes stand in for what they unpack to; the backend's measured hint
+            # is the better figure when it is larger (#2374).
+            install = max(install, int(getattr(self, "install_size_hint", 0) or 0))
+        if install > 0:
+            sizes[INSTALL_KEY] = install
         extra = plan.extra if isinstance(plan.extra, Mapping) else {}
         if kuropatch.EXTRA_KEY in extra:
             # Kuro publishes its own update; without an entry for the installed version it
@@ -83,6 +88,7 @@ class PublishedSizesMixin:
             diffs = [sophon.patch_download_bytes(pkg, root) for pkg in plan.sophon]
             if all(size is not None for size in diffs):
                 sizes[PUBLISHER_KEY] = sum(size or 0 for size in diffs)
+                sizes["update_download_estimate"] = True
                 sizes[FROM_KEY] = self._installed_version()
         return sizes
 
@@ -112,6 +118,8 @@ class PublishedSizesMixin:
         sizes: dict[str, Any] = {}
         if download > 0:
             sizes["update_download_bytes"] = download
+            if latest.get("update_download_estimate") is True:
+                sizes["update_download_estimate"] = True
         if disk > 0:
             sizes["update_disk_bytes"] = disk
         return sizes

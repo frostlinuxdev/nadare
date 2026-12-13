@@ -18,13 +18,9 @@ It also stages the pinned Debian libraries Proton needs but the Freedesktop runt
 (``proton-libs.json``). Each package is fetched into ``--deb-cache`` (default
 ``build/flatpak-debs``) and verified against its SHA-256, then unpacked with pure Python:
 regular files and symlinks under ``usr/lib/<multiarch>/`` whose names contain ``.so`` go into
-``files/lib/nadare-proton/x86_64`` or ``i386``, and ``usr/share/doc/<pkg>/copyright`` into
+``files/lib/nadare-proton/x86_64``, and ``usr/share/doc/<pkg>/copyright`` into
 ``files/share/licenses/<APP_ID>/proton-libs``. Only Proton is pointed at that directory;
 Nadare keeps using the runtime's libraries. ``--no-proton-libs`` skips this step.
-
-The 32-bit ``Compat.i386`` / ``GL32.*`` extensions are not copied into our repository:
-Flathub hosts them, and Nadare installs any that are missing on request
-(``core/flatpakgl.py``).
 """
 
 from __future__ import annotations
@@ -166,22 +162,16 @@ def stage_proton_libs(files: Path, cache: Path) -> None:
     licences = files / "share" / "licenses" / APP_ID / "proton-libs"
     for entry in entries:
         deb = fetch_deb(entry, cache)
-        arch = "x86_64" if entry["arch"] == "amd64" else "i386"
-        extract_deb(deb, files / "lib" / "nadare-proton" / arch, licences)
-    for arch in ("x86_64", "i386"):
-        # A Kerberos plugin, not a library Proton loads.
-        (files / "lib" / "nadare-proton" / arch / "spake.so").unlink(missing_ok=True)
+        dest = files / "lib" / "nadare-proton" / "x86_64"
+        extract_deb(deb, dest, licences)
+    # A Kerberos plugin, not a library Proton loads.
+    (files / "lib/nadare-proton/x86_64/spake.so").unlink(missing_ok=True)
 
 
 def finish_argv(manifest: dict, build_dir: str) -> list[str]:
     """``flatpak build-finish`` arguments equivalent to the manifest."""
     argv = ["flatpak", "build-finish", f"--command={manifest['command']}"]
     argv += list(manifest.get("finish-args", []))
-    for extension, values in manifest.get("add-extensions", {}).items():
-        for key, value in values.items():
-            if isinstance(value, bool):
-                value = str(value).lower()
-            argv.append(f"--extension={extension}={key}={value}")
     argv.append(build_dir)
     return argv
 
@@ -250,10 +240,6 @@ def stage(
             target.unlink(missing_ok=True)
     (files / "bin").mkdir()
     (files / "bin" / "nadare").symlink_to("../lib/nadare/nadare")
-    (files / "lib" / "i386-linux-gnu" / "GL").mkdir(parents=True)
-    ld_conf = manifest["modules"][0]["sources"][0]["contents"]
-    (files / "etc").mkdir()
-    (files / "etc" / "ld.so.conf").write_text(ld_conf)
 
     entry = (ROOT / "packaging" / "nadare.desktop").read_text().splitlines()
     entry = [f"Icon={APP_ID}" if line.startswith("Icon=") else line for line in entry]
@@ -296,9 +282,7 @@ def stage(
                 "rendered icons",
                 "metainfo",
                 "licence",
-                "ld.so.conf",
                 "launcher symlink",
-                "runtime extension directories",
             ],
         },
         "payload_sha256": identity.payload_digest(files),

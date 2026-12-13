@@ -13,9 +13,8 @@
 #
 # Needs flatpak, appstreamcli (with appstream-compose) and gpg holding the signing key
 # (GNUPGHOME may point at it). Runs offline. Only Nadare goes into the repository:
-# runtimes and the 32-bit extensions come from Flathub (RuntimeRepo below), and Nadare
-# installs missing extensions itself. Re-running against an existing repository adds a
-# new commit, so users get it as an update.
+# the runtime and graphics extensions come from Flathub (RuntimeRepo below).
+# Re-running against an existing repository adds a new commit for updates.
 set -euo pipefail
 
 staged="${1:?usage: build_repo.sh <staged dir> <repo dir>}"

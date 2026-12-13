@@ -12,7 +12,6 @@ from pathlib import Path
 
 import pytest
 
-from nadare.backends.fgo import lepton
 from nadare.core import artwork, download, updatecheck, vcredist
 from nadare.core.events import Cancel
 
@@ -57,27 +56,6 @@ def test_vcredist_uses_a_unique_part_path_per_download(tmp_path: Path) -> None:
     for tmp in seen:
         assert tmp.parent == cache
         assert tmp.name.endswith(".part")
-
-
-# ---------------------------------------------------------------------------
-# 2. lepton check-host: every MISSING block, and ok follows ``missing``
-# ---------------------------------------------------------------------------
-def test_check_host_ok_sentence_cannot_hide_a_missing_block() -> None:
-    text = "MISSING:\n  - bash\nOK: all required pieces present.\n"
-    out = lepton.parse_check_host(text)
-    assert out["ok"] is False
-    assert out["missing"] == ["bash"]
-
-
-def test_check_host_collects_every_missing_block() -> None:
-    text = (
-        "MISSING:\n  - bash\n  - curl\n"
-        "MISSING:\n  - xdotool\n"
-        "getenforce: Permissive\n"
-    )
-    out = lepton.parse_check_host(text)
-    assert out["missing"] == ["bash", "curl", "xdotool"]
-    assert out["ok"] is False
 
 
 # ---------------------------------------------------------------------------

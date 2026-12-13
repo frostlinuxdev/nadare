@@ -11,6 +11,7 @@ the "one mutating operation per profile" rule from ARCHITECTURE.md.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import re
@@ -320,6 +321,12 @@ class BackendWorker(QThread):
         self._note(self._end_text(f"failed: {' '.join(message.split())}", started))
 
     def _dispatch(self, backend: GameBackend) -> int:
+        if self._operation in ("update", "predownload") and self._payload == "automatic":
+            with backend.automatic_download():
+                return self._run_operation(backend)
+        return self._run_operation(backend)
+
+    def _run_operation(self, backend: GameBackend) -> int:
         op = self._operation
         if op == "status":
             # An old game outside the Flatpak's folders says why, not "not installed" (#1299).
@@ -377,6 +384,8 @@ class BackendWorker(QThread):
         elif op == "media":
             self.result.emit(self._load_media(backend))
         elif op == "check_update":
+            if self._payload == "game_page":
+                backend.ctx.game_page = True
             backend.check_update()
         elif op == "predownload":
             if not backend.supports_predownload:
@@ -651,6 +660,9 @@ BACKGROUND = operation_policy.operations_with("background")
 
 #: Workers still running after their controller shut down (see ``shutdown``).
 _detached: set[QThread] = set()
+
+#: Every started worker until Qt deletes it; workers have no Qt parent (see ``_spawn``).
+_running: dict[int, QThread] = {}
 
 
 def wait_detached(timeout_ms: int = 5000) -> bool:
@@ -1254,7 +1266,14 @@ class BackendController(QObject):
         if operation == "launch":
             self._launches.add(profile)
             self._launch_ended.discard(profile)
-        worker = BackendWorker(self._config, profile, operation, parent=self, payload=payload)
+        # No Qt parent: destroying the controller (its window dropped or closed abnormally) must
+        # not destroy a running QThread child, which aborts the whole process. ``_running``
+        # keeps the worker alive until its thread has ended.
+        worker = BackendWorker(self._config, profile, operation, parent=None, payload=payload)
+        # Dropped only once ``finished -> deleteLater`` has destroyed the C++ object: dropping the
+        # last Python reference earlier would delete it while ``isRunning()`` is still true.
+        _running[id(worker)] = worker
+        worker.destroyed.connect(functools.partial(_running.pop, id(worker), None))
         # Route every callback through a bridge that lives on this (GUI) thread.
         # Connecting to bound methods (not lambdas) means Qt queues the worker's
         # signals here instead of running controller bookkeeping in the worker.

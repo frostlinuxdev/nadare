@@ -60,13 +60,14 @@ from ..core import libraries as core_libraries
 from ..core import runners as core_runners
 from ..core import secrets as secrets  # noqa: E402
 from ..core import shortcuts as shortcuts  # noqa: E402
-from ..core.backends import Status as Status  # noqa: E402
 from ..core.backends import (
+    PAGE_UPDATE_CHECK_INTERVAL,
     supports_hero,
     supports_login,
     supports_news,
     supports_remember_me,
 )
+from ..core.backends import Status as Status  # noqa: E402
 from ..core.config import Config
 from ..core.directkinds import DIRECT_KINDS
 from ..core.eta import EtaEstimator, format_eta
@@ -79,6 +80,7 @@ from .library import LibraryPage, profile_art_candidates, profile_title
 from .main_window_parts.accounts import (
     AccountsMixin,
 )
+from .main_window_parts.autoupdate import AutoUpdateMixin
 from .main_window_parts.banners import (
     BannersMixin,
     graphics_banner_text,
@@ -126,7 +128,7 @@ from .main_window_parts.selfupdate import (
 from .main_window_parts.shared import (
     DOWNLOAD_CONFIRM_BYTES,
 )
-from .main_window_parts.shortcuts import ShortcutsMixin, shortcut_state
+from .main_window_parts.shortcuts import ShortcutsMixin, on_desktop, shortcut_state
 from .main_window_parts.store_actions import (
     StoreActionsMixin,
 )
@@ -157,8 +159,6 @@ PAGE_DOWNLOADS = 4
 #: A snapshot younger than this skips the news/media refetch on a switch.
 #: ``status`` always refreshes, but silently.
 SNAPSHOT_TTL = 5 * 60
-#: How long before a game page asks for the published version again (6 hours).
-UPDATE_CHECK_INTERVAL = 6 * 60 * 60
 
 #: How often a visible window re-probes the game page's status (#371).
 STATUS_REFRESH_INTERVAL_MS = 30_000
@@ -193,6 +193,7 @@ class MainWindow(
     StoreActionsMixin,
     WindowStateMixin,
     PredownloadMixin,
+    AutoUpdateMixin,
     TrayMixin,
     QMainWindow,
 ):
@@ -235,8 +236,6 @@ class MainWindow(
         self._graphics_refs: tuple[str, ...] = ()
         self._installing_graphics = False
         self._graphics_restart = False
-        self._graphics_auto = False
-        self._graphics_auto_refs: tuple[str, ...] = ()
         self._settings_return = ""  # the game page Settings was opened from, if any
         self._runner_update_profile = ""  # the game a critical runner offer opens
         self._operations = OperationPresentation()
@@ -268,6 +267,7 @@ class MainWindow(
         self._quit_after_games = False
         #: True once the window is really closing: callbacks must not start new work.
         self._closing = False
+        self._confirming_close = False
         self._terms_dialog: TermsDialog | None = None
         #: Open Netmarble paste boxes, by profile (Mongil's sign-in).
         self._nm_paste: dict[str, NetmarblePasteDialog] = {}
@@ -346,7 +346,6 @@ class MainWindow(
         self.spare_copies_ready.connect(self._offer_spare_copies)
         self.spare_copies_done.connect(self._spare_copies_finished)
         self.graphics_installed.connect(self._graphics_install_finished)
-        self._auto_install_graphics()  # once per start, after the signal above (#2379)
         self.sandbox_ready_known.connect(self._sandbox_probe_answered)
         self._sandbox_probe_running = False
         #: The background probe's answer, used when the cache cannot answer (never re-probed in a
@@ -415,6 +414,8 @@ class MainWindow(
         """Re-probe the shown game, backing off while its probes keep failing."""
         if not self.isVisible():
             return
+        if self._tray is None:
+            self._auto_update_tick()
         if self.stack.currentIndex() == PAGE_DOWNLOADS:
             # Another window or command may start or finish a download (C5).
             self._refresh_downloads()
@@ -557,6 +558,7 @@ class MainWindow(
         self.game.move_requested.connect(self._open_move)
         self.game.shortcut_requested.connect(self._on_shortcut_requested)
         self.game.shortcut_state = shortcut_state
+        self.game.desktop_state = on_desktop
         self.library.remove_game.connect(self._on_remove_requested)
         self.library.favourite_toggled.connect(self._on_favourite_toggled)
         self.game.report_requested.connect(self._show_support_report)
@@ -1601,6 +1603,8 @@ class MainWindow(
         self, profile: str, operation: str, payload: object = None, *, silent: bool = False
     ) -> bool:
         """Start ``operation``; ``silent`` marks a background refresh."""
+        if self._auto_exiting():
+            return False
         # Another process may have removed profiles since the last check (#376).
         self._sync_profiles_from_disk()
         if profile not in self.config.profiles:
@@ -1620,8 +1624,11 @@ class MainWindow(
         self._operation_generations[(profile, operation)] = generation
         if operation not in SILENT_OPERATIONS:
             self._worker_generations[profile] = generation
-        if operation == "launch" and self.isVisible():
-            self._show_launch_sheet(profile)
+        if operation == "launch":
+            # The game gets the line and the disk: automatic updates wait for it (#2375).
+            self._auto_update_pause_for_play(profile)
+            if self.isVisible():
+                self._show_launch_sheet(profile)
         return True
 
     def _snapshot(self, profile: str) -> dict[str, Any]:
@@ -1633,6 +1640,8 @@ class MainWindow(
 
     def _after_status(self, profile: str) -> None:
         """Refresh news/media only for the game being shown, and only when stale."""
+        if self._maybe_auto_update(profile):
+            return  # the update owns the profile now; news and checks come after it (#2375)
         if profile != self._current_profile:
             # Probing every profile at startup must not start a news storm; the
             # feed is fetched when the user actually opens that game.
@@ -1647,28 +1656,26 @@ class MainWindow(
         self._maybe_start_media(profile)
 
     def _maybe_start_check_update(self, profile: str) -> bool:
-        """Ask for the published version at most once per profile every 6 h."""
+        """Throttle published version checks for the open page."""
         if not self.config.data.get("check_updates", True):
             return False
         if not self._has_direct_manifest(profile):
             return False
         now = time.monotonic()
         last = self._update_checked.get(profile)
-        if last is not None and (now - last) < UPDATE_CHECK_INTERVAL:
+        if last is not None and (now - last) < PAGE_UPDATE_CHECK_INTERVAL:
             return False
-        if not self._start(profile, "check_update", silent=True):
+        if not self._start(profile, "check_update", payload="game_page", silent=True):
             return False
         self._update_checked[profile] = now
         return True
 
     def _has_direct_manifest(self, profile: str) -> bool:
-        """Whether this profile's game has a background update check (manifest, or FGO's)."""
+        """Whether this profile's game has a background update check."""
         data = self.config.profiles.get(profile) or {}
         kind = str(data.get("backend") or "")
-        if kind == "stellasora-yostar" or kind in DIRECT_KINDS:
+        if kind in ("stellasora-yostar", "stove-czn") or kind in DIRECT_KINDS:
             return True  # always direct-download
-        if kind == "fgo-lepton":
-            return True  # lepton-fgo check-update (#1831)
         if kind == "launcher-nikke":
             # Without its launcher Nadare keeps NIKKE's client current itself.
             extra = data.get("extra")
@@ -1740,9 +1747,13 @@ class MainWindow(
             self._save_geometry()
             self._hide_to_tray()
             return
-        if not self._close_requested_by_signal and not self._confirm_close():
-            event.ignore()
-            return
+        self._confirming_close = True
+        try:
+            if not self._close_requested_by_signal and not self._confirm_close():
+                event.ignore()
+                return
+        finally:
+            self._confirming_close = False
         self._save_geometry()
         self._remember_interrupted_downloads()
         self._close_all_nm_paste()  # shutdown cancels the logins they were waiting for

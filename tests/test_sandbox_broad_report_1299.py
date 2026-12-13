@@ -8,6 +8,8 @@ An older profile with no ``secure_mode`` whose folder is the home folder, a fold
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 from nadare.core import gamesandbox, sandboxreport
@@ -117,6 +119,9 @@ class _Cfg:
 
     def save(self):
         self.saved += 1
+
+    def profiles_copy(self) -> dict:
+        return copy.deepcopy(self.profiles)
 
 
 class _Win:

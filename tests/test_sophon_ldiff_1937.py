@@ -15,9 +15,12 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import io
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 from test_sophon import (  # noqa: F401 - fixture reuse
@@ -31,7 +34,7 @@ from test_sophon import (  # noqa: F401 - fixture reuse
     zstandard,
 )
 
-from nadare.core import diskspace, sophon
+from nadare.core import diskspace, download, sophon, transfer
 from nadare.core.backends import BackendError
 from nadare.core.sources import hoyo
 
@@ -63,14 +66,15 @@ def _install_old(servers, root, files):  # noqa: F811
     return old
 
 
-def _patch_build(build, items, *, mode=1, tag="1.0.0", blob_md5=None):
+def _patch_build(
+    build, items, *, mode=1, tag="1.0.0", blob_md5=None, blob_id="8986170f4b11aa26_1ef5"
+):
     """Put one ldiff blob and a patch manifest for ``items`` on ``build``'s server.
 
     ``items`` are ``(path, new bytes, slice bytes, old name, old bytes)``; an empty old name is a
     new file.
     """
     blob = b"".join(item[2] for item in items)
-    blob_id = "8986170f4b11aa26_1ef5"
     entries = b""
     offset = 0
     for path, new, payload, orig_name, orig in items:
@@ -447,16 +451,52 @@ def test_hoyo_predownload_plans_get_no_patch_lookup():
     assert plan is not None and all(pkg.patch is None for pkg in plan.sophon)
 
 
-def test_a_failed_patch_run_leaves_no_diff_folder(servers, tmp_path, monkeypatch):  # noqa: F811
+@pytest.fixture
+def offline(monkeypatch):
+    """Serve synthetic builds through the normal transfer meter without a socket."""
+    builds = {}
+
+    def serve(build):
+        host = f"build{len(builds)}.invalid"
+        builds[host] = build
+        build.server = SimpleNamespace(url=f"https://{host}", requests=[])
+
+    def fetch(pool, url, **kwargs):
+        parts = urlsplit(url)
+        build = builds[parts.netloc]
+        build.server.requests.append(parts.path)
+        data = build.objects[parts.path]
+        offset = 0
+        requested = (kwargs.get("headers") or {}).get("Range")
+        if requested:
+            offset = int(requested.removeprefix("bytes=").removesuffix("-"))
+
+        class Body(io.BytesIO):
+            status = 206 if offset else 200
+            headers = {
+                "Content-Length": str(len(data) - offset),
+                "Content-Range": f"bytes {offset}-{len(data) - 1}/{len(data)}",
+            }
+
+        body = Body(data[offset:])
+        return transfer.Response(body, url)
+
+    monkeypatch.setattr(download.HttpClientPool, "open", fetch)
+    monkeypatch.setattr(download, "_pool_can_serve", lambda url: True)
+    return serve
+
+
+def test_a_failed_patch_run_leaves_no_diff_folder(offline, tmp_path, monkeypatch):
     """An error while placing files must not leave the downloaded blobs behind (#2260)."""
     from nadare.core import sophon_ldiff
 
-    _install_old(servers, tmp_path, {"a.bin": OLD})
+    _install_old(offline, tmp_path, {"a.bin": OLD})
 
     def broken(*a, **kw):
         raise OSError("disk went away")
 
     monkeypatch.setattr(sophon_ldiff, "_patch_all", broken)
-    with pytest.raises(OSError):
-        _update(servers, tmp_path, {"a.bin": NEW}, [("a.bin", NEW, P_BIG, "a.bin", OLD)])
+    new, _ = _update(offline, tmp_path, {"a.bin": NEW}, [("a.bin", NEW, P_BIG, "a.bin", OLD)])
+    assert new.chunk_requests()
+    assert (tmp_path / "a.bin").read_bytes() == NEW
     assert not (tmp_path / sophon.STATE_DIR / "ldiff").exists()

@@ -263,6 +263,8 @@ class _Win:
         import types
 
         self.config = types.SimpleNamespace(profiles={}, notice=None, data={})
+        # Cleanup iterates a copy taken under the config lock (#2322 architecture 1).
+        self.config.profiles_copy = lambda: {}
 
 
 def _sync_threads(monkeypatch: pytest.MonkeyPatch) -> None:

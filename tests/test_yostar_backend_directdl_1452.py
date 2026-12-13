@@ -232,9 +232,10 @@ def test_an_update_that_fails_after_replacing_a_file_keeps_the_marker(
     cdn.files.update(GAME)
     backend = _ak(tmp_path, _manifest(tmp_path, "Arknights_EN", GAME, cdn.base))
     backend.install()
-    # Two files change; one arrives, the other is missing: the install is now mixed.
-    cdn.files["Arknights.exe"] = NEW["Arknights.exe"]
-    cdn.missing.add("data/big.pak")
+    # Two files change; one arrives, the other is missing: the install is now mixed. The
+    # larger file is fetched first (#2281), so it is the one that arrives.
+    cdn.files["data/big.pak"] = NEW["data/big.pak"]
+    cdn.missing.add("Arknights.exe")
     backend.ctx.profile["manifest_file"] = str(
         _manifest(tmp_path, "Arknights_EN", NEW, cdn.base, version="2.1.0")
     )

@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from typing import Any, Protocol
 
 from .core import i18n, steamdeck
+from .core.backends import BackendError
 
 log = logging.getLogger(__name__)
 
@@ -92,10 +93,60 @@ def show_dialog(title: str, body: str, *, timeout_ms: int = DIALOG_TIMEOUT_MS) -
         return False
 
 
+#: Exit code of a launch refused for want of a usable login (CZN, Netmarble sign-in).
+LOGIN_REQUIRED_CODE = 3
+
+
+class UpdateNeeded(BackendError):
+    """A published game update the launch does not apply itself (#2282)."""
+
+
+def needs_user(exc: BaseException) -> bool:
+    """Whether a refused launch waits on the user in Nadare: a login or a pending update."""
+    return isinstance(exc, UpdateNeeded) or getattr(exc, "code", None) == LOGIN_REQUIRED_CODE
+
+
+def open_game_page(name: str) -> bool:
+    """Start ``nadare gui --profile <name>`` detached; a running Nadare is raised on it.
+
+    The GUI's single-instance check hands the profile to a Nadare that is already open,
+    so this never leaves a second window (#2282 gap 1).
+    """
+    import subprocess
+
+    from .core import process, shortcuts
+
+    argv = [*shortcuts.launcher_argv(), "gui", "--profile", name]
+    try:
+        subprocess.Popen(  # noqa: S603 - our own launcher argv and a checked profile name
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+            env=process.child_environ(),
+        )
+    except OSError as exc:
+        log.warning("could not open Nadare on %s: %s", name, exc)
+        return False
+    log.info("opened Nadare on %s: the launch needs the user", name)
+    return True
+
+
 def refused(
-    config: _HasProfiles, name: str, message: str, *, code: int | None = None
+    config: _HasProfiles,
+    name: str,
+    message: str,
+    *,
+    code: int | None = None,
+    open_game: bool = False,
 ) -> None:
-    """Log the refusal to ``nadare.log`` and notify when no terminal shows stderr (#1876, #2283)."""
+    """Log the refusal to ``nadare.log`` and notify when no terminal shows stderr (#1876, #2283).
+
+    ``open_game``: the user must act in Nadare (log in, update). In Gaming Mode, where a
+    shortcut has no Nadare window, Nadare then opens on the game's page (#2282).
+    """
     code_part = f" (code {code})" if code is not None else ""
     log.warning(
         "launch refused for %s%s: %s",
@@ -108,7 +159,12 @@ def refused(
     data = config.profiles.get(name) if name else None
     title = str((data or {}).get("title") or name or "The game")
     summary = i18n.translate("{title} did not start", title=title)
-    body = f"{message}\n" + i18n.translate("Open Nadare for details.")
+    open_page = bool(open_game and name and in_game_mode() and has_display())
+    if open_page:
+        hint = i18n.translate("Nadare opens on this game's page next.")
+    else:
+        hint = i18n.translate("Open Nadare for details.")
+    body = f"{message}\n{hint}"
     delivered = False
     try:
         from .gui import notify
@@ -123,6 +179,11 @@ def refused(
             show_dialog(summary, body)
         except Exception:  # noqa: BLE001 - a missing Qt or display must never change the exit code
             log.debug("could not show the launch refusal window", exc_info=True)
+    if open_page:
+        try:
+            open_game_page(name)
+        except Exception:  # noqa: BLE001 - opening Nadare must never change the exit code
+            log.warning("could not open Nadare on %s", name, exc_info=True)
 
 
 def refused_launch(
@@ -132,13 +193,14 @@ def refused_launch(
     message: str | None,
     *,
     code: int | None = None,
+    open_game: bool = False,
 ) -> None:
     """:func:`refused` for ``nadare launch`` only; no ``message`` or another command: nothing.
 
     ``config`` is None when the settings could not be read: the game is named by its key.
     """
     if command == "launch" and message:
-        refused(config or _NoProfiles(), name or "", message, code=code)
+        refused(config or _NoProfiles(), name or "", message, code=code, open_game=open_game)
 
 
 def notice_not_accepted(command: str, config: _HasProfiles, name: str | None, notice: str) -> None:
@@ -206,15 +268,13 @@ def check_direct_update(backend: Any, name: str) -> None:
     window. Fail open on any network, timeout, feed or version-lookup problem so launch still
     works offline; only a confirmed newer live version stops the launch.
     """
-    from .core.backends import BackendError
-
     try:
         message = _direct_update_needed(backend, name)
     except Exception as exc:  # noqa: BLE001 - any error deciding launches the game as before
         log.warning("%s: pre-launch update check failed (%s); launching anyway", name, exc)
         return
     if message:
-        raise BackendError(message)
+        raise UpdateNeeded(message)
 
 
 def _direct_update_needed(backend: Any, name: str) -> str | None:

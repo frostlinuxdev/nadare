@@ -125,7 +125,7 @@ def _system_python_exists() -> bool:
     return any(os.access(os.path.join(d, "python3"), os.X_OK) for d in _SYSTEM_DIRS)
 
 
-def _is_secret_name(name: str) -> bool:
+def is_secret_name(name: str) -> bool:
     upper = name.upper()
     return upper.endswith(_SECRET_SUFFIXES) or upper.startswith(_SECRET_PREFIXES)
 
@@ -136,7 +136,7 @@ def drop_secret_env(env: Mapping[str, str]) -> dict[str, str]:
     For launches that start the user's own programs (a script, the Steam client): only the
     secrets go; ``PATH`` and the Python variables stay as the user set them (#811).
     """
-    return {key: value for key, value in env.items() if not _is_secret_name(key)}
+    return {key: value for key, value in env.items() if not is_secret_name(key)}
 
 
 def sanitize_game_env(
@@ -155,7 +155,7 @@ def sanitize_game_env(
     back to, so a machine whose only Python is a shim keeps working.
     Names in ``preserve`` restore deliberate user/backend settings afterwards.
     """
-    out = {key: value for key, value in env.items() if not _is_secret_name(key)}
+    out = {key: value for key, value in env.items() if not is_secret_name(key)}
     venv = out.get("VIRTUAL_ENV", "").rstrip("/")
     has_system_python = _system_python_exists()
     if has_system_python:
@@ -265,7 +265,7 @@ def build_env(
     env = launchenv.inherit(os.environ if base is None else base, profile)
     # Prefix allow-list entries must not implicitly opt host credentials in.
     passed = launchenv.pass_names(profile)
-    dropped = tuple(sorted(key for key in env if key not in passed and _is_secret_name(key)))
+    dropped = tuple(sorted(key for key in env if key not in passed and is_secret_name(key)))
     for key in dropped:
         del env[key]
     if dropped:
@@ -323,7 +323,7 @@ def apply_first_frame_env(env: dict[str, str]) -> dict[str, str]:
     ``setdefault``, so a profile or host value wins. The shared :func:`build_env`
     deliberately leaves these out: only the command that starts the game (or the
     publisher launcher that starts it) needs them, not wineboot, an installer, a
-    script or Lepton, whose output would only grow.
+    script, whose output would only grow.
     """
     for name, value in FIRST_FRAME_ENV.items():
         env.setdefault(name, value)

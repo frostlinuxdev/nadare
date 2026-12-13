@@ -165,6 +165,9 @@ class Repo:
         files: dict[str, bytes | None],
         *,
         repository_id: int = 50,
+        version: int = 2,
+        records: list[tuple[int, bytes]] | None = None,
+        encryption: int = 0,
         chunk_size: int = 7,
         methods: tuple[int, ...] = (0, 1, 2, 3),
         cdn_root: str = "https://cloud.example.test/PC/prod/rid.50-r.x",
@@ -211,12 +214,12 @@ class Repo:
         encrypt_info = enc.update(padded) + enc.finalize()
         body = _message(
             (1, repository_id), (2, 123456789), (6, b"Game"),
-            (11, _message((1, chunk_size), (2, 0), (3, 0), (4, 0))),
+            (11, _message((1, chunk_size), (2, 0), (3, encryption), (4, 0))),
             (12, encrypt_info),
-            *[(13, e) for e in entries],
+            *(records if records is not None else [(13, e) for e in entries]),
         )
         compressed = zstandard.ZstdCompressor().compress(body)
-        header = _message((1, 2), (2, len(body)), (3, len(compressed)), (4, 3))
+        header = _message((1, version), (2, len(body)), (3, len(compressed)), (4, 3))
         self.manifest = qqtea_encrypt(_message((1, header), (2, compressed)))
         self.manifest_url = f"{cdn_root}/manifest/{repository_id}.bin"
         self.cdn[self.manifest_url] = self.manifest

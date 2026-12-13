@@ -93,7 +93,7 @@ def _setting(profile, key: str):
     return None
 
 
-def _shared_with(config_profiles, name: str, resolved: Path) -> str:
+def shared_with(config_profiles, name: str, resolved: Path) -> str:
     """Name of another game whose folders overlap ``resolved`` ("" if none).
 
     The one answer to "used by another game" (:func:`location.overlapping`, #1372 step 2):
@@ -176,7 +176,7 @@ def tree_safety(config_profiles, name: str, path) -> tuple[bool, str]:
             if adopted is not None and (resolved == adopted or adopted in resolved.parents):
                 continue
             return False, "is inside nadare's own directories"
-    other = _shared_with(config_profiles, name, expanded)
+    other = shared_with(config_profiles, name, expanded)
     if other:
         return False, f"shared with {other}"
     return True, ""
@@ -1365,7 +1365,7 @@ def _remove_locked(
                     inside = resolved.is_relative_to(root)
                 except OSError:
                     inside = False
-                other = _shared_with(config.profiles, name, resolved) if inside else ""
+                other = shared_with(config.profiles, name, resolved) if inside else ""
                 if not inside:
                     result.warnings.append(f"refusing to delete outside {root}: {target}")
                 elif other:

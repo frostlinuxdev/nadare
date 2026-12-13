@@ -5,18 +5,13 @@ from __future__ import annotations
 
 import os
 import ssl
-import subprocess
 import sys
-import threading
 import time
 import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from _backend_helpers import make_context
-
-from nadare.core.events import Cancel, Cancelled
 
 
 # ---------------------------------------------------------------------------
@@ -104,35 +99,6 @@ def test_login_qr_signs_in_on_a_real_value_status(monkeypatch, tmp_path, state):
 
 
 # ---------------------------------------------------------------------------
-# #56: install() wraps a check_host LeptonError
-# ---------------------------------------------------------------------------
-def test_fgo_install_wraps_a_check_host_lepton_error(tmp_path, monkeypatch):
-    from nadare.backends.fgo import installer
-    from nadare.backends.fgo.backend import FgoLeptonBackend
-    from nadare.backends.fgo.lepton import LeptonError
-
-    class _BoomAdapter:
-        context = "fgo"
-
-        def set_repo(self, repo):
-            pass
-
-        def check_host(self):
-            raise LeptonError("host check exploded")
-
-    backend = FgoLeptonBackend(
-        make_context(tmp_path, "fgo-lepton", {"accept_account_notice": True})
-    )
-    backend.adapter = _BoomAdapter()  # type: ignore[assignment]
-    monkeypatch.setattr(installer, "ensure_installer", lambda adapter, **k: tmp_path)
-
-    from nadare.core.backends import BackendError
-
-    with pytest.raises(BackendError, match="host check exploded"):
-        backend.install()
-
-
-# ---------------------------------------------------------------------------
 # #54: run()/verify()/check_host() honour a cancel token
 # ---------------------------------------------------------------------------
 def _wait_gone(pid: int, timeout: float = 5.0) -> bool:
@@ -155,59 +121,6 @@ def _sleeping_child(pid_file: Path) -> list[str]:
         "time.sleep(30)\n"
     )
     return [sys.executable, "-c", code]
-
-
-def test_run_cancel_stops_a_silent_child(tmp_path, monkeypatch):
-    from nadare.backends.fgo import lepton
-    from nadare.core import sandbox
-
-    monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
-    adapter = lepton.LeptonFgo(prefix=tmp_path / "p", config_dir=tmp_path / "c")
-    pid_file = tmp_path / "pid"
-    cancel = Cancel()
-
-    def _cancel_when_started() -> None:
-        deadline = time.monotonic() + 5
-        while not pid_file.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        cancel.cancel()
-
-    threading.Thread(target=_cancel_when_started, daemon=True).start()
-    with pytest.raises(Cancelled):
-        adapter.run(_sleeping_child(pid_file), timeout=30, cancel=cancel)
-    assert pid_file.exists()
-    assert _wait_gone(int(pid_file.read_text()))
-
-
-def test_verify_and_check_host_forward_the_cancel_token(tmp_path, monkeypatch):
-    from nadare.backends.fgo import lepton
-
-    adapter = lepton.LeptonFgo(prefix=tmp_path / "p", config_dir=tmp_path / "c")
-    seen: list[object] = []
-
-    def fake_run(cmd, timeout=60, cancel=None):
-        seen.append(cancel)
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    monkeypatch.setattr(adapter, "run", fake_run)
-    adapter.check_host_sh.parent.mkdir(parents=True, exist_ok=True)
-    adapter.check_host_sh.write_text("#!/bin/sh\n")
-    cancel = Cancel()
-    adapter.verify(cancel=cancel)
-    adapter.check_host(cancel=cancel)
-    assert seen == [cancel, cancel]
-
-
-def test_backend_verify_passes_the_context_cancel(tmp_path):
-    from nadare.backends.fgo.backend import FgoLeptonBackend
-
-    backend = FgoLeptonBackend(make_context(tmp_path, "fgo-lepton", {}))
-    seen: list[object] = []
-    backend.adapter.verify = lambda release=None, cancel=None: (  # type: ignore[method-assign]
-        seen.append(cancel) or {"returncode": 0, "output": "ok"}
-    )
-    backend.verify()
-    assert seen == [backend.ctx.cancel]
 
 
 # ---------------------------------------------------------------------------

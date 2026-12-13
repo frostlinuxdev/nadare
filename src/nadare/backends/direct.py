@@ -31,6 +31,7 @@ from typing import Any
 from ..core import (
     archivepins,
     atomicfile,
+    autoupdate,
     directdl,
     diskspace,
     gamedrive,
@@ -46,8 +47,10 @@ from ..core.config import as_bool, profile_value
 from ..core.events import Cancelled, Event
 from ..core.sandboxed import SANDBOX_EXEMPTION_OPTIONS
 from ..core.sources import Fetch, fetch_cancel, patch_list_fetch
+from .direct_background import BackgroundDownloadMixin
 from .direct_display import says_auto_wayland, x11_display_option
 from .direct_leftovers import LeftoverStateMixin
+from .direct_missing import MissingFilesMixin
 from .direct_receipt import RECEIPT_LIMIT, update_receipt  # noqa: F401 (re-exported)
 from .wine import profile_setting
 from .winegame import (
@@ -120,7 +123,9 @@ def _base_version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) if part.isdigit() else 0 for part in base.split("."))
 
 
-class DirectBackend(LeftoverStateMixin, WineGameBackend):
+class DirectBackend(
+    BackgroundDownloadMixin, MissingFilesMixin, LeftoverStateMixin, WineGameBackend
+):
     """Base for the per-game classes below; never registered on its own."""
 
     def _before_sync(self) -> None:
@@ -222,11 +227,7 @@ class DirectBackend(LeftoverStateMixin, WineGameBackend):
             "choice",
             "Wayland is the default. X11 (XWayland) can help if the window misbehaves.",
             default="auto",
-            choices=(
-                ("Auto (Wayland)", "auto"),
-                ("Wayland", "wayland"),
-                ("X11 (XWayland)", "x11"),
-            ),
+            choices=(("Auto (Wayland)", "auto"), ("Wayland", "wayland"), ("X11 (XWayland)", "x11")),
         ),
         Option(
             "download_workers",
@@ -237,6 +238,7 @@ class DirectBackend(LeftoverStateMixin, WineGameBackend):
             advanced=True,
         ),
         Option("launch_args", "Launch arguments", "args"),
+        autoupdate.OPTION,  # off by default (#2375)
         Option(
             "secure_mode",
             "Sandbox",
@@ -343,6 +345,8 @@ class DirectBackend(LeftoverStateMixin, WineGameBackend):
 
     def _missing_entries(self, *, verify: bool = True) -> list[Any]:
         plan = self.plan()
+        # The same list must be usable for Repair before it can diagnose damage.
+        self._refuse_downgrade(getattr(plan, "version", None))  # no version: nothing to refuse
         try:
             files, archives = directdl.plan_missing(
                 plan,
@@ -664,7 +668,8 @@ class DirectBackend(LeftoverStateMixin, WineGameBackend):
         if plan is None or self._plan_not_newer(plan.version):
             raise BackendError(f"{self.display_name}: no predownload is offered right now")
         cache = self._predownload_cache(plan.version)
-        self._remove_other_predownload_caches(cache)
+        if self.background is None:
+            self._remove_other_predownload_caches(cache)
         workers = directdl.worker_cap(plan, profile_value(self.ctx.profile, "download_workers"))
         files = None
         if (
@@ -678,6 +683,9 @@ class DirectBackend(LeftoverStateMixin, WineGameBackend):
                 patches = None
             if patches is not None and patches.found:
                 files = kuropatch.predownload_files(patches, plan)
+        if self.background is not None:
+            files = self._background_predownload_files(plan, cache, files)
+            self._remove_other_predownload_caches(cache)
         try:
             kwargs = {} if plan.sophon else {"files": files}
             result = directdl.predownload(
@@ -752,6 +760,7 @@ class DirectBackend(LeftoverStateMixin, WineGameBackend):
             update = (str(record["version"]), str(plan.version))
         elif earlier is not None:
             update = (earlier[0], str(plan.version))
+        self._check_background_update(plan, update, workers, chunk_cache, trusted)
         self._write_install_marker(update)
         from ..core.events import Event
 
@@ -886,7 +895,9 @@ class DirectBackend(LeftoverStateMixin, WineGameBackend):
         if not isinstance(plan.extra, dict) or kuropatch.EXTRA_KEY not in plan.extra:
             return ()
         try:
-            patches = kuropatch.prepare(plan, installed, self._patch_fetch)
+            patches = self._background_patches or kuropatch.prepare(
+                plan, installed, self._patch_fetch
+            )
         except directdl.DirectError as exc:
             self.info(f"{self.display_name}: no update patch ({exc}); downloading whole files")
             return ()
@@ -1106,31 +1117,6 @@ class DirectBackend(LeftoverStateMixin, WineGameBackend):
         self._ensure_game_drive()
         self._note_missing_files()
         return self._launch_direct()
-
-    def _note_missing_files(self) -> list[str]:
-        """Say once when files the last finished sync installed are gone (#2281 item 9).
-
-        Local record only, no network, never blocks Play. Sizes are not compared: a
-        translation patch or the game's own in-game update changes them on purpose.
-        """
-        try:
-            root = self.install_dir()
-            missing = sorted(
-                path for path in self._installed_files() if not (root / path).exists()
-            )
-        except (OSError, ValueError) as exc:  # bookkeeping must never fail a launch
-            log.debug("%s: could not check the installed files: %s", self.display_name, exc)
-            return []
-        if missing:
-            shown = ", ".join(missing[:3]) + (", …" if len(missing) > 3 else "")
-            count = "1 game file is" if len(missing) == 1 else f"{len(missing)} game files are"
-            message = (
-                f"{self.display_name}: {count} missing ({shown}). "
-                "If the game does not start or stops loading, run Check game files."
-            )
-            self.info(message, missing=len(missing))
-            self.ctx.emit(Event("status", message))
-        return missing
 
     def _ensure_game_drive(self) -> None:
         if not self.game_drive_letter:

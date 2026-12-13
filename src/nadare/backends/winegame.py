@@ -137,6 +137,17 @@ KIND = "arknights-yostar"
 atomic_write_json = _atomic_write_json
 
 
+class OlderFileList(BackendError):
+    """A list refused by sync cannot tell us whether installed files are damaged."""
+
+    def __init__(self, message: str, offered: object, installed: object) -> None:
+        super().__init__(message)
+        self.check_message = (
+            f"Nadare's file list ({offered}) is older than the installed game ({installed}). "
+            "Files cannot be checked yet. Wait for the list to catch up or update Nadare."
+        )
+
+
 class WineGameBackend(
     GamePidsMixin,
     InstallerMixin,
@@ -319,10 +330,12 @@ class WineGameBackend(
         """
         installed = self._installed_version()
         if version_older(plan_version, installed):
-            raise BackendError(
+            raise OlderFileList(
                 f"{self.display_name}: the download information offers {plan_version}, which is "
                 f"older than the installed {installed}. Nothing was changed. The publisher's "
-                "index may be out of date; try again later or update Nadare."
+                "index may be out of date; try again later or update Nadare.",
+                plan_version,
+                installed,
             )
 
     def _sync_direct(self) -> dict[str, Any]:
@@ -473,8 +486,7 @@ class WineGameBackend(
     ) -> tuple[dict[str, Any], str | None, Status | None]:
         """The version/update fields and not-installed check of a direct install."""
         additions: dict[str, Any] = {}
-        record = self._read_version_file()
-        version = str(record["version"]) if record else None
+        version = self._installed_version()
         if version:
             additions["version"] = version
             if self.version_is_download:
@@ -792,6 +804,7 @@ class WineGameBackend(
             checks["runner"] = not self._runner_missing()
         missing: list[Any] = []
         manifest_note = ""
+        skipped = ""
         if direct:
             checks["installation"] = not self._install_incomplete()
             if checks["installation"] and checks["launcher"]:
@@ -799,13 +812,17 @@ class WineGameBackend(
                     missing = (
                         self._missing_entries(verify=False) if quick else self._missing_entries()
                     )
+                except OlderFileList as exc:
+                    skipped = exc.check_message
                 except (BackendError, *self._manifest_errors) as exc:
                     # Offline or a broken manifest: do not call the files bad.
                     manifest_note = f" (could not compare with the game's file list: {exc})"
                 else:
                     checks["files"] = not missing
         failed = [name for name, ok in checks.items() if not ok]
-        if not failed and quick and "files" in checks:
+        if not failed and skipped:
+            message = skipped
+        elif not failed and quick and "files" in checks:
             message = (
                 "sizes match: every game file is there at its expected size (a quick check; "
                 "Check game files also compares their contents)"
@@ -826,8 +843,7 @@ class WineGameBackend(
             message = "integrity check failed: " + ", ".join(failed)
         if not checks["prefix"]:
             message += " Rebuild the Wine prefix in Settings."
-        return {
-            "verified": not failed,
+        report: dict[str, Any] = {
             "message": message,
             "checks": checks,
             "quick": quick,
@@ -835,12 +851,17 @@ class WineGameBackend(
             "prefix": str(self.prefix()),
             "exe": str(target) if target else "",
         }
+        if skipped and not failed:
+            report["outcome"] = "nothing_to_verify"
+        else:
+            report["verified"] = not failed
+        return report
 
     def _refuse_if_shared(self, tree: Path, action: str = "remove") -> None:
         """Never delete or move a tree another profile's install dir or prefix overlaps."""
-        from ..core.removal import _shared_with
+        from ..core.removal import shared_with
 
-        other = _shared_with(self.ctx.config.profiles, self.ctx.name, tree.resolve())
+        other = shared_with(self.ctx.config.profiles, self.ctx.name, tree.resolve())
         if other:
             raise BackendError(f"refusing to {action} {tree}: it is shared with profile {other!r}")
 

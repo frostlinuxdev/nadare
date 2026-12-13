@@ -15,7 +15,16 @@ import urllib.parse
 from collections.abc import Iterable
 from pathlib import Path
 
-from . import gamesandbox, hostlibs, linkrelay, paths, sandbox, sandboxpaths
+from . import (
+    gamesandbox,
+    hostlibs,
+    linkrelay,
+    paths,
+    protoncmd,
+    sandbox,
+    sandboxpaths,
+    steamrtbox,
+)
 from .backends import BackendError, Option
 from .config import as_bool, profile_value
 
@@ -137,6 +146,32 @@ class SandboxMixin:
         """The game folder the Sandbox binds writable, or ``None``."""
         raise NotImplementedError
 
+    def _steam_runtime_tree(self, argv: list[str], thing: str) -> steamrtbox.Tree | None:
+        """A prepared Steam Runtime tree for a direct Proton launch, when opted in (#2395).
+
+        Only a plain ``proton`` command: a wrapper in front (MangoHud) is a Flatpak program the
+        tree's /usr does not have. Any failure says so in one line and plays as before.
+        """
+        config = getattr(getattr(self, "ctx", None), "config", None)
+        if not steamrtbox.wanted(getattr(config, "data", None)):
+            return None
+        if not protoncmd.is_direct_proton(argv):
+            return None
+        spawn = gamesandbox._flatpak_spawn() or "flatpak-spawn"
+        ctx = getattr(self, "ctx", None)
+        runtime = steamrtbox.runtime_dir() or steamrtbox.fetch_runtime(
+            emit=getattr(ctx, "emit", None), cancel=getattr(ctx, "cancel", None)
+        )
+        tree, why = steamrtbox.ready(runtime, spawn=spawn)
+        if tree is None:
+            log.warning("Sandbox: Steam Runtime not used: %s", why)
+            self.info(
+                f"Sandbox: the Steam Runtime could not be used ({why}); {thing} runs without it."
+            )
+            return None
+        log.info("Sandbox: %s runs in the Steam Runtime tree %s", thing, tree.root)
+        return tree
+
     def secure_mode_enabled(self) -> bool:
         return gamesandbox.wanted(
             self.ctx.profile,
@@ -253,6 +288,7 @@ class SandboxMixin:
                 except OSError:
                     pass
                 pipe = self._start_link_relay(cache)
+            tree = self._steam_runtime_tree(argv, thing)
             try:
                 wrapped = gamesandbox.wrap_flatpak(
                     argv,
@@ -266,8 +302,11 @@ class SandboxMixin:
                     network=network,
                     user_paths=sandboxpaths.read(self.ctx.profile),
                     on_refused=self.info,
+                    steam_runtime=tree,
                 )
             except gamesandbox.BroadBindError as exc:
+                if tree is not None:
+                    tree.release()
                 if links:
                     self._stop_link_relay()
                 # On by default or switched on: never run unsandboxed just because the game's
@@ -275,9 +314,13 @@ class SandboxMixin:
                 # The user decides: move the game, or turn the Sandbox off for it.
                 raise BackendError(_broad_message(exc, subject=subject, forced=force)) from exc
             except BaseException:
+                if tree is not None:
+                    tree.release()
                 if links:
                     self._stop_link_relay()
                 raise
+            if tree is not None:
+                tree.release_later()
             self.info(f"Sandbox: your home folder is hidden from {thing}.", sandbox=True)
             self._sandbox_wrapped = True
             return wrapped

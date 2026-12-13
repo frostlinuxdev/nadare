@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""b20 GUI/text follow-ups: small screens, text scaling, wording and FGO import."""
+"""b20 GUI/text follow-ups: small screens, text scaling, wording."""
 
 from __future__ import annotations
 
@@ -210,56 +210,11 @@ def test_remember_me_help_avoids_keyring_jargon():
         assert "doctor" not in lowered
 
 
-# ---- #336 F-07 / F-08 --------------------------------------------------------
-def test_fgo_catalog_entry_is_labelled_na():
-    from nadare.gui.add_game import available_catalog
-
-    games = {game.kind: game for game in available_catalog()}
-    assert "NA" in games["fgo-lepton"].display
-
-
-def test_missing_gpu_is_not_reported_as_ok():
-    from nadare.backends.fgo import readiness
-
-    check = readiness._gpu_check(readiness.Probe(glob=lambda pattern: []))
-    assert check.ok is False
-    assert check.tier == "warning"
-
-
 # ---- #336 F-09 the script backend's Wine prefix is editable -------------------
 def test_script_backend_offers_an_editable_prefix():
     from nadare.backends.script import ScriptBackend
 
     assert any(option.key == "prefix" for option in ScriptBackend.options)
-
-
-# ---- #288 import an existing lepton-fgo prefix --------------------------------
-
-
-# ---- #361 F-11 a missing check-host.sh names the real fix ---------------------
-def test_missing_check_host_script_says_how_to_restore_it(tmp_path, monkeypatch):
-    from _backend_helpers import make_context
-
-    from nadare.backends.fgo import installer
-    from nadare.backends.fgo.backend import FgoLeptonBackend
-    from nadare.core.backends import BackendError
-
-    ctx = make_context(tmp_path, "fgo-lepton", {"accept_account_notice": True})
-    backend = FgoLeptonBackend(ctx)
-    monkeypatch.setattr(backend, "requires_notice_ack", lambda: False)
-    monkeypatch.setattr(installer, "ensure_installer", lambda *a, **k: tmp_path / "repo")
-    monkeypatch.setattr(
-        backend.adapter,
-        "check_host",
-        lambda **k: {"ok": False, "missing": ["check-host.sh not found"]},
-    )
-    with pytest.raises(BackendError) as exc:
-        backend.install()
-    message = exc.value.message
-    assert "check-host.sh" in message
-    assert "lepton-fgo" in message
-    assert "package manager" not in message.lower()
-    assert "install" in message.lower()
 
 
 # ---- #204 CZN X11 limitation is documented --------------------------------

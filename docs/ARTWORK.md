@@ -127,7 +127,7 @@ python3 - <<'PY'
 from curl_cffi import requests; import pathlib
 out = pathlib.Path.home()/".local/share/nadare/covers"; out.mkdir(parents=True, exist_ok=True)
 Q = "query($s:String){Media(search:$s,type:ANIME){coverImage{extraLarge}}}"
-for name, term in [("fgo","Fate/Grand Order"),("arknights","Arknights")]:
+for name, term in [("arknights","Arknights")]:
     u = requests.post("https://graphql.anilist.co", impersonate="firefox", timeout=30,
                       json={"query":Q,"variables":{"s":term}}).json()["data"]["Media"]["coverImage"]["extraLarge"]
     (out/f"{name}.jpg").write_bytes(requests.get(u, impersonate="firefox", timeout=60).content)
