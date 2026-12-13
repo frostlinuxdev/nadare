@@ -362,6 +362,7 @@ def test_runlog_automatic_launch_still_writes_observed_line(tmp_path: Path, monk
         tmp_path,
         "direct-pgr",
         {
+            "graphics_api": "auto",
             "install_dir": str(tmp_path / "game"),
             "prefix": str(tmp_path / "prefix"),
         },
@@ -371,7 +372,7 @@ def test_runlog_automatic_launch_still_writes_observed_line(tmp_path: Path, monk
     _setup_launch(tmp_path, monkeypatch, backend, probe_result="DXVK on Vulkan")
 
     assert backend.launch() == 0
-    assert _observed_lines(events) == ["graphics_api: chosen auto, observed dx11 (maps)"]
+    assert _observed_lines(events) == ["graphics_api: chosen dx11, observed dx11 (maps)"]
 
 
 def test_runlog_writes_observed_unknown_and_never_raises_when_unreadable(

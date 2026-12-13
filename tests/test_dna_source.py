@@ -152,7 +152,7 @@ def test_backend_is_a_catalog_direct_kind_that_requires_the_sandbox():
 
     assert DnaBackend.kind == "direct-dna"
     assert "direct-dna" in directkinds.DIRECT_KINDS
-    assert directkinds.tier_of("direct-dna") == directkinds.TIER_EXPERIMENTAL
+    assert directkinds.tier_of("direct-dna") == directkinds.TIER_VERIFIED
     assert profilenames.SHORT_NAMES["direct-dna"] == "dna"
     assert backends.sandbox_required("direct-dna") is True
     assert DnaBackend.account_notice and "Anti-Cheat Expert" in DnaBackend.account_notice

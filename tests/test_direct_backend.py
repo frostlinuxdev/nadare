@@ -11,10 +11,8 @@ from pathlib import Path
 import pytest
 from _backend_helpers import make_context
 from _httpserver import Server
-from _parts_patch import patch_everywhere
 
 from nadare.backends import direct
-from nadare.backends import winegame as wg
 from nadare.backends.winegame import WineGameBackend
 from nadare.core import directdl as dd
 from nadare.core import directkinds as dk
@@ -172,9 +170,8 @@ def test_a_lost_archive_record_is_reported_by_name(game):
 
 def test_check_update_caches_the_published_version(game, monkeypatch):
     game.install()
-    patch_everywhere(  # the install just refreshed the cache
-        monkeypatch, wg, "UPDATE_CHECK_INTERVAL", 0
-    )
+    # The install just refreshed the cache; the age gate reads the shared interval (#2439).
+    monkeypatch.setattr("nadare.core.backends.UPDATE_CHECK_INTERVAL", 0)
     game.state["version"] = "9"
     game.check_update()
     st = game.status()
@@ -478,14 +475,12 @@ def test_other_launcher_games_keep_the_default_game_id(tmp_path, monkeypatch):
 def test_tiers_mark_only_the_launched_games_as_verified():
     from nadare.core import directkinds as dk
 
-    assert dk.VERIFIED_KINDS <= dk.CATALOG_KINDS
-    # Every tier is a known one (all catalog games are Verified since the launcher duplicates
-    # were retired, 2026-11-10; a new game starts Experimental).
+    assert dk.VERIFIED_KINDS <= dk.BUILTIN_BACKENDS.keys()
+    # CATALOG_KINDS covers only direct and launcher Wine games.
     not_verified = sorted(k for k in dk.CATALOG_KINDS if dk.tier_of(k) != dk.TIER_VERIFIED)
     # New Experimental games: list each here on purpose.
     assert not_verified == [
-        "direct-bpsr", "direct-dna", "direct-petit-planet", "direct-r1999",
-        "direct-silverpalace", "direct-snowbreak", "direct-strinova", "direct-tof",
+        "direct-bpsr", "direct-snowbreak", "direct-strinova", "direct-tof",
     ]
     assert dk.tier_of("direct-bd2") == "Verified"
     assert dk.tier_of("direct-endfield") == "Verified"

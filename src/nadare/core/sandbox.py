@@ -124,8 +124,7 @@ def proton_direct(
     # Proton expects the Steam Runtime's libraries; the Flatpak runtime has different
     # versions. Only Proton gets this path, never Nadare itself.
     if PROTON_LIBS.is_dir():
-        parts = [str(PROTON_LIBS / "x86_64"), str(PROTON_LIBS / "i386")]
-        env["LD_LIBRARY_PATH"] = ":".join(parts)
+        env["LD_LIBRARY_PATH"] = str(PROTON_LIBS / "x86_64")
     return argv, env
 
 

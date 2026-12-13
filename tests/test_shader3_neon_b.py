@@ -295,11 +295,10 @@ def test_total_warning_must_not_double_count_shared_prefix_dxvk_cache(
     )
 
 
-def test_czn_sandboxed_launch_logs_sandbox_nvidia_cache_not_host(
+def test_czn_sandboxed_launch_logs_per_game_nvidia_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """CznBackend._prefix_command(..., sandboxed=True) must pass sandboxed=True to
-    shadercache.log_caches() so it reports the Sandbox NVIDIA cache, not the host's."""
+    """CZN uses the same per-game NVIDIA cache inside the Sandbox."""
     cfg_path = tmp_path / "config.json"
     profile = {
         "backend": "stove-czn",
@@ -325,7 +324,7 @@ def test_czn_sandboxed_launch_logs_sandbox_nvidia_cache_not_host(
     backend._prefix_command(["game.exe"], sandboxed=True)
 
     line = next(m for m in messages if m.startswith("shader caches:"))
-    expected_nvidia = paths.cache_dir() / "sandbox-cache" / "nvidia"
+    expected_nvidia = paths.shader_cache_dir() / "games/czn/nvidia"
     assert f"NVIDIA={expected_nvidia}" in line, (
         f"CznBackend sandboxed launch logged host NVIDIA cache instead of {expected_nvidia}: {line}"
     )

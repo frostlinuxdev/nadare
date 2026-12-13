@@ -42,6 +42,8 @@ def update_size_line(extensions: Mapping[str, object]) -> str:
     disk = size("update_disk_bytes")
     if not download:
         return ""
+    if extensions.get("update_download_estimate") is True:
+        return f"Estimated update download is {human_size(download)}."
     text = f"Update: about {human_size(download)} download"
     if disk:
         text += f", {human_size(disk)} free needed"

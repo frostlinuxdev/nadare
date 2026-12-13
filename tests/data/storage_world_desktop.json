@@ -24,11 +24,6 @@
     "{MNT}/Games/Nadare/Chaos Zero Nightmare"
    ]
   },
-  "FGO": {
-   "backend": "fgo-lepton",
-   "prefix": "{HOME}/.local/share/lepton-nv",
-   "install_dir": ""
-  },
   "STELLASORA": {
    "backend": "stellasora-yostar",
    "install_dir": "{MNT}/Games/Stella Sora/YostarGames/StellaSora_EN"

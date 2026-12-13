@@ -77,7 +77,7 @@ def _wine_profile(tmp_path, *, exe="game.exe", profile=None):
 
 
 def test_the_shared_environment_builder_does_not_set_them(monkeypatch):
-    """wineboot, installers, scripts and Lepton share ``build_env``: none of them need these."""
+    """wineboot, installers, scripts share ``build_env``: none of them need these."""
     _clear_layer_env(monkeypatch)
     env = process.build_env({}, base={})
     for name in FIRST_FRAME_ENV:

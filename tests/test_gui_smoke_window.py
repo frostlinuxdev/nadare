@@ -207,14 +207,12 @@ def test_game_page_login_only_for_backends_that_log_in(tmp_path, qapp, monkeypat
     )
     config = Config.load(tmp_path / "config.json")
     config.add_profile("czn", backend="stove-czn", title="CZN")
-    config.add_profile("fgo", backend="fgo-lepton", title="FGO")
     config.add_profile("ak", backend="arknights-yostar", title="Arknights")
     config.add_profile("ss", backend="stellasora-yostar", title="Stella Sora")
     config.add_profile("wine", backend="wine", title="Wine")
 
     for name, expected in (
         ("czn", True),
-        ("fgo", False),
         ("ak", False),
         ("ss", False),
         ("wine", False),

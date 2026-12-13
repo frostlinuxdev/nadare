@@ -23,6 +23,9 @@ from ...core import (
     storage,
 )
 from ...core.backends import (
+    UPDATE_CHECK_INTERVAL as UPDATE_CHECK_INTERVAL,
+)
+from ...core.backends import (
     BackendError,
 )
 from ...core.gameversion import (
@@ -53,9 +56,6 @@ def _marker_version(version: str) -> str:
 
 #: Written after a successful direct sync: the manifest version actually installed.
 #: (``VERSION_FILE`` is owned by :mod:`nadare.core.gameversion`.)
-
-#: How long a fetched published version stays fresh (6 hours).
-UPDATE_CHECK_INTERVAL = 6 * 60 * 60
 
 
 class VersionsMixin:
@@ -239,13 +239,8 @@ class VersionsMixin:
         except AttributeError:
             pass
         cached = self._read_latest()
-        if cached is not None:
-            try:
-                age = time.time() - float(cached.get("checked_at", 0))
-            except (TypeError, ValueError):
-                age = UPDATE_CHECK_INTERVAL
-            if 0 <= age < UPDATE_CHECK_INTERVAL:
-                return
+        if cached is not None and self.ctx.published_version_fresh(cached.get("checked_at")):
+            return
         try:
             manifest = self._load_manifest()
         except (BackendError, RuntimeError, OSError) as exc:

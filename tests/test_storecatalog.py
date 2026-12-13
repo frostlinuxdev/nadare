@@ -25,10 +25,10 @@ from nadare.core.directkinds import (
 from nadare.core.diskspace import human_size
 from nadare.core.storecatalog import StoreEntry, entries
 
-#: The older backends that are not in directkinds but are in the Add Game wizard.
+#: Store rows outside directkinds, including the unavailable FGO listing.
 LEGACY_KINDS = {
     "stove-czn",
-    "fgo-lepton",
+    "fgo",
     "arknights-yostar",
     "stellasora-yostar",
     "hbr-yostar",
@@ -114,7 +114,7 @@ def test_store_lists_exactly_the_games_the_wizard_offers() -> None:
 
     wizard = {game.kind for game in available_catalog()}
     # Steam games are Store-only tiles: the Store adds them with the Steam set-up checklist.
-    assert {e.kind for e in entries() if not steamstore.app_id_of(e.kind)} == wizard
+    assert {e.kind for e in entries() if e.available and not steamstore.app_id_of(e.kind)} == wizard
 
 
 def test_older_games_get_their_tiers_and_delivery_labels() -> None:
@@ -131,11 +131,11 @@ def test_older_games_get_their_tiers_and_delivery_labels() -> None:
     assert by_kind["arknights-yostar"].delivery_label == DIRECT_LABEL
     assert by_kind["stellasora-yostar"].title == "Stella Sora"
     assert by_kind["stellasora-yostar"].delivery_label == DIRECT_LABEL
-    if "fgo-lepton" in by_kind:
-        assert by_kind["fgo-lepton"].title == "Fate/Grand Order"
-        assert by_kind["fgo-lepton"].tier == TIER_EXPERIMENTAL
-        assert by_kind["fgo-lepton"].tier_help == TIER_HELP[TIER_EXPERIMENTAL]
-        assert by_kind["fgo-lepton"].delivery_label == "Android container"
+    if "fgo" in by_kind:
+        assert by_kind["fgo"].title == "Fate/Grand Order"
+        assert by_kind["fgo"].tier == TIER_EXPERIMENTAL
+        assert by_kind["fgo"].tier_help == TIER_HELP[TIER_EXPERIMENTAL]
+        assert by_kind["fgo"].delivery_label == "Not available yet"
 
 
 @pytest.mark.parametrize(
@@ -267,10 +267,10 @@ def test_older_games_follow_the_same_filters_and_availability(monkeypatch) -> No
     assert [entry.kind for entry in entries(query="chaos")] == ["stove-czn"]
     verified = {entry.kind for entry in entries(tier=TIER_VERIFIED)}
     assert {"stove-czn", "arknights-yostar", "stellasora-yostar"} <= verified
-    assert "fgo-lepton" not in verified
-    monkeypatch.setattr(backends, "unavailable", lambda: {"fgo-lepton", "stove-czn"})
+    assert "fgo" not in verified
+    monkeypatch.setattr(backends, "unavailable", lambda: {"fgo", "stove-czn"})
     kinds = {entry.kind for entry in entries()}
-    assert not {"fgo-lepton", "stove-czn"} & kinds
+    assert not {"fgo", "stove-czn"} & kinds
     assert {
         "arknights-yostar",
         "stellasora-yostar",

@@ -2,10 +2,10 @@
 # Copyright (C) 2026 Nadare contributors
 """Owned shader cache paths and bounded, read-only storage diagnostics.
 
-Mesa is shared by every game (``<root>/mesa``); VKD3D is per profile
-(``<root>/games/<profile>/vkd3d``); DXVK stays in the prefix; NVIDIA's driver
-cache is only reported, never moved or cleared. Mesa is capped at 2 GB unless
-the profile overrides ``MESA_SHADER_CACHE_MAX_SIZE``. Sizes are logical bytes, or
+Each game has Mesa (2G), NVIDIA (4 GiB) and VKD3D folders under
+``<root>/games/<profile>`` so one game cannot evict another's shaders (#2465).
+DXVK stays in the prefix. The old shared caches are read-only diagnostics.
+Sizes are logical bytes, or
 ``None`` when the bounded scan did not finish.
 """
 
@@ -54,8 +54,43 @@ _RUNNER_VERSION_FILES: dict[str, tuple[str, ...]] = {
 }
 
 
-def mesa_dir() -> Path:
-    return paths.shader_cache_dir() / "mesa"
+def mesa_dir(profile: str | None = None) -> Path:
+    """Without a profile, return the old shared folder for reporting only."""
+    if profile is None:
+        return paths.shader_cache_dir() / "mesa"
+    return game_dir(profile) / "mesa"
+
+
+def game_dir(profile: str) -> Path:
+    if not valid_profile_name(profile):
+        raise ValueError("invalid profile name")
+    return paths.shader_cache_dir() / "games" / profile
+
+
+def nvidia_dir(profile: str) -> Path:
+    return game_dir(profile) / "nvidia"
+
+
+def shared_nvidia(root: Path) -> dict[str, tuple[str, Path]]:
+    return {
+        "nvidia": ("NVIDIA (shared, from before)", root / "nvidia/GLCache"),
+        "nvidia-sandbox": (
+            "NVIDIA Sandbox (shared, from before)",
+            paths.cache_dir() / "sandbox-cache/nvidia/GLCache",
+        ),
+    }
+
+
+def vkd3d_dir(profile: str) -> Path:
+    return game_dir(profile) / "vkd3d"
+
+
+def game_layers(profile: str) -> dict[str, tuple[str, Path]]:
+    return {
+        "Mesa": ("MESA_SHADER_CACHE_DIR", mesa_dir(profile)),
+        "VKD3D": ("VKD3D_SHADER_CACHE_PATH", vkd3d_dir(profile)),
+        "NVIDIA": ("__GL_SHADER_DISK_CACHE_PATH", nvidia_dir(profile)),
+    }
 
 
 def _ensure_owned_dir(folder: Path) -> None:
@@ -88,12 +123,6 @@ def _ensure_owned_dir(folder: Path) -> None:
         os.close(fd)
 
 
-def vkd3d_dir(profile: str) -> Path:
-    if not valid_profile_name(profile):
-        raise ValueError("invalid profile name")
-    return paths.shader_cache_dir() / "games" / profile / "vkd3d"
-
-
 def prepare(
     profile: str,
     env: dict[str, str],
@@ -112,14 +141,20 @@ def prepare(
     different DXVK or VKD3D build than the last Play gets one note (see
     :func:`note_runner_change`).
     """
-    env["MESA_SHADER_CACHE_MAX_SIZE"] = "2G"
-    for key, folder in (
-        ("MESA_SHADER_CACHE_DIR", mesa_dir()),
-        ("VKD3D_SHADER_CACHE_PATH", vkd3d_dir(profile)),
-    ):
-        if key in env and env[key] != str(folder):
-            info(f"shader cache: replacing host {key} with {folder}")
-        env[key] = str(folder)
+
+    def default(key: str, value: str) -> None:
+        if key in env and env[key] != value:
+            info(f"shader cache: replacing host {key} with {value}")
+        env[key] = value
+
+    default("MESA_SHADER_CACHE_MAX_SIZE", "2G")
+    # A desktop-wide cleanup opt-out would disable the per-game limit (#2465).
+    if env.pop("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", None) is not None:
+        info("shader cache: ignoring host __GL_SHADER_DISK_CACHE_SKIP_CLEANUP")
+    default("__GL_SHADER_DISK_CACHE", "1")
+    default("__GL_SHADER_DISK_CACHE_SIZE", "4294967296")
+    for key, folder in game_layers(profile).values():
+        default(key, str(folder))
         try:
             _ensure_owned_dir(folder)
             if not os.access(folder, os.W_OK):
@@ -325,8 +360,8 @@ def cache_layers(
     """Return layer -> (effective path, bytes) for the launch log and storage views.
 
     Proton uses ``steamuser``; plain Wine's user is the desktop user (``USER``).
-    No prefix-wide scan is needed. NVIDIA is reported only: the Sandbox keeps its
-    own copy under the sandbox cache, the host cache is never touched.
+    Both launch paths use the same per-game caches. Report both old NVIDIA
+    locations even when the Sandbox rewrites XDG_CACHE_HOME.
     An explicitly empty driver override has an unknown location; do not scan cwd
     or claim that the driver uses Nadare's default.
     """
@@ -334,30 +369,21 @@ def cache_layers(
     # A malformed host username must not turn the diagnostic into an arbitrary scan.
     if user in (".", "..") or "/" in user or "\\" in user:
         user = "steamuser"
-    nvidia_root = (
-        paths.cache_dir() / "sandbox-cache"
-        if sandboxed
-        else Path(env.get("XDG_CACHE_HOME") or paths.cache_dir().parent)
-    )
-    folders: dict[str, Path | None] = {
-        "Mesa": Path(env.get("MESA_SHADER_CACHE_DIR", str(mesa_dir()))),
-        "VKD3D": Path(env.get("VKD3D_SHADER_CACHE_PATH", str(vkd3d_dir(profile)))),
-        "DXVK": prefix / "drive_c/users" / user / "AppData/Local/dxvk",
-        "NVIDIA": nvidia_root / "nvidia",
-    }
-    for layer, key in (("Mesa", "MESA_SHADER_CACHE_DIR"), ("VKD3D", "VKD3D_SHADER_CACHE_PATH")):
-        if env.get(key) == "":
-            folders[layer] = None
-    anchors = {
-        "Mesa": paths.cache_dir(),
-        "VKD3D": paths.cache_dir(),
-        "DXVK": prefix,
-        "NVIDIA": nvidia_root,
-    }
-    return {
-        layer: (folder, _layer_size(folder, anchors[layer]) if folder is not None else None)
-        for layer, folder in folders.items()
-    }
+    host = paths.cache_dir().parent
+    if not sandboxed:
+        host = Path(env.get("XDG_CACHE_HOME") or host)
+    layers: dict[str, tuple[Path | None, int | None]] = {}
+    for layer, (key, default) in game_layers(profile).items():
+        value = env.get(key, str(default))
+        folder = Path(value) if value else None
+        size = _layer_size(folder, paths.cache_dir()) if folder is not None else None
+        layers[layer] = (folder, size)
+    dxvk = prefix / "drive_c/users" / user / "AppData/Local/dxvk"
+    layers["DXVK"] = (dxvk, _layer_size(dxvk, prefix))
+    for label, folder in shared_nvidia(host).values():
+        anchor = host if _inside(folder, host) else paths.cache_dir()
+        layers[label] = (folder, _layer_size(folder, anchor))
+    return layers
 
 
 def log_caches(

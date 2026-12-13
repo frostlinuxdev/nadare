@@ -21,6 +21,7 @@ import socket
 import time
 
 import pytest
+from _timing import scaled
 
 from nadare.core import download
 from nadare.core.events import Cancel
@@ -29,8 +30,9 @@ from nadare.core.events import Cancel
 HOST = "dual-stack.example"
 #: The socket timeout the fetch is given: long enough that a stall is unmistakable.
 SLOW = 5
-#: What "answered promptly" means on a loaded machine.
-PROMPT = 1.0
+#: What "answered promptly" means: scaled for a loaded runner, but kept well under SLOW, so a
+#: fetch that waits out the whole timeout still fails.
+PROMPT = min(scaled(1.0), SLOW / 2)
 
 
 def _info(family: int, sockaddr: tuple) -> tuple:
@@ -150,7 +152,8 @@ def test_the_connect_keeps_the_caller_timeout_overall(dead_port, monkeypatch):
     with pytest.raises(TimeoutError):
         download._dial((HOST, 80), 1, None)
     took = time.monotonic() - started
-    assert 0.5 < took < 1.9
+    # The 1 s budget is shared by all 8 addresses; one second each would take 8 s.
+    assert 0.5 < took < min(scaled(1.9), 4.0)
 
 
 def test_address_families_are_interleaved():

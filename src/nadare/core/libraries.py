@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import stat
+import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,6 +60,9 @@ class Manifest:
     install_dir: Path | None
     prefix: Path | None
     made_by_nadare: tuple[str, ...]
+    version: str | None = None
+    complete: bool = True
+    install_id: str | None = None
 
 
 #: What :func:`scan` finds: a game on disk that no profile uses yet.
@@ -89,6 +93,8 @@ def library_roots(config) -> list[Path]:
         if "\x00" in raw:
             log.warning("ignoring a library path with a NUL: %r", raw)
             continue
+        if Path(os.path.expanduser(raw)).is_symlink():
+            continue  # add_library stores resolved paths. The drive has been replaced.
         root = _real(raw)
         if root not in roots:
             roots.append(root)
@@ -263,7 +269,24 @@ def remove_library(config, path: str | os.PathLike[str]) -> bool:
 # ---- manifest ---------------------------------------------------------------------------------
 
 
-def write_manifest(profile: Mapping[str, Any], game_dir: str | os.PathLike[str]) -> Path | None:
+def install_id(config) -> str:
+    """Create the local installation's ID only when saving a new game."""
+    value = config.data.get("install_id")
+    if not isinstance(value, str) or not value:
+        value = config.data["install_id"] = uuid.uuid4().hex
+    return value
+
+
+def made_here(config, manifest: Manifest) -> tuple[str, ...]:
+    """Only a matching maker can reclaim trees. Old manifests have no maker."""
+    if manifest.install_id and manifest.install_id == config.data.get("install_id"):
+        return manifest.made_by_nadare
+    return ()
+
+
+def write_manifest(
+    profile: Mapping[str, Any], game_dir: str | os.PathLike[str], *, maker: str | None = None
+) -> Path | None:
     """Write ``game_dir/nadare-game.json`` for ``profile``; ``None`` when it does not fit.
 
     Every folder the profile names must lie inside ``game_dir``; a game whose folders are
@@ -293,6 +316,8 @@ def write_manifest(profile: Mapping[str, Any], game_dir: str | os.PathLike[str])
     if not any(field in data for field in _FOLDERS):
         return None
     data["made_by_nadare"] = made
+    if made and isinstance(maker, str) and maker:
+        data["install_id"] = maker
     target = folder / MANIFEST_NAME
     folder.mkdir(parents=True, exist_ok=True)
     # A unique private temp name (a link planted in the game-writable folder is never
@@ -311,7 +336,11 @@ def _game_folder(
 
 
 def record_new_game(
-    profile: Mapping[str, Any], name: str, *, default_root: str | os.PathLike[str] | None = None
+    profile: Mapping[str, Any],
+    name: str,
+    *,
+    default_root: str | os.PathLike[str] | None = None,
+    maker: str | None = None,
 ) -> Path | None:
     """Write the manifest for a game Nadare just made a folder for; ``None`` when it has none.
 
@@ -322,7 +351,7 @@ def record_new_game(
     if game_dir is None:
         return None
     try:
-        return write_manifest(profile, game_dir)
+        return write_manifest(profile, game_dir, maker=maker)
     except OSError:
         return None
 
@@ -397,9 +426,13 @@ def _sync_game(config, name: str, *, remember_library: bool = True) -> bool:
         # Only a backend's own state is there (BackendContext.data_dir makes the folder on
         # any use): no manifest for a game that is not installed (#1362).
         return False
-    if not _matches(read_manifest(game_dir), profile):
+    manifest = read_manifest(game_dir)
+    maker = config.data.get("install_id")
+    foreign = manifest and manifest.install_id and manifest.install_id != maker
+    if not foreign and not _matches(manifest, profile):
         try:
-            write_manifest(profile, game_dir)
+            # A legacy record does not prove which installation made these folders.
+            write_manifest(profile, game_dir, maker=manifest.install_id if manifest else maker)
         except OSError:
             pass
     if not remember_library:
@@ -529,6 +562,17 @@ def _catalog_kind(kind: object) -> bool:
     return isinstance(kind, str) and backends.one_per_game(kind)
 
 
+def _unlinked(base: Path, relative: Path) -> bool:
+    """Reject a link anywhere along a relative path before descending into it."""
+    if relative.is_absolute() or ".." in relative.parts:
+        return False
+    for part in relative.parts:
+        base = base / part
+        if base.is_symlink():
+            return False
+    return True
+
+
 def _read(game_dir: Path) -> Manifest:
     """The manifest in ``game_dir``; raises ``ValueError`` with a short reason."""
     file = game_dir / MANIFEST_NAME
@@ -573,6 +617,13 @@ def _read(game_dir: Path) -> Manifest:
             continue
         if not isinstance(value, str) or not value or os.path.isabs(value):
             raise ValueError(f"{field} must be a path inside the game folder")
+        try:
+            unlinked = _unlinked(game_dir, Path(value))
+        except OSError as exc:
+            # A damaged path (too long a name) is a damaged manifest, not a crash (#2454).
+            raise ValueError(f"{field} cannot be checked ({exc.strerror or exc})") from None
+        if not unlinked:
+            raise ValueError(f"{field} must stay inside the game folder without links")
         target = _real(game_dir / value)
         if not _inside(target, game_dir):
             raise ValueError(f"{field} points outside the game folder")
@@ -590,6 +641,7 @@ def _read(game_dir: Path) -> Manifest:
     return Manifest(
         game_dir=game_dir,
         kind=kind,
+        install_id=data.get("install_id") if isinstance(data.get("install_id"), str) else None,
         title=title.strip() or kind,
         install_dir=found["install"],
         prefix=found["prefix"],
@@ -623,16 +675,19 @@ def _game_dirs(root: Path) -> list[Path]:
     seen: set[Path] = set()
     for base in _game_bases(root):
         try:
+            if not _unlinked(root, base.relative_to(root)):
+                continue
             entries = sorted(base.iterdir())
         except OSError:
             continue
         for entry in entries:
-            manifest = entry / MANIFEST_NAME
-            has_manifest = manifest.exists() or manifest.is_symlink()
-            if entry.name == NADARE_DIR and not has_manifest:
-                continue  # a nested library folder, not a game (FS-5)
-            if entry.is_symlink() or not entry.is_dir():
-                continue  # a game folder Nadare made is a real folder
+            try:
+                if entry.is_symlink() or not entry.is_dir():
+                    continue
+                manifest = entry / MANIFEST_NAME
+                has_manifest = manifest.is_symlink() or manifest.exists()
+            except OSError:
+                continue
             if has_manifest and entry not in seen:
                 seen.add(entry)
                 found.append(entry)
@@ -655,6 +710,8 @@ def scan(config, root: str | os.PathLike[str]) -> tuple[list[Candidate], list[st
     Reads ``<root>/Nadare/*/nadare-game.json`` (for the default library ``profiles/*/``), one
     level only. A damaged or untrusted manifest is skipped with a note, never an error.
     """
+    if Path(os.path.expanduser(root)).is_symlink():
+        return [], []
     real_root = _real(root)
     used = _used_folders(config.profiles)
     found: list[Candidate] = []
@@ -711,7 +768,7 @@ def exe_at_path(folder: Path, name: str) -> Path | None:
         return None
     target = folder / relative
     try:
-        if target.is_symlink() or not target.is_file():
+        if not _unlinked(folder, Path(relative)) or not target.is_file():
             return None
         target.resolve().relative_to(folder.resolve())
     except (OSError, ValueError):
@@ -735,7 +792,9 @@ def _find_file(folder: Path, names: Iterable[str], depth: int) -> bool:
         except OSError:
             continue
         for entry in entries:
-            if entry.is_symlink():
+            if entry.is_symlink() or (
+                current.name == "drive_c" and entry.name.casefold() == "windows"
+            ):
                 continue
             if entry.name.lower() in wanted and entry.is_file():
                 return True
@@ -754,13 +813,15 @@ def match_game(game_dir: Path, spec: GameSpec) -> tuple[Path | None, Path | None
         return None
     install = game_dir / "install"
     prefix = game_dir / "prefix"
-    has_prefix = (prefix / "drive_c").is_dir() and not prefix.is_symlink()
-    if install.is_dir() and not install.is_symlink() and _find_file(install, spec.exes, 2):
+    has_prefix = _unlinked(game_dir, Path("prefix/drive_c")) and (prefix / "drive_c").is_dir()
+    if not install.is_symlink() and install.is_dir() and _find_file(install, spec.exes, 2):
         return install, prefix if has_prefix else None
     if has_prefix and spec.install_root:
         inner = prefix / spec.install_root / spec.install_subdir
-        if inner.is_dir() and _find_file(inner, spec.exes, 1):
-            return (install if install.is_dir() else None), prefix
+        if _unlinked(prefix, Path(spec.install_root) / spec.install_subdir) and _find_file(
+            inner, spec.exes, 1
+        ):
+            return (install if not install.is_symlink() and install.is_dir() else None), prefix
     return None
 
 
@@ -782,48 +843,15 @@ def _guess(game_dir: Path, spec: GameSpec) -> Candidate | None:
 def find_unmarked(
     config, root: str | os.PathLike[str], specs: Iterable[GameSpec]
 ) -> list[Candidate]:
-    """Game folders in ``<root>/Nadare`` without a manifest that hold a catalog game's program.
+    """Best unmarked copy per catalog game. Only explicit searches do the deeper walk."""
+    from . import librarywalk
 
-    Suggestions only: the caller asks before adopting, and an adopted guess owns nothing, so
-    removing it later never deletes those files.
-    """
+    if Path(os.path.expanduser(root)).is_symlink():
+        return []
     real_root = _real(root)
     if real_root == default_root():
         return []  # profiles/<name> holds every game's data; nothing to guess there
-    usable = [spec for spec in specs if _catalog_kind(spec.kind)]
-    used = _used_folders(config.profiles)
-    found: list[Candidate] = []
-    seen: set[Path] = set()
-    for base in _game_bases(real_root):
-        try:
-            entries = sorted(base.iterdir())
-        except OSError:
-            continue
-        for entry in entries:
-            manifest = entry / MANIFEST_NAME
-            has_manifest = manifest.exists() or manifest.is_symlink()
-            if entry.name == NADARE_DIR and not has_manifest:
-                continue  # a nested library folder, not a game (FS-5)
-            if entry.is_symlink() or not entry.is_dir():
-                continue
-            if has_manifest:
-                continue  # scan() reads it
-            game_dir = _real(entry)
-            if game_dir in seen:
-                continue
-            seen.add(game_dir)
-            if any(p == game_dir or game_dir in p.parents for p in used):
-                continue
-            for spec in usable:
-                if backends.existing_profile(spec.kind, config.profiles) is not None:
-                    continue
-                if any(c.kind == spec.kind for c in found):
-                    continue
-                guess = _guess(game_dir, spec)
-                if guess is not None:
-                    found.append(guess)
-                    break
-    return found
+    return librarywalk.find(config, real_root, specs)
 
 
 def reusable_folder(config, game_dir: str | os.PathLike[str], spec: GameSpec) -> Candidate | None:
@@ -877,10 +905,17 @@ def _free_name(base: str, taken: Iterable[str]) -> str:
 def adopt(config, candidate: Candidate) -> str:
     """Add a profile for ``candidate`` and return its name. The caller saves the config."""
     base = _slugify(short_name(candidate.kind) or candidate.title) or "game"
-    name = _free_name(base, config.profiles)
+    made = made_here(config, candidate)
     folder_name = candidate.game_dir.name
+    # Remove may delete profiles/<name> as profile data, independently of owned_trees.
+    # An imported game must have a separate data folder.
+    taken = set(config.profiles)
+    if not made and candidate.game_dir.parent == default_root():
+        taken.add(folder_name)
+    name = _free_name(base, taken)
     if (
-        candidate.game_dir.parent == default_root()
+        made
+        and candidate.game_dir.parent == default_root()
         and folder_name not in config.profiles
         and valid_profile_name(folder_name)
     ):
@@ -889,6 +924,12 @@ def adopt(config, candidate: Candidate) -> str:
         name = folder_name
     if not valid_profile_name(name):  # pragma: no cover - the slug rules make this unreachable
         raise LibraryError(f"cannot make a profile name for {candidate.title}")
+    from . import steamstore
+
+    steam = steamstore.profile_for(candidate.kind)
+    if steam:
+        config.add_profile(name, title=candidate.title, **steam)
+        return name
     values: dict[str, Any] = {"backend": candidate.kind, "title": candidate.title}
     owned: list[str] = []
     for field, key in _FOLDERS.items():
@@ -896,9 +937,9 @@ def adopt(config, candidate: Candidate) -> str:
         if folder is None:
             continue
         values[key] = str(folder)
-        if field in candidate.made_by_nadare:
+        if field in made:
             owned.append(key)
-    if candidate.game_dir != default_root() / name:
+    if owned and candidate.game_dir != default_root() / name:
         # In the default library profiles/<name> is the game's folder by its name; an
         # owned_dirs entry there would be one the manifest repair does not accept (round 6).
         values["owned_dirs"] = [str(candidate.game_dir)]
@@ -928,9 +969,11 @@ __all__ = [
     "display_path",
     "exe_at_path",
     "find_unmarked",
+    "install_id",
     "library_roots",
     "library_of_game_dir",
     "library_root_for",
+    "made_here",
     "match_game",
     "normalise_entries",
     "read_manifest",

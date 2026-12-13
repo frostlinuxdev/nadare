@@ -40,7 +40,7 @@ from PyQt6.QtWidgets import (
 
 from ..core import app_uninstall as app_uninstall  # noqa: E402, F401
 from ..core import community as community  # noqa: E402, F401
-from ..core import flatpakmove, gamefolders, importmove, steamdeck
+from ..core import flatpakmove, gamefolders, importmove, sandbox, steamdeck
 from ..core import libraries as core_libraries
 from ..core import relink as relink_core
 from ..core.backends import Option
@@ -452,6 +452,16 @@ class SettingsPage(
                 "layout and the picture fits the screen. Other games are not changed."
             )
         )
+        self.sandbox_steam_runtime = QCheckBox(
+            i18n.tr("Run sandboxed games in the Steam Runtime (testing)")
+        )
+        self.sandbox_steam_runtime.setToolTip(
+            i18n.tr(
+                "Games that use the Sandbox run Proton inside Valve's Steam Runtime, the same "
+                "libraries Steam uses. If it cannot be prepared, the game starts the usual way "
+                "and the log says why."
+            )
+        )
         launcher_form.addRow(self.language_label, self.language)
         launcher_form.addRow("", self.check_updates)
         launcher_form.addRow("", self.check_notices)
@@ -461,6 +471,9 @@ class SettingsPage(
         launcher_form.addRow("", self.keep_in_tray)
         launcher_form.addRow("", self.hide_uninstalled)
         launcher_form.addRow("", self.steam_deck_mode)
+        launcher_form.addRow("", self.sandbox_steam_runtime)
+        # The setting only acts in the Flatpak Sandbox (#2397); elsewhere it would mislead.
+        self.sandbox_steam_runtime.setVisible(sandbox.in_flatpak())
         # Only a Deck sees it: everywhere else it would be clutter.
         self.steam_deck_mode.setVisible(steamdeck.detected())
         self.default_monitor = QComboBox()
@@ -515,19 +528,6 @@ class SettingsPage(
             QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
         )
         launcher_form.addRow("", self.uninstall_nadare_button)
-        self.remove_fgo_selinux = QCheckBox(
-            i18n.tr("Also remove the FGO SELinux module (asks for your password)")
-        )
-        self.remove_fgo_selinux.setToolTip(
-            i18n.tr(
-                "Removes the policy module FGO's setup added to this computer. It is only "
-                "shown when that module is loaded."
-            )
-        )
-        self.remove_fgo_selinux.setChecked(False)
-        launcher_form.addRow("", self.remove_fgo_selinux)
-        self._set_widget_visible(self.remove_fgo_selinux, False)
-        self._check_fgo_selinux_module()
         self.move_to_flatpak_button = QPushButton("Move to the Flatpak…")
         self.move_to_flatpak_button.setObjectName("GhostButton")
         self.move_to_flatpak_button.setToolTip(

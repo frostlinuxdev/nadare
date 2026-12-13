@@ -2,9 +2,9 @@
 """#2286: Stella Sora drops DirectX 12 from its Graphics API choices.
 
 On DirectX 12 under Proton, Stella Sora crashes as soon as an in-game web view (Vuplex 3D
-WebView) draws. Stella Sora offers Automatic and DirectX 11 only; other Unity games keep
-DirectX 12. Profiles with a saved ``dx12`` launch as Automatic, emit a one-time note
-remembered per profile, and show Automatic in Settings.
+WebView) draws. Stella Sora offers DirectX 11 only; other Unity games keep
+DirectX 12. Profiles with a saved ``dx12`` launch without a switch, emit a one-time note
+remembered per profile, and show DirectX 11 in Settings.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def _make_backend(
 
 def test_stellasora_choices_exclude_dx12():
     values = [value for _label, value in graphicsapi.choices("stellasora-yostar")]
-    assert values == ["auto", "dx11"]
+    assert values == ["dx11"]
     assert graphicsapi.flags("stellasora-yostar", "dx12") is None
     assert graphicsapi.flags("stellasora-yostar", "dx11") == ("-force-d3d11",)
 
@@ -70,7 +70,7 @@ def test_other_unity_games_still_offer_dx12():
     assert graphicsapi.flags("direct-zzz", "dx12") == ("-use-d3d12",)
 
 
-def test_saved_dx12_launches_as_automatic_and_emits_note_once(tmp_path):
+def test_saved_dx12_launches_without_switch_and_emits_note_once(tmp_path):
     baseline = get("stellasora-yostar")(
         make_context(
             tmp_path,
@@ -88,7 +88,7 @@ def test_saved_dx12_launches_as_automatic_and_emits_note_once(tmp_path):
     assert len(notes) == 1
     msg = notes[0].message.lower()
     assert "removed" in msg
-    assert "automatic" in msg
+    assert "directx 11" in msg
     assert "crash" in msg
 
     # The stale graphics_api key itself is not silently rewritten on launch.
@@ -124,7 +124,7 @@ def test_saved_dx11_still_passes_force_d3d11_without_note(tmp_path):
     assert [e for e in events if e.kind == "step" and "DirectX 12" in e.message] == []
 
 
-def test_settings_shows_automatic_for_saved_dx12_and_clears_on_save(tmp_path):
+def test_settings_shows_dx11_for_saved_dx12_and_clears_on_save(tmp_path):
     from PyQt6.QtWidgets import QApplication
 
     from nadare.gui.settings import SettingsPage
@@ -139,7 +139,7 @@ def test_settings_shows_automatic_for_saved_dx12_and_clears_on_save(tmp_path):
     try:
         page.load(config, "stella")
         combo = page.option_widget("graphics_api")
-        assert combo.currentData() == "auto"
+        assert combo.currentData() == "dx11"
         items = [combo.itemText(i) for i in range(combo.count())]
         assert all("not recognised" not in text for text in items)
         # Loading Settings does not rewrite user config silently.
@@ -149,7 +149,7 @@ def test_settings_shows_automatic_for_saved_dx12_and_clears_on_save(tmp_path):
         page.save()
         saved = Config.load(tmp_path / "config.json").profiles["stella"].get("graphics_api")
         assert saved != "dx12"
-        assert saved in (None, "auto")
+        assert saved in (None, "dx11")
     finally:
         page.deleteLater()
         app.processEvents()

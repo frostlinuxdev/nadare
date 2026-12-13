@@ -50,7 +50,7 @@ def cache_dir() -> Path:
 
 
 def shader_cache_dir() -> Path:
-    """Shared Mesa and per-profile VKD3D caches, inside the existing sandbox bind."""
+    """Per-profile shader caches, inside the existing sandbox bind."""
     return cache_dir() / "sandbox-cache" / "shader-cache"
 
 

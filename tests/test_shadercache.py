@@ -48,9 +48,14 @@ def test_launch_defaults_survive_toggle_and_relaunch(backend):
     kwargs = {"sandboxed": False}
     _, env = backend._prefix_command(["game.exe"], **kwargs)
     root = paths.cache_dir() / "sandbox-cache/shader-cache"
-    mesa, vkd3d = root / "mesa", root / "games/test/vkd3d"
+    mesa, vkd3d = root / "games/test/mesa", root / "games/test/vkd3d"
     assert env["MESA_SHADER_CACHE_DIR"] == str(mesa)
     assert env["VKD3D_SHADER_CACHE_PATH"] == str(vkd3d)
+    nvidia = root / "games/test/nvidia"
+    assert env["__GL_SHADER_DISK_CACHE"] == "1"
+    assert env["__GL_SHADER_DISK_CACHE_SIZE"] == "4294967296"
+    assert env["__GL_SHADER_DISK_CACHE_PATH"] == str(nvidia) and nvidia.is_dir()
+    assert "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP" not in env
     assert mesa.is_dir() and vkd3d.is_dir()
     marker = vkd3d / "vkd3d-proton.cache.game.exe"
     marker.write_bytes(b"warm")
@@ -59,34 +64,40 @@ def test_launch_defaults_survive_toggle_and_relaunch(backend):
     _, again = backend._prefix_command(["game.exe"], **kwargs)
     assert again["MESA_SHADER_CACHE_DIR"] == str(mesa)
     assert again["VKD3D_SHADER_CACHE_PATH"] == str(vkd3d)
+    assert again["__GL_SHADER_DISK_CACHE_PATH"] == str(nvidia)
     assert marker.read_bytes() == b"warm"
     assert env["MESA_SHADER_CACHE_MAX_SIZE"] == "2G"
     assert again["MESA_SHADER_CACHE_MAX_SIZE"] == "2G"
 
 
 def test_host_replaced_profile_override_wins_and_is_logged(backend, monkeypatch):
-    for key in ("MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH"):
+    monkeypatch.setenv("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", "1")
+    overrides = {
+        "MESA_SHADER_CACHE_MAX_SIZE": "512M",
+        "MESA_SHADER_CACHE_DIR": "/custom/mesa",
+        "VKD3D_SHADER_CACHE_PATH": "/custom/vkd3d",
+        "__GL_SHADER_DISK_CACHE": "0",
+        "__GL_SHADER_DISK_CACHE_SIZE": "512",
+        "__GL_SHADER_DISK_CACHE_PATH": "/custom/nvidia",
+    }
+    for key in overrides:
         monkeypatch.setenv(key, "/host/cache")
     messages = []
     monkeypatch.setattr(backend, "info", messages.append)
     _, defaults = backend._prefix_command(["game.exe"])
-    assert defaults["MESA_SHADER_CACHE_DIR"] != "/host/cache"
-    assert defaults["VKD3D_SHADER_CACHE_PATH"] != "/host/cache"
-    assert any("MESA_SHADER_CACHE_DIR" in m and "host" in m for m in messages)
-    assert any("VKD3D_SHADER_CACHE_PATH" in m and "host" in m for m in messages)
-    backend.ctx.profile["extra_env"] = {
-        "MESA_SHADER_CACHE_MAX_SIZE": "512M",
-        "MESA_SHADER_CACHE_DIR": "/custom/mesa",
-        "VKD3D_SHADER_CACHE_PATH": "/custom/vkd3d",
-    }
+    assert "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP" not in defaults
+    for key in overrides:
+        assert defaults[key] != "/host/cache"
+        assert any(f"replacing host {key} " in m for m in messages)
+    backend.ctx.profile["extra_env"] = overrides
     messages.clear()
     _, env = backend._prefix_command(["game.exe"])
-    assert env["MESA_SHADER_CACHE_MAX_SIZE"] == "512M"
-    assert env["MESA_SHADER_CACHE_DIR"] == "/custom/mesa"
-    assert env["VKD3D_SHADER_CACHE_PATH"] == "/custom/vkd3d"
+    for key, value in overrides.items():
+        assert env[key] == value
     lines = [m for m in messages if m.startswith("shader caches:")]
     assert len(lines) == 1
     assert "/custom/mesa" in lines[0] and "/custom/vkd3d" in lines[0]
+    assert "NVIDIA=/custom/nvidia" in lines[0]
     assert "bytes" in lines[0]
 
 
@@ -103,15 +114,16 @@ def test_unwritable_cache_does_not_abort_launch(backend, monkeypatch):
     monkeypatch.setattr(backend, "info", messages.append)
     argv, env = backend._prefix_command(["game.exe"])
     assert argv and env["VKD3D_SHADER_CACHE_PATH"]
-    assert any("read-only cache" in line for line in messages)
+    for layer in ("mesa", "vkd3d", "nvidia"):
+        assert any("read-only cache" in m and f"games/test/{layer}" in m for m in messages)
 
 
 def test_inventory_reports_layers_without_following_links(cachemod, tmp_path):
     root = paths.shader_cache_dir()
     vkd3d = root / "games/test/vkd3d"
-    mesa = root / "mesa"
+    mesa = root / "games/test/mesa"
     dxvk = tmp_path / "prefix/drive_c/users/steamuser/AppData/Local/dxvk"
-    nvidia = paths.cache_dir() / "sandbox-cache/nvidia"
+    nvidia = root / "games/test/nvidia"
     for directory in (vkd3d, mesa, dxvk, nvidia):
         directory.mkdir(parents=True)
         (directory / "cache").write_bytes(b"12345")
@@ -125,6 +137,10 @@ def test_inventory_reports_layers_without_following_links(cachemod, tmp_path):
         "VKD3D": (vkd3d, 5),
         "DXVK": (dxvk, 5),
         "NVIDIA": (nvidia, 5),
+        "NVIDIA (shared, from before)": (paths.cache_dir().parent / "nvidia/GLCache", 0),
+        "NVIDIA Sandbox (shared, from before)": (
+            paths.cache_dir() / "sandbox-cache/nvidia/GLCache", 0
+        ),
     }
     other = cachemod.cache_layers("other", tmp_path / "prefix", {})["VKD3D"]
     assert other == (root / "games/other/vkd3d", 0)
@@ -167,7 +183,7 @@ def test_existing_unwritable_cache_warns_without_aborting(backend, monkeypatch):
     monkeypatch.setattr(shadercache.os, "access", denied)
     argv, env = backend._prefix_command(["game.exe"])
     assert argv
-    for key in ("MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH"):
+    for key in ("MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH", "__GL_SHADER_DISK_CACHE_PATH"):
         folder = Path(env[key])
         assert folder.is_dir()
         assert f"shader cache: cannot write to {folder}" in messages
@@ -176,11 +192,12 @@ def test_existing_unwritable_cache_warns_without_aborting(backend, monkeypatch):
 @pytest.mark.parametrize("explicit_root", [False, True])
 def test_host_nvidia_inventory_uses_the_child_cache_root(cachemod, tmp_path, explicit_root):
     root = tmp_path / "child cache" if explicit_root else paths.cache_dir().parent
-    nvidia = root / "nvidia"
+    nvidia = root / "nvidia/GLCache"
     nvidia.mkdir(parents=True)
     (nvidia / "cache").write_bytes(b"driver cache")
     env = {"XDG_CACHE_HOME": str(root)} if explicit_root else {}
-    assert cachemod.cache_layers("test", tmp_path / "prefix", env)["NVIDIA"] == (
+    layers = cachemod.cache_layers("test", tmp_path / "prefix", env)
+    assert layers["NVIDIA (shared, from before)"] == (
         nvidia, len(b"driver cache")
     )
 
@@ -189,30 +206,35 @@ def test_owned_paths_allow_spaces(cachemod, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache root"))
     env = {}
     cachemod.prepare("My Game", env, lambda line: None)
-    assert Path(env["MESA_SHADER_CACHE_DIR"]) == paths.shader_cache_dir() / "mesa"
+    assert Path(env["MESA_SHADER_CACHE_DIR"]) == paths.shader_cache_dir() / "games/My Game/mesa"
     assert Path(env["VKD3D_SHADER_CACHE_PATH"]) == (
         paths.shader_cache_dir() / "games/My Game/vkd3d"
     )
     assert all(Path(env[key]).is_dir() for key in (
-        "MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH"
+        "MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH", "__GL_SHADER_DISK_CACHE_PATH"
     ))
     assert env["MESA_SHADER_CACHE_MAX_SIZE"] == "2G"
 
 
-def test_remove_deletes_only_owned_vkd3d_even_when_data_kept(tmp_path):
+def test_remove_deletes_only_owned_game_caches_even_when_data_kept(tmp_path, monkeypatch):
     ctx = make_context(tmp_path, "wine", name="gone")
     root = paths.cache_dir() / "sandbox-cache/shader-cache"
     own = root / "games/gone/vkd3d"
     kept = [
         root / "mesa",
         root / "games/keep/vkd3d",
-        paths.cache_dir().parent / "nvidia",
+        paths.cache_dir().parent / "nvidia/GLCache",
+        paths.cache_dir() / "sandbox-cache/nvidia/GLCache",
         paths.profiles_dir() / "gone",
     ]
-    for directory in [own, *kept]:
+    for directory in [own, own.parent / "nvidia", own.parent / "mesa", *kept]:
         directory.mkdir(parents=True)
         (directory / "keep").write_bytes(b"123")
     (own.parent / "other-cache").write_bytes(b"disposable")
+    with monkeypatch.context() as patch:
+        patch.setattr(removal, "_running_problem", lambda *_: "running")
+        removal.remove_game(ctx.config, "gone", save=False, applications_dir=tmp_path / "apps")
+        assert all((own.parent / layer / "keep").exists() for layer in ("nvidia", "mesa"))
     result = removal.remove_game(
         ctx.config,
         "gone",
@@ -224,7 +246,7 @@ def test_remove_deletes_only_owned_vkd3d_even_when_data_kept(tmp_path):
     assert all((directory / "keep").exists() for directory in kept)
 
 
-@pytest.mark.parametrize("component", ["games", "gone", "vkd3d"])
+@pytest.mark.parametrize("component", ["games", "gone", "vkd3d", "mesa", "nvidia"])
 def test_remove_never_follows_cache_parent_links(tmp_path, component):
     ctx = make_context(tmp_path, "wine", name="gone")
     outside = tmp_path / "outside"
@@ -235,6 +257,8 @@ def test_remove_never_follows_cache_parent_links(tmp_path, component):
         "games": root / "games",
         "gone": root / "games/gone",
         "vkd3d": root / "games/gone/vkd3d",
+        "mesa": root / "games/gone/mesa",
+        "nvidia": root / "games/gone/nvidia",
     }[component]
     target.parent.mkdir(parents=True)
     target.symlink_to(outside, target_is_directory=True)
@@ -255,7 +279,9 @@ def test_native_script_uses_owned_caches_before_profile_env(tmp_path, monkeypatc
     monkeypatch.setattr(script, "stream", lambda argv, env, **kw: captured.append(env) or 0)
     monkeypatch.setattr(backend, "info", messages.append)
     assert backend.launch() == 0
-    assert captured[-1]["MESA_SHADER_CACHE_DIR"] == str(paths.shader_cache_dir() / "mesa")
+    root = paths.shader_cache_dir() / "games/test"
+    assert captured[-1]["MESA_SHADER_CACHE_DIR"] == str(root / "mesa")
+    assert captured[-1]["__GL_SHADER_DISK_CACHE_PATH"] == str(root / "nvidia")
     assert captured[-1]["VKD3D_SHADER_CACHE_PATH"] == str(
         paths.shader_cache_dir() / "games/test/vkd3d"
     )
@@ -280,7 +306,8 @@ def test_unsafe_profile_ids_cannot_escape_owned_cache(cachemod, name):
 
 def test_launch_log_has_current_owned_sizes_once(backend, monkeypatch):
     root = paths.shader_cache_dir()
-    for folder, content in ((root / "mesa", b"123"), (root / "games/test/vkd3d", b"12345")):
+    for layer, content in (("mesa", b"123"), ("vkd3d", b"12345"), ("nvidia", b"12")):
+        folder = root / "games/test" / layer
         folder.mkdir(parents=True)
         (folder / "cache").write_bytes(content)
     messages = []
@@ -288,5 +315,6 @@ def test_launch_log_has_current_owned_sizes_once(backend, monkeypatch):
     backend._prefix_command(["game.exe"])
     lines = [line for line in messages if line.startswith("shader caches:")]
     assert len(lines) == 1
-    assert f"Mesa={root / 'mesa'} (3 bytes)" in lines[0]
+    assert f"Mesa={root / 'games/test/mesa'} (3 bytes)" in lines[0]
     assert f"VKD3D={root / 'games/test/vkd3d'} (5 bytes)" in lines[0]
+    assert f"NVIDIA={root / 'games/test/nvidia'} (2 bytes)" in lines[0]

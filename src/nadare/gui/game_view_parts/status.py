@@ -33,6 +33,7 @@ PRIMARY_LABELS = {
     "settings": "SET GAME FILE IN SETTINGS",
     "retry": "RETRY",
     "refresh": "REFRESH",
+    "verify": "REFRESH",
     "remove": "REMOVE THIS GAME…",
     "use_found": "USE THE COPY ON DISK…",
 }
@@ -289,6 +290,8 @@ class StatusMixin:
             return "use_found"
         if facts.state == "error" and facts.extensions.get("storage_missing") is True:
             return "refresh"
+        if facts.install.offers_resume() and facts.extensions.get("older_file_list"):
+            return "verify"  # Read the list again. A status refresh only reads the cache.
         return primary_operation(status)
 
     def _check_can_stop(self) -> bool:
@@ -442,6 +445,10 @@ class StatusMixin:
             if self_updates(kind) and not can_repair
             else self._repair_tip
         )
+        older = facts.extensions.get("older_file_list")
+        if isinstance(older, str) and not paused:
+            self.update_btn.setToolTip(older)
+            self.repair_btn.setToolTip(older)
         self.quick_check_btn.setVisible(facts.can_quick_check)
         self.quick_check_btn.setEnabled(self.verify.isEnabled() and facts.can_quick_check)
         self.quick_check_btn.setToolTip(paused_tip if self._paused_op else self._quick_check_tip)

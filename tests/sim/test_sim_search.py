@@ -540,7 +540,6 @@ def _build_world(seed: int, root: Path, locale: str, locales: dict[str, dict[str
 
     page = SettingsPage()
     # Keep the simulator off the host: no SELinux/disk-space/prefix threads.
-    page._check_fgo_selinux_module = lambda: None
     page.disk_space_panel.refresh = lambda: None
     page.disk_space_panel.refresh_if_stale = lambda: None
     locked = rng.random() < 0.35
@@ -807,7 +806,6 @@ def sim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qapp: QApplication):
     monkeypatch.setattr(core_i18n, "_cache", {})
     monkeypatch.setattr(flatpakmove, "probably_installed", lambda: False)
     monkeypatch.setattr(DiskSpacePanel, "refresh_if_stale", lambda self: None)
-    monkeypatch.setattr(SettingsPage, "_check_fgo_selinux_module", lambda self: None)
     monkeypatch.setattr(core_i18n, "_current", "en")
     run_root = tmp_path / "worlds"
     run_root.mkdir()

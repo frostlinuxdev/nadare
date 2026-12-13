@@ -130,10 +130,17 @@ def test_summary_one_confirmation_and_each_core_call(card, monkeypatch, key, met
     category = card.categories[key]
     category.button.click()
     assert len(asked) == 1
-    assert core.diskspace.human_size(category.total) in asked[0]
-    for row in category.rows:
-        assert row.label.text() in asked[0]
-    assert calls == (category.entries if accept else [])
+    # Read-only shared caches (the old shared Mesa here) are listed but never cleared (#2465).
+    clearable = category.clearable()
+    shared = [entry for entry in category.entries if entry not in clearable]
+    assert len(shared) == (1 if key == "shader" else 0)
+    total = core.diskspace.human_size(card._category_total(key, clearable))
+    assert f"Total: {total}" in asked[0]
+    for entry in clearable:
+        assert card._entry_text(key, entry) in asked[0]
+    for entry in shared:
+        assert card._entry_text(key, entry) not in asked[0]
+    assert calls == (clearable if accept else [])
     if accept:
         assert results[0].kept == [Path("kept")]
         assert results[0].reason == "permission denied"

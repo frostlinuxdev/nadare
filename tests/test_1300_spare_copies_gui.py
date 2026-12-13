@@ -37,6 +37,7 @@ def case(tmp_path, monkeypatch):
     spare = _copy_folder(base, "Honkai Star Rail old")
     old = base / "Nadare" / "Honkai Star Rail"
     config = Config.load(tmp_path / "config.json")
+    config.data["install_id"] = "maker"
     config.data[libraries.CONFIG_KEY] = [{"path": str(base)}]
     config.add_profile(
         "hsr",

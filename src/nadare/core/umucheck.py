@@ -121,16 +121,15 @@ def refuse_if_changed(
     base = env.get("UMU_FOLDERS_PATH", "")
     roots = [Path(base) / "umu"] if os.path.isabs(base) else umu.shared_runtime_roots()
     found = [line for root in roots for line in problems(root)]
+
+    def announce() -> None:
+        emitter(emit)(
+            Event("step", "Checking the Steam Runtime files (a few seconds, only after a change)")
+        )
+
     if not found:
-        for runtime in (rt for root in roots for rt in _runtimes(root)):
-            if not sandboxed and umuplatform.needs_check(runtime):
-                emitter(emit)(
-                    Event(
-                        "step",
-                        "Checking the Steam Runtime files (a few seconds, only after a change)",
-                    )
-                )
-            found.extend(umuplatform.problems(runtime, sandboxed=sandboxed))
+        runtimes = (rt for root in roots for rt in _runtimes(root))
+        found = umuplatform.check_runtimes(runtimes, sandboxed=sandboxed, on_check=announce)
     if found:
         raise BackendError(
             "The Steam Runtime folder was changed by something other than umu, so Nadare "

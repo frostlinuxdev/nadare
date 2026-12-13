@@ -326,13 +326,20 @@ def _hardware_icd_present(dirs: tuple[str, ...] | None = None) -> bool:
     """True when some installed Vulkan ICD manifest is not a software rasteriser."""
     import os
 
+    from . import sandbox
+
+    flatpak = sandbox.in_flatpak()
     for directory in dirs if dirs is not None else _ICD_DIRS:
+        if flatpak and "/opengl-driver-32/" in str(directory):
+            continue
         try:
             names = os.listdir(directory)
         except OSError:
             continue
         for name in names:
             lowered = name.lower()
+            if flatpak and any(arch in lowered for arch in ("i386", "i686", "x86.json")):
+                continue
             if not lowered.endswith(".json"):
                 continue
             if any(marker in lowered for marker in _SOFTWARE_ICD_MARKERS):

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,7 +28,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core import backends, diskspace, gamefinder, libraries, relink
+from ..core import backends, diskspace, gamefinder, libraries, librarywalk, relink, steamstore
 from ..core.config import Config
 from .add_game import game_specs
 from .dialog_layout import WrappedCheckBox, fit_dialog, make_scroll_body
@@ -63,6 +64,7 @@ class _Search:
     notes: list[str]
     #: Broken profiles whose game files exist in another folder, best copy first (#1293).
     repairs: dict[str, list[gamefinder.Copy]]
+    origins: dict[Path, Path]
 
 
 def _nothing_new(notes: list[str]) -> str:
@@ -75,22 +77,36 @@ def _nothing_new(notes: list[str]) -> str:
     return f"No new games were found in your libraries. One folder was skipped: {first}{more}"
 
 
-def _look_for_games(config: Config, roots: list[Path] | None) -> _Search:
-    """Scan ``roots`` (all libraries by default). Disk work only: safe off the GUI thread."""
+def _look_for_games(
+    config: Config, roots: list[Path] | None, *, automatic: bool = False
+) -> _Search:
+    """Only explicit searches walk directories and check for broken profiles."""
     found: list[libraries.Candidate] = []
     notes: list[str] = []
+    origins: dict[Path, Path] = {}
     every = roots or libraries.library_roots(config)
+    specs = {} if automatic else {s.kind: s for s in game_specs()}
     for root in every:
         more, why = libraries.scan(config, root)
-        found += more
+        for game in more:
+            origins[game.game_dir] = root
+            found.append(librarywalk.describe(game, specs.get(game.kind)))
         notes += why
     guessed: list[libraries.Candidate] = []
-    specs = game_specs()
-    for root in every:
-        for guess in libraries.find_unmarked(config, root, specs):
-            if not any(c.kind == guess.kind for c in found + guessed):
+    repairs = {}
+    if not automatic:
+        for root in every:
+            for guess in libraries.find_unmarked(config, root, specs.values()):
+                origins[guess.game_dir] = root
                 guessed.append(guess)
-    return _Search(found, guessed, notes, gamefinder.repairs(config, specs))
+        repairs = gamefinder.repairs(config, specs.values())
+    winners = gamefinder.best_candidates(found + guessed)
+    marked = set(found)
+    return _Search(
+        [game for game in winners if game in marked],
+        [game for game in winners if game not in marked],
+        notes, repairs, origins,
+    )
 
 
 class LibrariesPanel(QWidget):
@@ -112,6 +128,7 @@ class LibrariesPanel(QWidget):
         self._choose = choose or self._choose_box
         self._rows: list[LibraryRow] = []
         self._searching = False
+        self._offered: set[tuple[str, Path]] = set()
         self._queued: list[Path] | None = None  # libraries added while a scan ran
 
         layout = QVBoxLayout(self)
@@ -132,8 +149,7 @@ class LibrariesPanel(QWidget):
         self.find_button = QPushButton("Find games")
         self.find_button.setObjectName("GhostButton")
         self.find_button.setToolTip(
-            "Look in every library for games Nadare installed before that are not in your "
-            "Library, for example after removing a game but keeping its files."
+            "Look for installed games in your libraries, including Wine and Steam folders."
         )
         self.find_button.clicked.connect(lambda: self.find_games_later())
         for button in (self.add_button, self.find_button):
@@ -242,10 +258,17 @@ class LibrariesPanel(QWidget):
     def _snapshot(self) -> Config:
         """A private copy of the settings for a scan on another thread."""
         assert self._config is not None
-        with self._config.locked():
-            return Config(path=self._config.path, data=copy.deepcopy(self._config.data))
+        return self._config.snapshot()
 
-    def find_games_later(self, roots: list[Path] | None = None, *, quiet: bool = False) -> None:
+    def rescan(self, config: Config) -> None:
+        """Refresh known libraries without requiring Settings to have been opened."""
+        self._config = config
+        if not self._searching:
+            self.find_games_later(quiet=True, automatic=True)
+
+    def find_games_later(
+        self, roots: list[Path] | None = None, *, quiet: bool = False, automatic: bool = False
+    ) -> None:
         """Look through the libraries on a worker thread, then offer what was found.
 
         A library on a slow, remote or hung drive must not freeze the window: the scan reads
@@ -266,8 +289,8 @@ class LibrariesPanel(QWidget):
         self._say("Looking for games in your libraries…")
         snapshot = self._snapshot()
         wanted = list(roots) if roots else None
-        task = CallTask(lambda: _look_for_games(snapshot, wanted))
-        task.signals.done.connect(lambda result: self._search_done(result, quiet))
+        task = CallTask(lambda: _look_for_games(snapshot, wanted, automatic=automatic))
+        task.signals.done.connect(lambda result: self._search_done(result, quiet, automatic))
         task.signals.failed.connect(self._search_failed)
         QThreadPool.globalInstance().start(task)
 
@@ -281,8 +304,12 @@ class LibrariesPanel(QWidget):
         self._say("")
         return True
 
-    def _search_done(self, search: _Search, quiet: bool) -> None:
+    def _search_done(self, search: _Search, quiet: bool, automatic: bool) -> None:
         if self._search_finished():
+            if automatic:
+                search.found = [
+                    c for c in search.found if (c.kind, c.game_dir) not in self._offered
+                ]
             self._offer(search, quiet=quiet)
             self._run_queued()
 
@@ -316,16 +343,19 @@ class LibrariesPanel(QWidget):
         # still have no profile.
         # A library removed while the worker scanned is no longer the user's: its games are
         # not offered (#1207 b168).
-        current = set(libraries.library_roots(config))
-
-        def in_a_library(c: libraries.Candidate) -> bool:
-            try:
-                return libraries.library_of_game_dir(c.game_dir) in current
-            except OSError:
-                return False
+        # Added roots are stored resolved. Do not stat a removable drive on the GUI thread.
+        current = {libraries.default_root()}
+        current.update(
+            Path(os.path.expanduser(entry["path"]))
+            for entry in libraries._stored(config)
+            if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+        )
 
         def new(c: libraries.Candidate) -> bool:
-            return in_a_library(c) and backends.existing_profile(c.kind, config.profiles) is None
+            return (
+                search.origins[c.game_dir] in current
+                and c.kind not in steamstore.installed_kinds(config.profiles)
+            )
 
         found = [c for c in search.found if new(c)]
         guessed = [c for c in search.guessed if new(c)]
@@ -350,13 +380,19 @@ class LibrariesPanel(QWidget):
         # existing game starts ticked too: its profile points at files that are gone.
         offered = found + guessed
         repair_names = list(repairs)
-        items = [(f"{c.title}  ({libraries.display_path(c.game_dir)})", True) for c in found] + [
-            (
-                f"{c.title}  ({libraries.display_path(c.game_dir)})  · guessed, no Nadare file",
-                False,
-            )
-            for c in guessed
-        ]
+        self._offered.update((c.kind, c.game_dir) for c in offered)
+
+        def label(c: libraries.Candidate) -> str:
+            version = f"  {c.version}" if c.version and len(c.version) <= 64 else ""
+            text = f"{c.title}{version}  ({libraries.display_path(c.game_dir)})"
+            if c.prefix and c.install_dir and c.prefix in c.install_dir.parents:
+                text += f"  · use Wine prefix {libraries.display_path(c.prefix)}"
+            return text
+
+        items = [(label(c), True) for c in found]
+        for game in guessed:
+            note = "through Steam" if steamstore.app_id_of(game.kind) else "guessed, no Nadare file"
+            items.append((f"{label(game)}  · {note}", False))
         items += [
             (
                 f"{config.profiles[name].get('title') or name}  "
@@ -389,7 +425,7 @@ class LibrariesPanel(QWidget):
             for candidate in chosen:
                 # One profile per game: two libraries may hold the same game, or one may have
                 # been added while the question was open. The first one wins.
-                if backends.existing_profile(candidate.kind, config.profiles) is None:
+                if new(candidate):
                     names.append(libraries.adopt(config, candidate))
             for name, found_copy in chosen_repairs:
                 try:

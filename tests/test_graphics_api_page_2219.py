@@ -2,8 +2,7 @@
 """The Graphics API choice on the game page, for the games marked for it (#2219).
 
 It is the same ``graphics_api`` profile setting the game's Settings shows (#1940), so the two
-cannot disagree. Only ZZZ is marked so far; the default stays Automatic until the DX11/DX12
-research in #2219 is done.
+cannot disagree. The first choice is recommended.
 """
 
 from __future__ import annotations
@@ -34,10 +33,9 @@ def qapp():
 
 
 # ---- the table ---------------------------------------------------------------------------
-def test_only_zzz_shows_the_choice_on_its_page():
+def test_zzz_shows_the_choice_on_its_page():
     assert graphicsapi.page_choices("direct-zzz") == graphicsapi.choices("direct-zzz")
     assert [value for _label, value in graphicsapi.page_choices("direct-zzz")] == [
-        "auto",
         "dx11",
         "dx12",
     ]
@@ -69,12 +67,12 @@ def test_the_row_shows_the_saved_choice(view):
     view.set_graphics_api(graphicsapi.page_choices("direct-zzz"), "dx11")
     assert not view.graphics_combo.isHidden() and not view.graphics_label.isHidden()
     assert view.graphics_combo.currentData() == "dx11"
-    assert view.graphics_combo.currentText() == "DirectX 11"
+    assert view.graphics_combo.currentText() == "DirectX 11 (recommended)"
 
 
-def test_a_stale_saved_value_shows_automatic(view):
+def test_a_stale_saved_value_shows_the_recommendation(view):
     view.set_graphics_api(graphicsapi.page_choices("direct-zzz"), "vulkan")
-    assert view.graphics_combo.currentData() == "auto"
+    assert view.graphics_combo.currentData() == "dx11"
 
 
 def test_choosing_tells_the_window_and_setting_from_code_does_not(view):
@@ -82,6 +80,7 @@ def test_choosing_tells_the_window_and_setting_from_code_does_not(view):
     view.graphics_api_chosen.connect(seen.append)
     view.set_graphics_api(graphicsapi.page_choices("direct-zzz"), "auto")
     assert seen == []
+    assert view.graphics_combo.currentData() == "dx11"
     view.graphics_combo.setCurrentIndex(view.graphics_combo.findData("dx12"))
     assert seen == ["dx12"]
 
@@ -119,6 +118,7 @@ def test_opening_zzz_shows_its_saved_choice(qapp, tmp_path):
     try:
         window._sync_graphics_api("zzz")
         assert not window.game.graphics_combo.isHidden()
+        assert "newer" in window.game.graphics_combo.toolTip()
         assert window.game.graphics_combo.currentData() == "dx11"
     finally:
         _close(window, qapp)
@@ -139,8 +139,8 @@ def test_the_window_saves_the_choice_to_the_profile(qapp, tmp_path):
         window._on_graphics_api_chosen("dx12")
         assert window.config.profiles["zzz"]["graphics_api"] == "dx12"
         assert Config.load(tmp_path / "config.json").profiles["zzz"]["graphics_api"] == "dx12"
-        window._on_graphics_api_chosen("auto")
-        assert Config.load(tmp_path / "config.json").profiles["zzz"]["graphics_api"] == "auto"
+        window._on_graphics_api_chosen("dx11")
+        assert Config.load(tmp_path / "config.json").profiles["zzz"]["graphics_api"] == "dx11"
     finally:
         _close(window, qapp)
 

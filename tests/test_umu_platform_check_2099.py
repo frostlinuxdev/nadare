@@ -232,3 +232,37 @@ def test_a_sandboxed_proton_launch_marks_instead_of_checking(tmp_path, state, mo
     protoncmd.proton_argv(["game.exe"], env={}, sandboxed=True, **kwargs)
     with pytest.raises(BackendError):
         protoncmd.proton_argv(["game.exe"], env={}, sandboxed=False, **kwargs)
+
+
+def test_one_runtime_check_per_play_with_three_installed_runtimes(tmp_path, state, monkeypatch):
+    root = tmp_path / "umu"
+    runtimes = [_runtime(root).rename(root / name) for name in ("a", "b", "c")]
+    snapshots = []
+    snapshot = umuplatform._snapshot
+
+    def count(platform):
+        snapshots.append(platform)
+        return snapshot(platform)
+
+    monkeypatch.setattr(umuplatform, "_snapshot", count)
+
+    def play(*, sandboxed=False):
+        steps = []
+        umucheck.refuse_if_changed(
+            {"UMU_FOLDERS_PATH": str(tmp_path)}, sandboxed=sandboxed, emit=steps.append
+        )
+        return sum(
+            e.kind == "step" and e.message.startswith("Checking the Steam Runtime files")
+            for e in steps
+        )
+
+    assert play() == 1
+    assert snapshots == [_platform(rt) for rt in runtimes]
+    snapshots.clear()
+    assert play() == 0
+    assert snapshots == [_platform(rt) for rt in runtimes]
+    assert play(sandboxed=True) == 0
+    assert play() == 1
+    (_platform(runtimes[-1]) / "files" / "unexpected").write_text("x")
+    with pytest.raises(BackendError, match="unexpected"):
+        play()

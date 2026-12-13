@@ -134,58 +134,49 @@ def _zip_plan(blobs: dict[str, bytes], base_url: str = "https://example.invalid"
 
 
 def test_ten_packs_overlap_download_and_unpack_time(tmp_path, monkeypatch):
-    """10 packs with download time T and unpack time U finish near 10*max(T,U), not 10*(T+U)."""
+    """Pack N+1 downloads while pack N unpacks, for every pack (#2412).
+
+    No wall-clock bound: each unpack waits until the next pack's download has started. A
+    pipeline that downloads only after unpacking never starts it, so the wait runs out and
+    the test fails; a slow runner only makes the wait longer.
+    """
     count = 10
-    dl_time = 0.15  # long enough that per-pack overhead on a loaded CI host does not decide it
-    unpack_time = 0.15
     blobs = {
         f"p{i:02}.zip": _make_zip({f"f{i:02}.bin": f"data-{i}".encode()}) for i in range(count)
     }
     plan = _zip_plan(blobs)
     real_unwrap = dd._unwrap
-    overlaps = 0
-    unpacking_now = threading.Event()
-    lock = threading.Lock()
+    cond = threading.Condition()
+    downloads_started = 0
+    unpacks = 0
+    missed: list[int] = []
 
     def fake_download(rf, path, *, emit=None, cancel=None, pool=None, redirect_allowed=None):
-        nonlocal overlaps
-        if unpacking_now.is_set():
-            with lock:
-                overlaps += 1
-        time.sleep(dl_time)
-        if unpacking_now.is_set():
-            with lock:
-                overlaps += 1
+        nonlocal downloads_started
+        with cond:
+            downloads_started += 1
+            cond.notify_all()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(blobs[rf.path])
 
-    def slow_unwrap(archive, source, dest, dl_dir, cancel=None, changed=None):
-        unpacking_now.set()
-        try:
-            time.sleep(unpack_time)
-            return real_unwrap(archive, source, dest, dl_dir, cancel)
-        finally:
-            unpacking_now.clear()
+    def waiting_unwrap(archive, source, dest, dl_dir, cancel=None, changed=None):
+        nonlocal unpacks
+        with cond:
+            unpacks += 1
+            n = unpacks
+            want = min(n + 1, count)
+            if not missed and not cond.wait_for(lambda: downloads_started >= want, timeout=10):
+                missed.append(n)
+        return real_unwrap(archive, source, dest, dl_dir, cancel)
 
     monkeypatch.setattr(dd, "_download_remote", fake_download)
-    monkeypatch.setattr(dd, "_unwrap", slow_unwrap)
+    monkeypatch.setattr(dd, "_unwrap", waiting_unwrap)
 
-    # workers=1 simulates a single saturated network link (1 pack downloaded at a time)
-    # overlapped with the separate unpack thread -> ~10*max(T,U) + min(T,U).
-    started = time.monotonic()
+    # workers=1: one pack downloads at a time, beside the separate unpack thread.
     result = dd.sync(plan, tmp_path, workers=1)
-    elapsed = time.monotonic() - started
 
     assert result == {"downloaded": count, "skipped": 0}
-    assert overlaps > 0, "download of pack N+1 never overlapped with unpack of pack N"
-    sequential = count * (dl_time + unpack_time)
-    ideal = count * max(dl_time, unpack_time) + min(dl_time, unpack_time)
-    # Below the sequential time, not a fraction of it: a loaded CI runner took 2.56s of 3.0s
-    # three times on 11-27. The overlap count above is the pipeline proof; this bound only
-    # catches a pipeline that went fully sequential.
-    assert elapsed < sequential, (
-        f"pipeline took {elapsed:.3f}s (expected ~{ideal:.3f}s, sequential is {sequential:.3f}s)"
-    )
+    assert missed == [], f"unpack of pack {missed[0]} ran with the next download not started"
     for i in range(count):
         assert (tmp_path / f"f{i:02}.bin").read_bytes() == f"data-{i}".encode()
 

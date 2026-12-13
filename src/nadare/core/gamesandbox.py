@@ -40,6 +40,7 @@ from . import (
     process,
     sandbox,
     sandboxpaths,
+    steamrtbox,
     userns,
 )
 from .config import as_bool
@@ -464,7 +465,7 @@ def runtime_copies() -> list[str]:
     Every Proton game Nadare runs already has one on disk, so Sandbox needs nothing extra.
     """
     return userns.permitted_runtime_copies(
-        [path for path in userns._srt_bwrap_paths() if os.access(path, os.X_OK)]
+        [path for path in userns.srt_bwrap_paths() if os.access(path, os.X_OK)]
     )
 
 
@@ -1408,6 +1409,7 @@ def wrap_flatpak(
     network: bool = True,
     user_paths: Iterable[sandboxpaths.Entry] = (),
     on_refused: Callable[[str], None] | None = None,
+    steam_runtime: steamrtbox.Tree | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Return ``([/bin/sh, -c, ..., flatpak-spawn, ...], env)`` with the home hidden.
 
@@ -1421,6 +1423,10 @@ def wrap_flatpak(
     ``link_pipe`` is Nadare's link relay (see linkrelay.py). Wine opens a link by running
     ``xdg-open <link>``; without a bus the runtime's own ``xdg-open`` cannot, so a stand-in next
     to the pipe, first on the game's PATH, writes the link to the relay instead.
+
+    ``steam_runtime`` is a prepared Steam Runtime tree (opt-in, #2395): the game then runs with
+    it as ``/usr`` and ``/app``, behind ``pv-adverb``, with the env worked out from it. The
+    exposed folders are the same.
     """
     real_home = Path(home or Path.home()).resolve()
     for folder, label in (
@@ -1448,6 +1454,8 @@ def wrap_flatpak(
     ]
     if not network:
         flags.append("--no-network")  # as ``wrap``'s ``network=False`` (#2054)
+    if steam_runtime is not None:
+        flags.extend(steamrtbox.spawn_flags(steam_runtime))
     exposed: list[Path] = []
     # A new game's prefix does not exist before its first launch; a missing path is not exposed,
     # and Proton then could not create it inside the Sandbox (Ubuntu 26.04 VM, 2026-11-14). The
@@ -1522,7 +1530,7 @@ def wrap_flatpak(
         proton_argv = argv[2:] if argv[1:2] == ["--dlsym"] else argv[1:]
     if runner_dir is not None and len(proton_argv) >= 2 and Path(proton_argv[0]).name == "proton":
         wineserver = _to_real(str(Path(runner_dir) / "files" / "bin" / "wineserver"), moved)
-        if proton_argv[1] == "run" and Path(wineserver).is_file():
+        if proton_argv[1] in ("run", "waitforexitandrun") and Path(wineserver).is_file():
             me = os.getpid()
             argv = [
                 "/bin/sh",
@@ -1534,6 +1542,13 @@ def wrap_flatpak(
                 process_start_time(me) or "0",
                 *argv,
             ]
+
+    if steam_runtime is not None:
+        # The tree's /usr replaces the Flatpak's: its paths, not Proton's Flatpak libraries.
+        relay = [wrapped_env["PATH"].split(":")[0]] if "NADARE_LINK_PIPE" in wrapped_env else []
+        wrapped_env.update(steamrtbox.derive_env(steam_runtime.root))
+        wrapped_env["PATH"] = ":".join([*relay, wrapped_env["PATH"]])
+        argv = [*steamrtbox.child_prefix(), *argv]
 
     fd, env_file = tempfile.mkstemp(prefix="nadare-sandbox-env-", dir=env_dir)
     with os.fdopen(fd, "wb") as handle:

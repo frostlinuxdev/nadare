@@ -8,7 +8,6 @@ existing checks; recovered settings never start a measurement.
 
 from __future__ import annotations
 
-import copy
 import logging
 import threading
 from collections.abc import Sequence
@@ -75,8 +74,7 @@ def _size_text(size: int | None) -> str:
 
 
 def _snapshot(config: Config) -> dict:
-    with config.locked():
-        return copy.deepcopy(dict(config.profiles))
+    return config.profiles_copy()
 
 
 def _row(label: QLabel, button: QPushButton) -> QWidget:
@@ -128,6 +126,9 @@ class CategoryRow(ClearRow):
         self.details.hide()
         self.toggle.toggled.connect(self._toggle)
         self.reset(i18n.tr("Not checked yet"))
+
+    def clearable(self) -> list:
+        return [entry for entry in self.entries if not getattr(entry, "read_only", False)]
 
     def _toggle(self, opened: bool) -> None:
         self.details.setVisible(opened)
@@ -474,7 +475,7 @@ class DiskSpacePanel(QWidget):
                                 if entry.size is not None and entry.size >= 1024 * 1024]
             category.total = self._category_total(key, category.entries)
             games = {self._game_key(key, entry) for entry in category.entries}
-            games.discard(None)  # Mesa is shared, rather than a game.
+            games.discard(None)
             if category.entries:
                 category.label.setText(
                     f"{category_name} · {count_text(len(games), 'game')} · "
@@ -482,12 +483,15 @@ class DiskSpacePanel(QWidget):
                 )
             else:
                 category.label.setText(f"{category_name} · {i18n.tr('Nothing to clear')}")
-            category.button.setEnabled(bool(category.entries))
+            category.button.setEnabled(bool(category.clearable()))
             category.toggle.setEnabled(bool(category.entries))
             for entry in category.entries:
                 row = ClearRow(entry, self._entry_text(key, entry))
                 row.button.clicked.connect(lambda _checked=False, item=entry, fn=clear: fn(item))
                 row.setEnabled(not getattr(entry, "running", False))
+                if getattr(entry, "read_only", False):
+                    row.button.setEnabled(False)
+                    row.button.hide()
                 category.details.layout().addWidget(row)
                 category.rows.append(row)
         self.temp_rows = self.categories["temp"].rows
@@ -546,7 +550,7 @@ class DiskSpacePanel(QWidget):
         return text
 
     def _clear_category(self, key: str) -> None:
-        self._confirm_entries(key, self.categories[key].entries)
+        self._confirm_entries(key, self.categories[key].clearable())
 
     def _confirm_entries(self, key: str, entries: list) -> None:
         if self._clearing or not entries:
@@ -677,7 +681,7 @@ class DiskSpacePanel(QWidget):
         ):
             row.setEnabled(not busy and not getattr(row.item, "running", False))
         for category in self.categories.values():
-            category.button.setEnabled(not busy and bool(category.entries))
+            category.button.setEnabled(not busy and bool(category.clearable()))
 
     def _start_clear(self, work) -> None:
         if self._clearing:

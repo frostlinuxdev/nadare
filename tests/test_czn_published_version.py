@@ -121,6 +121,20 @@ def test_a_fresh_cache_is_not_checked_again(make_backend_context, tmp_path, prob
     assert probes.calls == [42100]
 
 
+def test_page_checks_sooner_than_background(make_backend_context, tmp_path, probes):
+    backend = _backend(make_backend_context, tmp_path)
+    backend.check_update()
+    cache = backend._published_cache_path()
+    blob = json.loads(cache.read_text())
+    blob["checked_at"] = time.time() - 901
+    cache.write_text(json.dumps(blob))
+    backend.check_update()
+    assert probes.calls == [42100]
+    backend.ctx.game_page = True
+    backend.check_update()
+    assert probes.calls == [42100, 42100]
+
+
 def test_a_stale_cache_is_checked_again(make_backend_context, tmp_path, probes):
     backend = _backend(make_backend_context, tmp_path)
     backend.check_update()

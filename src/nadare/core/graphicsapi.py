@@ -2,10 +2,8 @@
 # Copyright (C) 2026 Nadare contributors
 """Which graphics API a game is told to use, and the launch switch that says so (#1940).
 
-One table, keyed by backend kind: the APIs each game accepts and the switch for each. A game
-not in the table offers no choice. "auto" (the default) adds nothing, so the command line is
-exactly what it was before the setting existed; a saved value the table no longer offers
-counts as "auto".
+Each game's first entry is its recommendation (#2468). The old "auto" and an unset
+choice retain the original launch arguments, except for ZZZ's tried DirectX 11 path.
 """
 
 from __future__ import annotations
@@ -17,57 +15,60 @@ from typing import Any
 
 from . import gamelogs
 
-#: The value meaning "leave the game's command line as it is".
+#: Legacy profile value. It is no longer offered as a choice.
 AUTOMATIC = "auto"
 
-#: Unity's own switches, for the Unity games that take both DirectX versions.
-_UNITY_DX = (
-    ("dx11", "DirectX 11", ("-force-d3d11",)),
-    ("dx12", "DirectX 12", ("-force-d3d12",)),
-)
-
-#: kind -> ((value, label, switches), ...), in the order Settings lists them.
+#: kind -> ((value, label, switches), ...), recommendation first (#2468).
 TABLE: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
-    # Unreal: the launcher stub passes -dx12, which Automatic keeps (#1940).
+    # Unreal: WuWa's stub passes -dx12. Silver Palace uses DX12 by default.
     "direct-wuwa": (
-        ("dx11", "DirectX 11", ("-dx11",)),
         ("dx12", "DirectX 12", ("-dx12",)),
+        ("dx11", "DirectX 11", ("-dx11",)),
     ),
-    # Unity; DirectX 11 is the fallback #670 needed on some GPUs.
+    # Unity; runs Vulkan when no switch is given. DirectX 12 is not offered: untested (#2468).
     "direct-endfield": (
         ("vulkan", "Vulkan", ("-force-vulkan",)),
         ("dx11", "DirectX 11", ("-force-d3d11",)),
     ),
+    "direct-silverpalace": (
+        ("dx12", "DirectX 12", ("-dx12",)),
+        ("dx11", "DirectX 11", ("-dx11",)),
+    ),
     # ZZZ reads its own switches, not Unity's.
     "direct-zzz": (
         ("dx11", "DirectX 11", ("-use-d3d11",)),
-        ("dx12", "DirectX 12", ("-use-d3d12",)),
+        ("dx12", "DirectX 12 (beta)", ("-use-d3d12",)),
     ),
-    "direct-pgr": _UNITY_DX,
-    # Unity; DirectX 12 crashes under Proton when Vuplex 3D WebView opens an in-game page (#2286).
-    "stellasora-yostar": (
+    "direct-pgr": (
         ("dx11", "DirectX 11", ("-force-d3d11",)),
+        ("dx12", "DirectX 12", ("-force-d3d12",)),
     ),
+    # Unity; DirectX 12 crashes under Proton when Vuplex 3D WebView opens an in-game page (#2286).
+    "stellasora-yostar": (("dx11", "DirectX 11", ("-force-d3d11",)),),
 }
 
 
 #: Removed choices that older profiles may still have saved: ``(kind, value) -> note`` (#2286).
-#: Launches treat them as Automatic and emit the note once per profile; Settings shows Automatic
-#: instead of marking the value unrecognised.
+#: Keep the original command line and show the recommendation with a one-time note.
 REMOVED: dict[tuple[str, str], str] = {
     (
         "stellasora-yostar",
         "dx12",
     ): (
         "DirectX 12 was removed for Stella Sora because it crashes when in-game pages open. "
-        "Using Automatic instead."
+        "Using DirectX 11 instead."
+    ),
+    # Offered only in 0.1.0b38 release candidates (#2468).
+    ("direct-endfield", "dx12"): (
+        "DirectX 12 is not offered for Arknights: Endfield, which runs on Vulkan. Using Vulkan "
+        "instead."
     ),
 }
 
 
 #: Games whose page also offers the choice, next to the play button (#2219). The page writes the
-#: same setting as Settings. ZZZ: some drivers hang its DirectX 12 loading screen.
-ON_PAGE: frozenset[str] = frozenset({"direct-zzz"})
+#: same setting as Settings. ZZZ's DirectX 12 mode is newer.
+ON_PAGE: frozenset[str] = frozenset({"direct-zzz", "direct-silverpalace"})
 
 
 def page_choices(kind: str) -> tuple[tuple[str, str], ...]:
@@ -76,15 +77,40 @@ def page_choices(kind: str) -> tuple[tuple[str, str], ...]:
 
 
 def choices(kind: str) -> tuple[tuple[str, str], ...]:
-    """Settings choices ``(label, value)`` for ``kind``, Automatic first; empty if none."""
-    entries = TABLE.get(kind)
-    if not entries:
-        return ()
-    return (("Automatic", AUTOMATIC), *((label, value) for value, label, _ in entries))
+    """Settings and game page labels, recommendation first."""
+    result = []
+    for index, (value, label, _) in enumerate(TABLE.get(kind, ())):
+        if index == 0:
+            label += " (recommended)"
+        elif value == "dx11":
+            label += " (older GPUs)"
+        result.append((label, value))
+    return tuple(result)
+
+
+def help_text(kind: str) -> str:
+    text = (
+        "DirectX 12 is usually faster on current GPUs. DirectX 11 is lighter and steadier "
+        "on older GPUs and some drivers. "
+    )
+    if kind == "direct-zzz":
+        text += "ZZZ's newer DirectX 12 mode works, but DirectX 11 is the tried and tested path. "
+    text += (
+        "Switching API rebuilds the shader cache once (VKD3D for DirectX 12, DXVK for "
+        "DirectX 11). A matching switch in Launch arguments wins over this setting."
+    )
+    if any(value == "vulkan" for _, value in choices(kind)):
+        text += (
+            " Vulkan runs on your system's Vulkan driver directly, so the Renderer setting "
+            "(DXVK or WineD3D) does not apply to it."
+        )
+    return text
 
 
 def flags(kind: str, value: Any) -> tuple[str, ...] | None:
-    """The switches ``value`` adds for ``kind``; ``None`` for Automatic or a stale value."""
+    """Explicit choices add switches. Legacy defaults leave the command alone except ZZZ."""
+    if kind == "direct-zzz" and value in (None, AUTOMATIC):
+        value = TABLE[kind][0][0]
     for entry_value, _label, switches in TABLE.get(kind, ()):
         if value == entry_value:
             return switches
@@ -123,20 +149,20 @@ def describe_launch(
     """``(effective_key, header_value)`` for the run log, or ``None`` if ``kind`` has no choice.
 
     ``effective_key`` is the API actually requested (an override in ``launch_args`` wins over the
-    profile choice; Automatic or a stale value is ``"auto"``). ``header_value`` is the value for
+    profile choice, with the recommendation as fallback). ``header_value`` is the value for
     the ``graphics_api:`` header field, including the added switch(es) or launch-args override
     (#2284).
     """
     if kind not in TABLE:
         return None
     added = flags(kind, value)
-    choice = str(value) if added is not None else AUTOMATIC
+    choice = str(value) if added and value not in (None, AUTOMATIC) else TABLE[kind][0][0]
     forced = override_choice(kind, launch_args)
     if forced is not None:
         return forced, f"{choice} (launch args force {forced})"
     if added:
         return choice, f"{choice} ({' '.join(added)})"
-    return AUTOMATIC, AUTOMATIC
+    return choice, choice
 
 
 def removed_note(kind: str, value: Any) -> str | None:
@@ -299,6 +325,7 @@ __all__ = [
     "describe_launch",
     "flags",
     "format_observed",
+    "help_text",
     "known_flags",
     "observe_api",
     "observe_from_game_logs",

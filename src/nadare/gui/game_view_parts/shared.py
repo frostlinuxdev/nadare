@@ -333,12 +333,6 @@ _SANDBOX_TIP = (
     "still use the network. Needs bubblewrap, which comes with the game runtime."
 )
 
-_GRAPHICS_TIP = (
-    "The graphics API the game is told to use; the same setting as in the game's Settings. "
-    "Automatic starts the game as Nadare always has. Try the other one if the game hangs, "
-    "crashes or stutters. It applies from the next launch."
-)
-
 _PATCH_TIP = (
     "Swaps the game's Japanese text files for KiboTL's community English translation. "
     "Turning it off puts the original files back. A game update or Repair files undoes it."

@@ -9,19 +9,23 @@ Nadare can add games beyond its hand-built backends in two ways:
 
 Every catalog game carries a support tier, shown on its card in the **Store** (the first item in the sidebar; search it and filter by tier) and again on its page:
 
-| Tier | Meaning |
-|---|---|
-| **Verified** | A maintainer installed it through Nadare and played it past the title screen on a real machine. Currently: Brown Dust 2, Aether Gazer, Punishing: Gray Raven, Girls' Frontline 2: Exilium (Darkwinter build), Girls' Frontline 2 (Haoplay global build), Honkai Impact 3rd, Genshin Impact, Honkai: Star Rail, Zenless Zone Zero, Wuthering Waves, NIKKE: Goddess of Victory, Arknights: Endfield, Neverness to Everness (the direct install) and Mongil: Star Dive. |
-| **Experimental** | The install path is covered by tests and fixtures, but nobody has played it end to end yet, or it needs a workaround (an anti-cheat, a publisher launcher, a login). It can break when a publisher changes something. Currently: Blue Protocol: Star Resonance (`direct-bpsr`, global A Plus build; about 42.8 GB download and 48.0 GB installed; ships Anti-Cheat Expert and may not run under Wine; Steam app 3681810 is the easier route), Reverse: 1999 (`direct-r1999`, about 29.6 GB download and 33.2 GB installed; no end-to-end play yet), Tower of Fantasy (`direct-tof`, about 129.3 GB installed / 132.8 GB downloaded; the game only starts through Perfect World's launcher, which Nadare fetches with 7-Zip; no end-to-end play yet) and Snowbreak: Containment Zone (installs from Seasun's public file list; no end-to-end play yet). |
+| Tier | Meaning | Games |
+|---|---|---|
+| **Verified** | A maintainer installed it through Nadare and played it past the title screen on a real machine. | Aether Gazer, Arknights, Arknights: Endfield, Azur Promilia (JP), Brown Dust 2, Chaos Zero Nightmare, Duet Night Abyss, Genshin Impact, Girls' Frontline 2: Exilium (Darkwinter build), Girls' Frontline 2 (Haoplay global build), Honkai Impact 3rd, Honkai: Star Rail, Mongil: Star Dive, Neverness to Everness, NIKKE: Goddess of Victory, osu!, Petit Planet, Punishing: Gray Raven, Reverse: 1999, Silver Palace, Stella Sora, Wuthering Waves, Zenless Zone Zero. |
+| **Experimental** | The install path has test coverage, but play is unconfirmed or needs a workaround. | Blue Protocol: Star Resonance (`direct-bpsr`), Heaven Burns Red (`hbr-yostar`), Snowbreak: Containment Zone (`direct-snowbreak`), Strinova (`direct-strinova`) and Tower of Fantasy (`direct-tof`). |
+
+Blue Protocol's global A Plus build downloads about 42.8 GB and uses 48.0 GB installed. It ships Anti-Cheat Expert and may not run under Wine. Steam app 3681810 is the easier route.
+Tower of Fantasy downloads about 132.8 GB and uses 129.3 GB installed. It starts through Perfect World's launcher, which Nadare fetches with 7-Zip.
+Snowbreak installs from Seasun's public file list. Reverse: 1999 (`direct-r1999`) downloads about 29.6 GB and uses 33.2 GB installed.
 
 **Held back:** Strinova (`direct-strinova`) is not offered for new installs. Nadare starts it through
 its own launcher (#1819), but that launcher patches the game behind Nadare's back and its download
 server often does not answer, so Nadare can show a stale Update and Stop cannot end a stuck connect
 (#1905). A Strinova profile made by an earlier build still opens, updates and can be removed.
 
-The HoYo games (Genshin Impact, Honkai: Star Rail, Honkai Impact 3rd, Zenless Zone Zero) are offered
-like the others. All four are Verified and install through HoYo's chunked "Sophon" downloads.
-`NADARE_HIDE_HOYO=1` hides all four from the Store and the Add Game dialog.
+The HoYo games (Genshin Impact, Honkai: Star Rail, Honkai Impact 3rd, Zenless Zone Zero and Petit Planet) are offered
+like the others. All five are Verified and install through HoYo's chunked "Sophon" downloads.
+`NADARE_HIDE_HOYO=1` hides all five from the Store and the Add Game dialog.
 When a Sophon update changes a file, Nadare stages its verified replacement beside the installed
 file before swapping it in; allow free space for the largest changed file during an update.
 
@@ -157,7 +161,7 @@ Heaven Burns Red (EN), kind `hbr-yostar`, is **Experimental**. It downloads dire
 from the Yostar manifest feed (about 38.7 GB, 21,974 files). A published manifest
 is required for Install and Update. No end-to-end play has been verified yet.
 
-Azur Promilia (JP), kind `azurpromilia-jp-yostar`, is **Experimental**. It is the
+Azur Promilia (JP), kind `azurpromilia-jp-yostar`, is **Verified**. It is the
 Japanese client (a Japanese account is needed) and downloads directly from the
 Yostar JP manifest feed (about 84.2 GB, 40,299 files). The game ships
 AntiCheatExpert; it runs under Proton today, but a publisher update could break

@@ -196,10 +196,11 @@ def test_owned_shader_paths_survive_the_native_wrapper(layout, monkeypatch):
     cache = Path(env["XDG_CACHE_HOME"])
     assert env["MESA_SHADER_CACHE_MAX_SIZE"] == "2G"
     assert (str(cache), str(cache)) in _pairs(_flags(argv), "--bind")
-    for key in ("MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH"):
+    for key in ("MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH", "__GL_SHADER_DISK_CACHE_PATH"):
         folder = Path(env[key])
         assert env[key] == layout["env"][key]
         assert folder.is_absolute() and folder.is_dir() and folder.is_relative_to(cache)
+        assert folder.parent == cache / "shader-cache/games/My Game"
 
 
 def test_the_runtime_bubblewrap_cannot_be_replaced_by_the_game(layout, monkeypatch):

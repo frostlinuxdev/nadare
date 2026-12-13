@@ -12,14 +12,13 @@ from nadare import app
 
 MOVED = (
     "_disk_space_report",
-    "_print_fgo_readiness",
     "_print_tls_diagnosis",
     "_print_optional_tools",
     "_print_sandbox_status",
     "_run_doctor",
     "_doctor_report",
     "_DOCTOR_CAPTURE_LOCK",
-    "_doctor_text",
+    "doctor_text",
 )
 
 
@@ -47,7 +46,7 @@ def test_doctor_text_reads_run_doctor_from_the_doctor_module(monkeypatch) -> Non
 
     monkeypatch.setattr(doctor, "_run_doctor", fake_run_doctor)
     config = type("C", (), {"data": {}})()
-    assert doctor._doctor_text(config) == "fake doctor"
+    assert doctor.doctor_text(config) == "fake doctor"
     assert calls == [config]
 
 
@@ -63,6 +62,6 @@ def test_run_doctor_reads_doctor_report_from_the_doctor_module(monkeypatch, caps
         doctor._run_doctor(object())
     assert "GPU/Vulkan: fake but useful" in capsys.readouterr().out
 
-    text = doctor._doctor_text(object())
+    text = doctor.doctor_text(object())
     assert "GPU/Vulkan: fake but useful" in text
     assert "unavailable: vulkaninfo exploded" in text
