@@ -283,6 +283,10 @@ def test_status_timer_probes_only_the_shown_profile_every_tick(
     tmp_path: Path, qapp, monkeypatch
 ) -> None:
     window, started = _timer_window(tmp_path, monkeypatch)
+    # Only the status timer's own probe: while a game runs, the update tick it also calls
+    # probes every game (#2375), and whether the startup probes still hold its slots
+    # depended on the machine's uptime against this fake clock.
+    monkeypatch.setattr(window, "_auto_update_tick", lambda: None)
     clock = {"now": 1000.0}
     monkeypatch.setattr(main_window_mod.time, "monotonic", lambda: clock["now"])
     try:

@@ -3,7 +3,7 @@
 
 A b24 player's every game crash-looped inside Wine's kernelbase until they picked DW-Proton by
 hand; the crash address fits none of the pinned builds. ``installed_pinned`` took any folder whose
-name merely contained the pinned tag (``…-11.0-17-x86_64_v3``, ``…-11.0-17-custom``), and any
+name merely contained the pinned tag (``…-11.0-19-x86_64_v3``, ``…-11.0-19-custom``), and any
 copy of that name under Steam's tool folders, without looking inside. Nadare's own downloads are
 sha256-checked at install. Since #2165 a copy from elsewhere is never the pin, even one that
 is the release: the pin is Nadare's own copy only.
@@ -66,10 +66,10 @@ def _make(
 @pytest.mark.parametrize(
     "name",
     [
-        "dwproton-11.0-17-x86_64_v3",
-        "dwproton-11.0-17-custom",
-        "dwproton-11.0-17-x86_64-old",
-        "dwproton-11.0-17_backup",
+        "dwproton-11.0-19-x86_64_v3",
+        "dwproton-11.0-19-custom",
+        "dwproton-11.0-19-x86_64-old",
+        "dwproton-11.0-19_backup",
     ],
 )
 def test_a_name_with_more_after_the_tag_is_not_the_pin(own, steam, name):
@@ -80,9 +80,9 @@ def test_a_name_with_more_after_the_tag_is_not_the_pin(own, steam, name):
 @pytest.mark.parametrize(
     ("family", "name"),
     [
-        ("dwproton", "dwproton-11.0-17-x86_64"),
-        ("dwproton", "dwproton-11.0-17"),
-        ("dwproton", "DWProton-11.0-17-x86_64"),
+        ("dwproton", "dwproton-11.0-19-x86_64"),
+        ("dwproton", "dwproton-11.0-19"),
+        ("dwproton", "DWProton-11.0-19-x86_64"),
         ("ge", "GE-Proton11-14"),
         ("ge", "GE-Proton11-14-x86_64"),
         ("cachyos", "proton-cachyos-11.0-20260703-slr-x86_64"),
@@ -94,15 +94,15 @@ def test_the_names_the_release_archives_unpack_to_are_the_pin(own, steam, family
 
 
 def test_a_bad_name_does_not_hide_a_good_one(own, steam):
-    _make(own, "dwproton-11.0-17-x86_64_v3")
-    good = _make(own, "dwproton-11.0-17-x86_64")
+    _make(own, "dwproton-11.0-19-x86_64_v3")
+    good = _make(own, "dwproton-11.0-19-x86_64")
     assert runners.installed_pinned("dwproton") == good
 
 
 # --- a copy Nadare did not download ---------------------------------------------------------------
 def test_a_steam_copy_that_is_the_release_is_not_the_pin(own, steam):
     # #2165: Nadare never checked it (no sha256, no manifest), so the pin is downloaded instead.
-    _make(steam, "dwproton-11.0-17-x86_64", version="1794581887 dwproton-11.0-17")
+    _make(steam, "dwproton-11.0-19-x86_64", version="1794581887 dwproton-11.0-19")
     assert runners.installed_pinned("dwproton") is None
 
 
@@ -112,13 +112,13 @@ def test_a_steam_copy_with_lib64_is_not_the_pin(own, steam):
 
 
 def test_a_steam_copy_without_a_version_file_is_not_the_pin(own, steam):
-    _make(steam, "dwproton-11.0-17-x86_64")
+    _make(steam, "dwproton-11.0-19-x86_64")
     assert runners.installed_pinned("dwproton") is None
 
 
 def test_a_steam_copy_whose_version_names_another_build_is_not_the_pin(own, steam):
-    # A renamed folder: the name says 11.0-17, the build inside is something else.
-    _make(steam, "dwproton-11.0-17-x86_64", version="1789000000 dwproton-11.0-13")
+    # A renamed folder: the name says 11.0-19, the build inside is something else.
+    _make(steam, "dwproton-11.0-19-x86_64", version="1789000000 dwproton-11.0-13")
     assert runners.installed_pinned("dwproton") is None
 
 
@@ -126,31 +126,31 @@ def test_a_steam_copy_whose_version_names_another_build_is_not_the_pin(own, stea
 def test_a_steam_copy_missing_a_core_dll_is_not_the_pin(own, steam, missing):
     _make(
         steam,
-        "dwproton-11.0-17-x86_64",
-        version="1794581887 dwproton-11.0-17",
+        "dwproton-11.0-19-x86_64",
+        version="1794581887 dwproton-11.0-19",
         dlls=tuple(d for d in DLLS if d != missing),
     )
     assert runners.installed_pinned("dwproton") is None
 
 
 def test_a_steam_copy_without_wine_is_not_the_pin(own, steam):
-    _make(steam, "dwproton-11.0-17-x86_64", version="1794581887 dwproton-11.0-17", wine=False)
+    _make(steam, "dwproton-11.0-19-x86_64", version="1794581887 dwproton-11.0-19", wine=False)
     assert runners.installed_pinned("dwproton") is None
 
 
 def test_nadares_own_copy_wins_over_a_steam_copy(own, steam):
-    _make(steam, "dwproton-11.0-17-x86_64", version="1794581887 dwproton-11.0-17")
-    mine = _make(own, "dwproton-11.0-17-x86_64", version="1794581887 dwproton-11.0-17")
+    _make(steam, "dwproton-11.0-19-x86_64", version="1794581887 dwproton-11.0-19")
+    mine = _make(own, "dwproton-11.0-19-x86_64", version="1794581887 dwproton-11.0-19")
     assert runners.installed_pinned("dwproton") == mine
 
 
 def test_a_bad_steam_copy_means_the_pin_is_downloaded(own, steam, monkeypatch):
-    _make(steam, "dwproton-11.0-17-x86_64")  # no version file
+    _make(steam, "dwproton-11.0-19-x86_64")  # no version file
     calls: list[str] = []
 
     def fake_install(family, *, latest=False, emit=None, cancel=None):
         calls.append(family)
-        return _make(own, "dwproton-11.0-17-x86_64")
+        return _make(own, "dwproton-11.0-19-x86_64")
 
     monkeypatch.setattr(runners, "install", fake_install)
     got = runners.ensure_pinned("dwproton")

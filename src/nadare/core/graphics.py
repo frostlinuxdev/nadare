@@ -814,23 +814,81 @@ def renderer_env(
 # ---------------------------------------------------------------------------
 # after-launch renderer diagnostic (/proc/<pid>/maps)
 # ---------------------------------------------------------------------------
+#: D3D modules that a DXVK/Direct3D11-or-9 game maps. ``d3d12.dll``/``d3d12core.dll``
+#: are deliberately separate: a game can ship its own Agility SDK ``D3D12Core.dll`` in
+#: its install folder and map it without rendering through VKD3D-Proton.
+_D3D_DLL_RE = re.compile(r"/(?:d3d11|dxgi|d3d10core|d3d10|d3d9|d3d8)\.dll")
+#: An actual OpenGL client library (not just ``libGLX_nvidia``, which is also a Vulkan ICD).
+_OPENGL_LIB_RE = re.compile(r"/lib(?:gl|egl|glx)\.so")
+
+
+def _trusted_d3d12_module(line: str) -> bool:
+    """Whether a maps line names a Wine/Proton/VKD3D D3D12 module, not a game's own copy."""
+    if any(
+        marker in line
+        for marker in (
+            "/system32/",
+            "/syswow64/",
+            "/vkd3d-proton/",
+            "/vkd3d-low-latency/",
+            "/lib/wine/",
+        )
+    ):
+        return True
+    # A bare fragment such as ``...d3d12core.dll...`` has no game-folder path to judge.
+    return "/" not in line
+
+
 def classify_maps(text: str) -> str:
     """Classify one ``/proc/<pid>/maps`` blob into a renderer label."""
     low = text.lower()
-    # Only an actual D3D12 module means VKD3D-Proton. Wine's own
-    # ``libvkd3d-shader``/``libvkd3d-utils`` are mapped into most game
-    # processes (HLSL compilation) and say nothing about the renderer.
-    # Checked before DXVK because D3D12 games also map DXVK's dxgi/d3d11 (#2284).
-    if "d3d12core" in low or "/d3d12.dll" in low or "vkd3d-proton" in low:
+    trusted_core = False
+    foreign_core = False
+    trusted_d3d12_loader = False
+    for line in low.splitlines():
+        if "d3d12core.dll" in line:
+            if _trusted_d3d12_module(line):
+                trusted_core = True
+            else:
+                foreign_core = True
+        elif "d3d12.dll" in line:
+            if _trusted_d3d12_module(line):
+                trusted_d3d12_loader = True
+    # Only VKD3D-Proton's own d3d12core (or a runner path) means it is rendering D3D12.
+    # Wine's own ``libvkd3d-shader``/``libvkd3d-utils`` are mapped into most game
+    # processes (HLSL compilation) and say nothing about the renderer. A game-local
+    # ``D3D12Core.dll`` (Agility SDK) is not VKD3D-Proton, and a bare ``d3d12.dll``
+    # loader with another API in the process can just be a capability probe.
+    if "vkd3d-proton" in low or "vkd3d-low-latency" in low or trusted_core:
         return "VKD3D on Vulkan"
+    if trusted_d3d12_loader and not foreign_core:
+        has_d3d_client = bool(
+            re.search(r"/(?:d3d11|d3d10core|d3d10|d3d9|d3d8)\.dll", low)
+        )
+        other_api = (
+            "libvulkan" in low
+            or "winevulkan" in low
+            or "vulkan-1" in low
+            or "wined3d" in low
+            or "libgl" in low
+            or "libegl" in low
+            or "libglx" in low
+        )
+        if not has_d3d_client:
+            # A bare D3D12 loader alongside Vulkan/OpenGL (even with DXVK's shared
+            # dxgi.dll) is a probe or a failed D3D12 init, not proof VKD3D rendered.
+            return "unknown" if other_api else "VKD3D on Vulkan"
+        # With D3D11/D3D9 also mapped and no VKD3D-Proton core, let the D3D11/9
+        # renderer checks below decide; the D3D12 loader alone is not evidence.
     if "dxvk" in low:
         return "DXVK on Vulkan"
     # Proton often copies DXVK into the prefix as plain system32/d3d11.dll etc.,
     # so no "dxvk" in the path. A D3D dll plus the Vulkan loader is DXVK.
     # (libGLX_* is also NVIDIA's Vulkan ICD, so the GL check comes last.)
-    has_d3d = any(f"/{dll}.dll" in low for dll in ("d3d11", "dxgi", "d3d10core", "d3d9"))
+    has_d3d = bool(_D3D_DLL_RE.search(low))
     vulkan = "libvulkan" in low or "winevulkan" in low or "vulkan-1" in low
-    if "wined3d" in low and (not has_d3d or "libvulkan" in low):
+    opengl = bool(_OPENGL_LIB_RE.search(low))
+    if "wined3d" in low and (not has_d3d or "libvulkan" in low or opengl):
         return "WineD3D on OpenGL"
     if has_d3d and vulkan:
         return "DXVK on Vulkan"
@@ -840,7 +898,7 @@ def classify_maps(text: str) -> str:
         return "unknown"
     if "libgl" in low or "libegl" in low or "libglx" in low:
         return "OpenGL"
-    if "libvulkan" in low:
+    if vulkan:
         return "Vulkan"
     return "unknown"
 

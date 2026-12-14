@@ -14,7 +14,7 @@ from runner_layout import make_runner
 
 from nadare.core import runners
 
-TAG = "dwproton-11.0-17"
+TAG = "dwproton-11.0-19"
 NAME = TAG + "-x86_64"
 CORE = ("ntdll.dll", "kernel32.dll", "kernelbase.dll")
 

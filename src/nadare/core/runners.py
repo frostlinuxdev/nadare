@@ -89,8 +89,8 @@ RUNNERS: dict[str, RunnerSpec] = {
         "DW-Proton",
         "dawn-winery/dwproton-mirror",
         r"dwproton-[A-Za-z0-9._-]+-x86_64\.tar\.xz",
-        ("dwproton-11.0-17", "dd8af140eacca2bb78ac3cdd641649091dbf65c30c24ede36cef8e875fbb0dd8"),
-        ("dwproton-11.0-17-x86_64.tar.xz", 342043716),
+        ("dwproton-11.0-19", "e16aa7ce6e518751e1793191b73b48537584c6da2b267c130d23afbf5355e74b"),
+        ("dwproton-11.0-19-x86_64.tar.xz", 353136544),
     ),
     "ge": RunnerSpec(
         "ge",

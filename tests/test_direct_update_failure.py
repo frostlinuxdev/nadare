@@ -167,8 +167,8 @@ def test_the_status_says_update_interrupted_not_install(tmp_path, monkeypatch):
     backend = _backend(tmp_path, installed=True)
     _killed_mid_update(backend, monkeypatch)
     message = backend.status().message
-    assert "update to 2.0 was interrupted" in message.lower()
-    assert "RESUME" in message
+    assert "Update interrupted" in message
+    assert "latest" in message and "2.0" not in message
 
 
 def test_a_linked_marker_is_not_read(tmp_path, monkeypatch):
@@ -189,3 +189,31 @@ def test_an_interrupted_fresh_install_is_not_marked_as_an_update(tmp_path, monke
     backend = _backend(tmp_path, installed=False)
     _killed_mid_update(backend, monkeypatch)
     assert not backend.status().data.get("update_interrupted")
+
+
+def test_interrupted_haoplay_page_2469(qapp):
+    from nadare.core.backends import Status
+    from nadare.gui.game_view import GameView
+
+    view = GameView()
+    view.set_profile("haoplay", {"backend": "direct-gfl2-haoplay"})
+    old = "3.0.5388.15383.29578+client-3.0.5388"
+    new = "3.0.5388.15706.30356+client-3.0.5388"
+    status = Status("not_installed", version=old, data={
+        "incomplete": True, "update_interrupted": True,
+        "latest_version": new, "update_available": True,
+    })
+    view.set_status(status)
+    view._restore_badge()
+    assert view.badge.text() == "UPDATE INTERRUPTED"
+    assert view.primary.text() == "RESUME"
+    assert "+client-" not in view.version_label.text()
+    assert "29578" in view.version_label.text() and "30356" in view.version_label.text()
+    assert all(v in view.version_label.toolTip() for v in (old, new))
+    assert "nadare:more" in view.notice_label.text()
+    for button in (view.update_btn, view.repair_btn):
+        assert not button.isEnabled() and "Resume" in button.toolTip()
+    view.set_status(Status("not_installed", data={"incomplete": True}))
+    assert view.badge.text() == "NOT INSTALLED"
+    assert not view.version_label.toolTip()
+    view.deleteLater()

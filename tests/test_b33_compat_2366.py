@@ -136,7 +136,7 @@ def test_a_flatpak_grant_over_an_unplugged_drive_is_still_missing(
     tmp_path, monkeypatch, line, point
 ):
     root = _root(tmp_path, monkeypatch, line)
-    problem = _check(_emptied(root, point))
+    problem = _check(_emptied(root, point), recorded=True)
     assert problem is not None and problem.reason == "missing_folder"
 
 
@@ -181,5 +181,5 @@ def test_an_unplugged_drive_in_var_mnt_under_a_flatpak_on_fedora_atomic_is_still
     tmp_path, monkeypatch, line
 ):
     root = _root(tmp_path, monkeypatch, line)
-    problem = _check(_emptied(root, "var/mnt/games"))
+    problem = _check(_emptied(root, "var/mnt/games"), recorded=True)
     assert problem is not None and problem.reason == "missing_folder"

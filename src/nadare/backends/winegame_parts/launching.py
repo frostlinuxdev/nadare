@@ -228,11 +228,15 @@ class LaunchingMixin:
                 if not seen:
                     seen = True
                     self.ctx.emit(Event("game_running", f"{self.display_name} is running"))
-            elif seen and self.game_process_names:
+            elif seen and (self.game_process_names or self.direct_mode()):
                 now = time.monotonic()
                 if missing_since is None:
                     missing_since = now
                 elif now - missing_since >= self.game_closed_grace_seconds:
+                    if not self.game_process_names:
+                        for helper in wine.end_browser_helpers(query):
+                            self.info(f"Asked {helper} to exit after the game closed")
+                        return  # leave wineserver to exit normally
                     if self._launcher_patching(query):
                         # Stopping now would kill the publisher's patcher mid-file (#1979):
                         # wait until it is done, up to a limit for one that hangs.

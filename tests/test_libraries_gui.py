@@ -451,6 +451,31 @@ def test_a_folder_another_game_uses_is_not_reused(env, qapp):
 # ---- step 4: Find games with checkboxes -------------------------------------------------------
 
 
+@pytest.mark.parametrize("manifest", [False, True])
+def test_find_games_skips_held_back_installs(env, manifest):
+    from nadare.gui.libraries_panel import _look_for_games
+
+    cfg, home, _tmp = env
+    lib = home / "Games"
+    _bare_bd2(lib, manifest=manifest)
+    game = lib / libraries.NADARE_DIR / "Strinova"
+    (game / "install").mkdir(parents=True)
+    (game / "install/Strinova.exe").touch()
+    if manifest:
+        libraries.write_manifest(
+            {
+                "backend": "direct-strinova",
+                "title": "Strinova",
+                "install_dir": str(game / "install"),
+            },
+            game,
+        )
+        assert (game / libraries.MANIFEST_NAME).is_file()
+
+    results = _look_for_games(cfg, [lib])
+    assert [c.kind for c in results.found + results.guessed] == [KIND]
+
+
 def test_find_games_offers_guesses_unticked_and_manifests_ticked(env, qapp):
     cfg, home, _tmp = env
     lib = home / "Games"

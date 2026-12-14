@@ -231,6 +231,30 @@ class VersionsMixin:
         if self.direct_mode():
             self._refresh_published_version()
 
+    def _indexed_version(self) -> str | None:
+        """Use the published number for display only. Installs still verify the manifest."""
+        from ...core import hosting, indexfetch, yostar
+
+        if not self.ctx.game_page or not hosting.index_base():
+            return None
+        if (self.game_tag in yostar.GAME_TAGS
+                and self.manifest_source() == hosting.yostar_index_url()):
+            rel = "yostar/index.json"
+        elif self.game_tag == "silverpalace" and (
+            self.plan_kwargs()["manifest_index"] == hosting.silverpalace_index_url()
+        ):
+            rel = "silverpalace/index.json"
+        else:
+            return None
+        key = yostar.index_key(self.game_tag)
+        entry = indexfetch.version_document(rel, entry=key).get(key)
+        if not isinstance(entry, dict):
+            raise BackendError("No published version available.")
+        version = entry.get("version")
+        if isinstance(version, str) and version.strip():
+            return version
+        return None  # Older indexes name only the full manifest.
+
     def _refresh_published_version(self) -> None:
         """Refresh a stale cached version, swallowing manifest and cache errors."""
         try:
@@ -242,11 +266,13 @@ class VersionsMixin:
         if cached is not None and self.ctx.published_version_fresh(cached.get("checked_at")):
             return
         try:
-            manifest = self._load_manifest()
+            version = self._indexed_version()
+            if version:
+                self._write_latest(version)
+            else:
+                manifest = self._load_manifest()
+                self.ctx.cancel.raise_if_cancelled()
+                self._write_latest(manifest.version, self._published_sizes(manifest))
+            self.ctx.published_at = time.time()
         except (BackendError, RuntimeError, OSError) as exc:
             log.debug("%s: update check failed: %s", self.display_name, exc)
-            return
-        try:
-            self._write_latest(manifest.version, self._published_sizes(manifest))
-        except OSError as exc:
-            log.debug("%s: could not cache the published version: %s", self.display_name, exc)

@@ -87,9 +87,9 @@ def test_large_signed_state_rejects_replay_after_failed_refresh(signed_feed):
 
 def test_archive_name_rejects_nul(signed_feed):
     with pytest.raises(ValueError):
-        runnerindex.plain_file_name("dwproton-11.0-19\0.tar.xz")
+        runnerindex.plain_file_name("dwproton-11.0-21\0.tar.xz")
     signed_feed["doc"] = {"epoch": 1, "runners": {
-        "dwproton": _row("dwproton-11.0-19", file="dwproton-11.0-19\0.tar.xz"),
+        "dwproton": _row("dwproton-11.0-21", file="dwproton-11.0-21\0.tar.xz"),
     }}
     assert runnerindex.refresh() == []
     assert runners.pinned_tag("dwproton") == runners.RUNNERS["dwproton"].tested[0]
@@ -97,14 +97,14 @@ def test_archive_name_rejects_nul(signed_feed):
 
 @pytest.mark.parametrize("suffix", ["rc1", "rc2", "alpha1", "beta2", "pre1", "preview1"])
 def test_final_release_follows_prerelease(signed_feed, suffix):
-    tag = "dwproton-11.0-19-" + suffix
+    tag = "dwproton-11.0-21-" + suffix
     signed_feed["doc"] = {"epoch": 1, "runners": {"dwproton": _row(tag)}}
     assert runnerindex.refresh()
     signed_feed["clock"].now += runnerindex.REFRESH_SECONDS + 1
-    signed_feed["doc"] = {"epoch": 2, "runners": {"dwproton": _row("dwproton-11.0-19")}}
+    signed_feed["doc"] = {"epoch": 2, "runners": {"dwproton": _row("dwproton-11.0-21")}}
     change, = runnerindex.refresh()
     assert change.previous_tag == tag
-    assert change.tag == "dwproton-11.0-19"
+    assert change.tag == "dwproton-11.0-21"
     assert runners.pinned_tag("dwproton") == change.tag
     # Going back to the prerelease still requires explicit rollback authorization.
     signed_feed["clock"].now += runnerindex.REFRESH_SECONDS + 1

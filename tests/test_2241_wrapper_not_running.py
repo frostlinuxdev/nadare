@@ -47,7 +47,7 @@ def _env(prefix: str) -> dict[str, str]:
             f"{GAME}/GenshinImpact.exe",
         ],
         ["python3", "/runners/Proton 11.0/proton", "run", f"{GAME}/GenshinImpact.exe"],
-        ["/runners/dwproton-11.0-17-x86_64/proton", "run", f"{GAME}/GenshinImpact.exe"],
+        ["/runners/dwproton-11.0-19-x86_64/proton", "run", f"{GAME}/GenshinImpact.exe"],
         [f"C:\\windows\\system32\\steam.exe Z:{GAME}/GenshinImpact.exe"],
     ],
 )

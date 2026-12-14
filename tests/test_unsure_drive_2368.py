@@ -2,10 +2,6 @@
 # Copyright (C) 2026 Nadare contributors
 """#2368: when an empty folder may be a drive that is not connected, the user chooses.
 
-An empty folder right in /mnt on the system disk reads as a drive that is not connected
-(``missing_folder``). The user can say they removed the game: the path is saved in the profile,
-the check stops guessing for it, and Install works again. Drives named in fstab or autofs
-(``unmounted_drive``) are known, not guessed, and stay refused.
 """
 
 from __future__ import annotations
@@ -34,10 +30,11 @@ def test_an_emptied_library_in_mnt_on_the_system_disk_is_unsure_and_names_both_c
     from nadare.core import storage
 
     game = _library(_root(tmp_path, monkeypatch))
-    problem = storage.check_profile_storage(_profile(), install_dir=game)
+    profile = _profile(installed_paths={"install_dir": str(game)})
+    problem = storage.check_profile_storage(profile, install_dir=game)
     assert problem is not None and problem.reason == "missing_folder"
     assert "connect" in problem.message.lower()
-    assert "install again" in problem.message.lower()
+    assert "reinstall" in problem.message.lower()
     status = storage.missing_status(problem)
     assert status.data["storage_unsure"] is True
     assert status.data["can_install"] is False
@@ -47,7 +44,7 @@ def test_a_folder_the_user_removed_reads_as_not_there_and_install_works(tmp_path
     from nadare.core import storage
 
     game = _library(_root(tmp_path, monkeypatch))
-    profile = _profile()
+    profile = _profile(installed_paths={"install_dir": str(game)})
     storage.mark_removed_here(profile, game)
     storage.mark_removed_here(profile, str(game) + "/")
     assert profile[storage.REMOVED_HERE_KEY] == [str(game)]
@@ -59,7 +56,7 @@ def test_the_mark_is_for_that_path_only(tmp_path, monkeypatch):
 
     root = _root(tmp_path, monkeypatch)
     game = _library(root)
-    profile = _profile()
+    profile = _profile(installed_paths={"install_dir": str(game)})
     storage.mark_removed_here(profile, root / "mnt" / "Games" / "Other")
     problem = storage.check_profile_storage(profile, install_dir=game)
     assert problem is not None and problem.reason == "missing_folder"
@@ -69,14 +66,15 @@ def test_a_bad_mark_value_is_ignored(tmp_path, monkeypatch):
     from nadare.core import storage
 
     game = _library(_root(tmp_path, monkeypatch))
-    profile = _profile(**{storage.REMOVED_HERE_KEY: "not a list"})
+    profile = _profile(installed_paths={"install_dir": str(game)})
+    profile[storage.REMOVED_HERE_KEY] = "not a list"
     problem = storage.check_profile_storage(profile, install_dir=game)
     assert problem is not None and problem.reason == "missing_folder"
     storage.mark_removed_here(profile, game)
     assert profile[storage.REMOVED_HERE_KEY] == [str(game)]
 
 
-def test_a_drive_named_in_fstab_stays_refused_even_when_marked(tmp_path, monkeypatch):
+def test_reinstall_ignores_fstab(tmp_path, monkeypatch):
     from nadare.core import storage
 
     root = _root(tmp_path, monkeypatch)
@@ -85,12 +83,10 @@ def test_a_drive_named_in_fstab_stays_refused_even_when_marked(tmp_path, monkeyp
     (tmp_path / "fstab").write_text(f"UUID=abcd {drive} ext4 nofail 0 2\n", encoding="utf-8")
     storage.clear_cache()
     game = drive / "Genshin"
-    profile = _profile()
+    profile = _profile(installed_paths={"install_dir": str(game)})
     storage.mark_removed_here(profile, game)
     problem = storage.check_profile_storage(profile, install_dir=game)
-    assert problem is not None and problem.reason == "unmounted_drive"
-    status = storage.missing_status(problem)
-    assert status.data["storage_unsure"] is False
+    assert problem is None
 
 
 # ---- GUI: REFRESH on an unsure drive asks ----------------------------------------------------

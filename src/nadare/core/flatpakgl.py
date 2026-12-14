@@ -13,12 +13,16 @@ extensions (``Compat.i386``, ``GL32.*``) are neither checked nor installed.
 
 from __future__ import annotations
 
+import logging
+import os
 import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import process, sandbox
+from . import paths, process, sandbox
+
+log = logging.getLogger(__name__)
 
 ROOT = Path("/")
 
@@ -206,6 +210,55 @@ def apply_wow64(env: dict[str, str]) -> None:
         env.setdefault("PROTON_USE_WOW64", "1")
 
 
+_PV_UNRUNTIME_WRAPPER = """#!/bin/sh
+export PRESSURE_VESSEL_ARCHITECTURES=x86_64-linux-gnu
+unset PRESSURE_VESSEL_PREFIX
+if [ -z "$PRESSURE_VESSEL_RUNTIME_BASE" ] ||
+   [ ! -x "$PRESSURE_VESSEL_RUNTIME_BASE/pressure-vessel/bin/pressure-vessel-unruntime" ]; then
+    # steamrt4/run prepends --variable-dir=$here/var unless explicitly overridden.
+    case "$PRESSURE_VESSEL_VARIABLE_DIR:$1" in
+        :--variable-dir=/*/var)
+            here=${1#--variable-dir=}
+            here=${here%/var} ;;
+        *) here="${UMU_FOLDERS_PATH:-${XDG_DATA_HOME:-$HOME/.local/share}}/umu/steamrt4" ;;
+    esac
+    export PRESSURE_VESSEL_RUNTIME_BASE="$here"
+fi
+exec "${PRESSURE_VESSEL_RUNTIME_BASE}/pressure-vessel/bin/pressure-vessel-unruntime" "$@"
+"""
+
+
+def apply_pressure_vessel_arch(env: dict[str, str]) -> None:
+    """Keep pressure-vessel probes on x86_64 inside the Flatpak.
+
+    ``steamrt4/run`` unconditionally exports ``PRESSURE_VESSEL_ARCHITECTURES`` with both x86
+    architectures before execing
+    ``${PRESSURE_VESSEL_PREFIX:-$here/pressure-vessel}/bin/pressure-vessel-unruntime``.
+    The Flatpak allows 32-bit syscalls for WoW64 (#2486) but still ships only 64-bit
+    libraries (#2290). To skip i386 probes, we point ``PRESSURE_VESSEL_PREFIX`` at
+    a wrapper that sets ``PRESSURE_VESSEL_ARCHITECTURES=x86_64-linux-gnu`` right after
+    ``steamrt4/run`` sets it. A user's own ``PRESSURE_VESSEL_PREFIX`` or
+    ``PRESSURE_VESSEL_ARCHITECTURES`` wins.
+    """
+    if not wow64_needed():
+        return
+    if "PRESSURE_VESSEL_PREFIX" in env or "PRESSURE_VESSEL_ARCHITECTURES" in env:
+        return
+    prefix = paths.cache_dir() / "pv-x86_64"
+    wrapper = prefix / "bin" / "pressure-vessel-unruntime"
+    try:
+        wrapper.parent.mkdir(parents=True, exist_ok=True)
+        existing = wrapper.read_text(encoding="utf-8") if wrapper.is_file() else None
+        if existing != _PV_UNRUNTIME_WRAPPER:
+            wrapper.write_text(_PV_UNRUNTIME_WRAPPER, encoding="utf-8")
+        if not os.access(wrapper, os.X_OK):
+            wrapper.chmod(0o755)
+    except OSError as exc:
+        log.debug("Could not write pressure-vessel wrapper %s: %s", wrapper, exc)
+        return
+    env["PRESSURE_VESSEL_PREFIX"] = str(prefix)
+
+
 #: Wait (up to 30 s) until the old Nadare has let go of its single-instance socket, then start
 #: the GUI: a start while the old one still runs would only hand over to it and exit.
 _RESTART_SCRIPT = (
@@ -276,6 +329,7 @@ def guard_launch(backend) -> None:
 __all__ = [
     "ROOT",
     "GlCheck",
+    "apply_pressure_vessel_arch",
     "apply_wow64",
     "check",
     "extension_name",

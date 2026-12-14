@@ -57,6 +57,10 @@ def _version_text(version: object, *, download: bool = False) -> str:
     if not text:
         return ""
     text = text if text[0] in "vV" and text[1:2].isdigit() else f"v{text}"
+    build, separator, _client = text.partition("+client-")
+    parts = build.split(".")
+    if separator and len(parts) > 4:
+        text = ".".join(parts[:3]) + "…" + parts[-1]
     return f"{text} files" if download else text
 
 
@@ -152,7 +156,12 @@ class StatusMixin:
             played = tr("{time} played", time=played)
             version = f"{version} · {played}" if version else played
         self.version_label.setText(version)
-        if download and version:
+        if "+client-" in str(facts.version) or "+client-" in str(facts.latest_version):
+            full = str(facts.version or "")
+            if latest:
+                full += "\n" + tr("Available: {version}", version=facts.latest_version)
+            self.version_label.setToolTip(full)
+        elif download and version:
             self.version_label.setToolTip(
                 tr(
                     "The version of the game files Nadare downloads. The game can show a "
@@ -445,6 +454,10 @@ class StatusMixin:
             if self_updates(kind) and not can_repair
             else self._repair_tip
         )
+        if facts.extensions.get("update_interrupted"):
+            tip = tr("Resume the interrupted update first.")
+            self.update_btn.setToolTip(tip)
+            self.repair_btn.setToolTip(tip)
         older = facts.extensions.get("older_file_list")
         if isinstance(older, str) and not paused:
             self.update_btn.setToolTip(older)
@@ -551,13 +564,13 @@ class StatusMixin:
             tr(
                 "{path} is missing or empty.\n\nIf the game is on a drive that is not "
                 "connected, connect the drive, then press Check again.\n\nIf you removed the "
-                "game, choose Install again: Nadare then shows it as not installed.",
+                "game, choose Reinstall: Nadare then shows it as not installed.",
                 path=path,
             )
         )
         check = box.addButton(tr("Check again"), QMessageBox.ButtonRole.AcceptRole)
         removed = box.addButton(
-            tr("I removed it: Install again"), QMessageBox.ButtonRole.ActionRole
+            tr("Reinstall"), QMessageBox.ButtonRole.ActionRole
         )
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(check)

@@ -43,7 +43,6 @@ def _removal_reason_text(reason: str) -> str:
     fixed = {
         "is a symlink": "it is a link to another folder",
         "is a mount point": "it is a separate disk or drive",
-        "is an unmounted mount point": "its drive is not mounted",
         "is home or an ancestor of home": "it contains your home folder",
         "is inside nadare's own directories": "it is inside Nadare's own folder",
     }

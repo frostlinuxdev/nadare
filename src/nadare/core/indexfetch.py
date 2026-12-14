@@ -11,6 +11,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -101,10 +103,13 @@ def fetch_json(
     opener: Callable[[str], bytes] | None = None,
     max_bytes: int = 65536,
     max_cache_age: float = MAX_CACHE_AGE_SECONDS,
+    prefer_mirror: bool = False,
 ) -> IndexResult:
     rel = _check_rel(rel)
     fetch = opener or (lambda url: open_bytes(url, timeout=timeout, max_bytes=max_bytes))
     bases = [base for base in hosting.index_bases() if base.startswith("https://")]
+    if prefer_mirror and "NADARE_INDEX_BASE" not in os.environ:
+        bases.sort(key=lambda base: base != "https://index.nadare.app/")
     if not bases:
         raise IndexUnavailable("the index is disabled")
 
@@ -142,6 +147,36 @@ def fetch_json(
         return IndexResult(data, True, "")
 
     raise IndexUnavailable(f"no mirror answered and no usable cached {rel}")
+
+
+_version_lock = threading.Lock()
+_version_docs: dict[tuple[str, ...], tuple[float, dict]] = {}
+
+
+def version_document(rel: str, *, entry: str = "latest") -> dict:
+    """Share a small index across staggered checks. An offline copy is not a new answer."""
+    key = (rel, *hosting.index_bases())
+
+    def valid(data):
+        if not isinstance(data, dict):
+            return False
+        if entry == "latest":
+            return type(data.get(entry)) is int and data[entry] > 0
+        row = data.get(entry)
+        return isinstance(row, dict) and bool(row.get("version") or row.get("sha256"))
+
+    with _version_lock:
+        stamp, doc = _version_docs.get(key, (0, {}))
+        if stamp and 0 <= time.time() - stamp < 120 and (not doc or valid(doc)):
+            return doc
+        try:
+            result = fetch_json(rel, validate=valid, prefer_mirror=True, timeout=4)
+        except IndexUnavailable:
+            doc = {}
+        else:
+            doc = {} if result.from_cache else result.data
+        _version_docs[key] = time.time(), doc
+        return doc
 
 
 def _usable_age(age: float, limit: float) -> bool:

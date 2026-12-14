@@ -13,7 +13,7 @@ from test_downloads_window import _close, _start, _window, no_real_art  # noqa: 
 from nadare.core import runners
 from nadare.core.events import Event
 
-TAG = "dwproton-11.0-17"
+TAG = "dwproton-11.0-19"
 KEY = f"runner:{TAG}"
 MI = 1024**2
 
@@ -143,7 +143,7 @@ def test_runner_grouping_updates_terminal_timer_and_no_game_progress(
         window._on_event("a", runner_event(done=50 * MI))
         assert window.downloads.row_profiles() == ["a", KEY, "b"]
         row = window.downloads.row(KEY)
-        assert row.title_label.text() == "DW-Proton 11.0-17"
+        assert row.title_label.text() == "DW-Proton 11.0-19"
         assert row.bar.value() == 50
         assert row.status_label.text() == "Downloading 50 MiB of 100 MiB"
         assert "40.0 MiB/s" in row.eta_label.text()
@@ -175,7 +175,7 @@ def test_runner_titles_keep_the_family_name():
     assert _runner_title("cachyos", "cachyos-11.0-20260703-slr") == (
         "Proton-CachyOS 11.0-20260703-slr"
     )
-    assert _runner_title("dwproton", "dwproton-11.0-17") == "DW-Proton 11.0-17"
+    assert _runner_title("dwproton", "dwproton-11.0-19") == "DW-Proton 11.0-19"
 
 
 def test_launch_runner_stands_alone_and_cancel_stops_owner(tmp_path, qapp, monkeypatch):

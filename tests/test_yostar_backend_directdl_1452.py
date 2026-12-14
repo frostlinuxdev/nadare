@@ -402,7 +402,7 @@ def test_a_finished_install_whose_folder_vanishes_reads_as_missing_storage_2331(
     fstab = tmp_path / "fstab"
     fstab.write_text("", encoding="utf-8")
     monkeypatch.setattr(storage, "MOUNTINFO", info)
-    monkeypatch.setattr(storage, "FSTAB", fstab)
+    monkeypatch.setattr(storage, "FSTAB", fstab, raising=False)
     storage.clear_cache()
     cdn.files.update(GAME)
     drive = tmp_path / "drive"
@@ -432,18 +432,17 @@ def test_a_finished_install_whose_folder_vanishes_reads_as_missing_storage_2331(
     assert status.data["can_install"] is False
 
 
-def test_a_game_folder_deleted_from_nadares_own_folder_reads_as_not_installed_2360(
+def test_recorded_game_deleted_from_nadares_own_folder_requires_reinstall_2482(
     cdn, tmp_path: Path
 ) -> None:
-    """b33 offered Install again; the home drive is there, so this is not a lost drive."""
     cdn.files.update(GAME)
     backend = _ak(tmp_path, _manifest(tmp_path, "Arknights_EN", GAME, cdn.base))
     backend.install()
 
     shutil.rmtree(backend.install_dir())
     status = backend.status()
-    assert not status.data.get("storage_missing")
-    assert status.state != "error"
+    assert status.data.get("storage_missing")
+    assert status.state == "error"
 
 
 def test_a_first_install_that_failed_part_way_is_not_a_missing_drive_2331(

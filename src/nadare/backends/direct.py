@@ -939,6 +939,8 @@ class DirectBackend(
 
     def check_update(self) -> None:
         super().check_update()
+        if self.ctx.version_only:
+            return
         try:
             self._refresh_predownload_state()
         except Cancelled:

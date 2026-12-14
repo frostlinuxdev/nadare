@@ -161,8 +161,10 @@ def profile_text() -> str:
 
     legacy = "@{HOME}/.local/share/umu/*/pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap"
     home_shared = umu.shared_runtime_roots()[0]
-    attachments = [legacy, *[_runtime_attachment(root) for root in umu.runtime_roots()
-                             if root != home_shared]]
+    attachments = [legacy]
+    for root in umu.runtime_roots():
+        if root != home_shared or os.path.realpath(root) != str(root):
+            attachments.append(_runtime_attachment(root))
     profiles = []
     for index, attachment in enumerate(dict.fromkeys(attachments)):
         name = PROFILE_NAME if index == 0 else f"{PROFILE_NAME}-{index}"
@@ -172,7 +174,7 @@ def profile_text() -> str:
 
 def _runtime_attachment(root) -> str:  # noqa: ANN001
     # Quote whitespace and escape AppArmor glob syntax in the literal data path.
-    literal = "".join("\\" + c if c in '\\"*?[]{}^' else c for c in str(root))
+    literal = "".join("\\" + c if c in '\\"*?[]{}^' else c for c in os.path.realpath(root))
     return '\"' + literal + '/*/pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap\"'
 
 

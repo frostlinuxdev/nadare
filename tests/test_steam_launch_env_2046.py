@@ -139,3 +139,22 @@ def test_ld_library_path_is_still_never_inherited(steam_root):
     env = launchenv.inherit({**STEAM_STARTED, "LD_LIBRARY_PATH": str(steam_root)})
     assert "LD_LIBRARY_PATH" not in env
 
+
+
+def test_sandbox_exposes_only_the_steam_overlay_files_read_only(steam_root, tmp_path):
+    from nadare.core import gamesandbox
+
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    overlay = steam_root / "steamrt64/gameoverlayrenderer.so"
+    link = steam_root / "steamrt32/gameoverlayrenderer.so"
+    link.unlink()
+    link.symlink_to(tmp_path)
+    env = launchenv.inherit({**STEAM_STARTED, "LD_PRELOAD": _overlay(steam_root)})
+    argv, _ = gamesandbox.wrap(["true"], env, prefix=prefix)
+    at = argv.index(str(overlay))
+    assert argv[at - 1 : at + 2] == ["--ro-bind", str(overlay), str(overlay)]
+    assert str(steam_root) not in argv and str(tmp_path) not in argv
+    argv, _ = gamesandbox.wrap_flatpak(["true"], env, prefix=prefix, env_dir=tmp_path)
+    assert f"--sandbox-expose-path-ro={overlay}" in argv
+    assert f"--sandbox-expose-path-ro={tmp_path}" not in argv

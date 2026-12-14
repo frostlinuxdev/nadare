@@ -40,7 +40,7 @@ def _offline(monkeypatch):
     czn_backend._reset_process_state()
 
 
-def _runner(tmp_path: Path, name: str = "dwproton-11.0-17") -> Path:
+def _runner(tmp_path: Path, name: str = "dwproton-11.0-19") -> Path:
     path = tmp_path / "runners" / name
     path.mkdir(parents=True, exist_ok=True)
     (path / "proton").write_text("#!/bin/sh\n")
@@ -116,14 +116,14 @@ def test_every_family_says_when_the_runner_will_upgrade_the_prefix(tmp_path, mon
     backend = MAKERS[family](tmp_path)
     backend.info = lambda line: None
     backend._prefix_command(["wineboot", "-u"])
-    assert noted and noted[0].name == "dwproton-11.0-17"
+    assert noted and noted[0].name == "dwproton-11.0-19"
 
 
 @pytest.mark.parametrize("family", sorted(MAKERS))
 def test_every_family_waits_for_a_direct_proton_run(tmp_path, monkeypatch, family):
     backend = MAKERS[family](tmp_path)
     backend.info = lambda line: None
-    direct = [str(tmp_path / "runners" / "dwproton-11.0-17" / "proton"), "run", "wineboot"]
+    direct = [str(tmp_path / "runners" / "dwproton-11.0-19" / "proton"), "run", "wineboot"]
     monkeypatch.setattr(
         type(backend), "_prefix_command", lambda self, args, *a, **k: (direct, {"A": "1"})
     )

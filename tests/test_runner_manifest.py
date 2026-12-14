@@ -23,8 +23,8 @@ from test_release_signature import sign
 
 from nadare.core import download, hosting, indexfetch, releasesig, runners
 
-OLD = "dwproton-11.0-17"
-NEW = "dwproton-11.0-19"
+OLD = "dwproton-11.0-19"
+NEW = "dwproton-11.0-21"
 
 
 class _Clock:
@@ -175,7 +175,7 @@ def test_replay_or_implicit_rollback_is_refused(feed, mode):
     feed["tick"]()
     row = feed["doc"]["runners"]["dwproton"]
     feed["doc"]["epoch"] = 4 if mode == "epoch" else 5 if mode == "same_epoch" else 6
-    row["tag"] = "dwproton-11.0-18"
+    row["tag"] = "dwproton-11.0-20"
     if mode == "wrong_previous":
         row["previous_tag"] = "dwproton-11.0-20"
     assert feed["refresh"]() == []
@@ -192,17 +192,17 @@ def test_explicit_signed_rollback_above_floor(feed):
     assert feed["refresh"]()
     feed["tick"]()
     feed["doc"]["epoch"] = 2
-    feed["doc"]["runners"]["dwproton"].update(tag="dwproton-11.0-18", previous_tag=NEW)
+    feed["doc"]["runners"]["dwproton"].update(tag="dwproton-11.0-20", previous_tag=NEW)
     assert feed["refresh"]()
-    assert runners.pinned_tag("dwproton") == "dwproton-11.0-18"
+    assert runners.pinned_tag("dwproton") == "dwproton-11.0-20"
 
 
 @pytest.mark.parametrize(
     "name",
     [
         NEW + "-x86_64.tar.xz",  # the derived name, written out
-        "dwproton-11.0-19-custom-x86_64.tar.zst",
-        "dwproton-11.0-19-custom-x86_64.tar.gz",
+        "dwproton-11.0-21-custom-x86_64.tar.zst",
+        "dwproton-11.0-21-custom-x86_64.tar.gz",
         NEW + "-" + "a" * (200 - len(NEW) - 1 - len(".tar.xz")) + ".tar.xz",  # the limit itself
     ],
 )
@@ -224,12 +224,12 @@ def test_an_optional_file_names_the_archive(feed, name):
 @pytest.mark.parametrize(
     "name",
     [
-        "dir/dwproton-11.0-19-x86_64.tar.xz",
-        "../dwproton-11.0-19-x86_64.tar.xz",
-        ".dwproton-11.0-19-x86_64.tar.xz",
-        "dwproton-11.0-19..x86_64.tar.xz",
-        "dwproton-11.0-19-x86_64.tar.bz2",
-        "dwproton-11.0-19-x86_64",
+        "dir/dwproton-11.0-21-x86_64.tar.xz",
+        "../dwproton-11.0-21-x86_64.tar.xz",
+        ".dwproton-11.0-21-x86_64.tar.xz",
+        "dwproton-11.0-21..x86_64.tar.xz",
+        "dwproton-11.0-21-x86_64.tar.bz2",
+        "dwproton-11.0-21-x86_64",
         "a" * 201 + ".tar.xz",  # longer than 200
         "",
         7,
@@ -244,7 +244,7 @@ def test_a_bad_file_name_rejects_the_whole_document(feed, name):
 
 def test_a_file_must_name_the_entry_tag(feed):
     # The tag picks the build; a file named for another build would hide which one it is.
-    feed["doc"]["runners"]["dwproton"]["file"] = "dwproton-11.0-18-x86_64.tar.xz"
+    feed["doc"]["runners"]["dwproton"]["file"] = "dwproton-11.0-20-x86_64.tar.xz"
     assert feed["refresh"]() == []
     assert runners.pinned_tag("dwproton") == OLD
 
@@ -255,7 +255,7 @@ def test_file_cannot_redefine_the_built_in_pin(feed):
         tag=OLD,
         sha256=spec.tested[1],
         size=spec.pinned_asset[1],
-        file="dwproton-11.0-17-other-x86_64.tar.xz",
+        file="dwproton-11.0-19-other-x86_64.tar.xz",
     )
     assert feed["refresh"]() == []
     assert runners._spec("dwproton").pinned_asset == spec.pinned_asset
@@ -274,7 +274,7 @@ def test_a_later_epoch_cannot_repoint_an_accepted_tag(feed):
     assert feed["refresh"]()
     feed["tick"]()
     feed["doc"]["epoch"] += 1
-    feed["doc"]["runners"]["dwproton"]["file"] = "dwproton-11.0-19-other-x86_64.tar.xz"
+    feed["doc"]["runners"]["dwproton"]["file"] = "dwproton-11.0-21-other-x86_64.tar.xz"
     assert feed["refresh"]() == []
     assert runners._spec("dwproton").pinned_asset[0] == NEW + "-x86_64.tar.xz"
 
@@ -413,7 +413,7 @@ def test_critical_only_offers_previous_pin_and_never_edits_profiles(feed):
     from nadare.core import runnerindex
 
     old = make_runner(OLD)
-    custom = make_runner("dwproton-11.0-18")
+    custom = make_runner("dwproton-11.0-20")
     profiles = {
         "default": {"backend": "wine"},
         "previous": {"backend": "wine", "runner": str(old)},
@@ -543,7 +543,7 @@ def test_maintainer_script_rollback_needs_a_tag_to_replace(tmp_path):
 
 def test_maintainer_script_records_a_changed_asset_name(feed, tmp_path):
     """A renamed upstream asset is written as ``file`` and the app then downloads it."""
-    archive = tmp_path / "dwproton-11.0-19-nadia-x86_64.tar.zst"
+    archive = tmp_path / "dwproton-11.0-21-nadia-x86_64.tar.zst"
     archive.write_bytes(b"archive")
     output = tmp_path / "runners.json"
     result = _run_script(
@@ -567,7 +567,7 @@ def test_maintainer_script_records_a_changed_asset_name(feed, tmp_path):
 def test_maintainer_script_refuses_an_unsafe_asset_name(tmp_path):
     folder = tmp_path / "sub"
     folder.mkdir()
-    archive = folder / "dwproton-11.0-19-x86_64.tar.zip"
+    archive = folder / "dwproton-11.0-21-x86_64.tar.zip"
     archive.write_bytes(b"archive")
     output = tmp_path / "runners.json"
     result = _run_script(
@@ -654,7 +654,7 @@ def test_later_manifest_cannot_silently_restore_the_floor(feed, mode):
     # A later file still cannot silently move dwproton back below its last accepted pin.
     feed["tick"]()
     feed["doc"]["epoch"] += 1
-    feed["doc"]["runners"]["dwproton"] = _row("dwproton-11.0-18")
+    feed["doc"]["runners"]["dwproton"] = _row("dwproton-11.0-20")
     assert feed["refresh"]() == []
     assert runners.pinned_tag("dwproton") == NEW
 
@@ -686,10 +686,10 @@ def test_retained_pin_is_reverified_and_supports_explicit_rollback(feed):
     assert runners.pinned_tag("dwproton") == NEW
     feed["tick"]()
     feed["doc"]["epoch"] += 1
-    feed["doc"]["runners"]["dwproton"] = _row("dwproton-11.0-18", previous_tag=NEW)
+    feed["doc"]["runners"]["dwproton"] = _row("dwproton-11.0-20", previous_tag=NEW)
     change, = feed["refresh"]()
-    assert (change.family, change.previous_tag, change.tag) == ("dwproton", NEW, "dwproton-11.0-18")
-    assert runners.pinned_tag("dwproton") == "dwproton-11.0-18"
+    assert (change.family, change.previous_tag, change.tag) == ("dwproton", NEW, "dwproton-11.0-20")
+    assert runners.pinned_tag("dwproton") == "dwproton-11.0-20"
 
 
 @pytest.mark.parametrize("failure", ["wrong_signature", "html_body", "bad_utf8", "bad_ascii_sig"])
@@ -764,18 +764,18 @@ def test_effective_caches_verified_document_until_state_file_changes(feed, monke
     # A new accepted state file changes the bytes hash and triggers one re-verification.
     feed["tick"]()
     feed["doc"]["epoch"] += 1
-    feed["doc"]["runners"]["dwproton"] = _row("dwproton-11.0-20")
+    feed["doc"]["runners"]["dwproton"] = _row("dwproton-11.0-22")
     assert feed["refresh"]()
     verify_calls.clear()
-    assert runners.pinned_tag("dwproton") == "dwproton-11.0-20"
-    assert runners.pinned_tag("dwproton") == "dwproton-11.0-20"
+    assert runners.pinned_tag("dwproton") == "dwproton-11.0-22"
+    assert runners.pinned_tag("dwproton") == "dwproton-11.0-22"
     assert len(verify_calls) == 1
 
     # Tampering with the state file on disk changes its bytes hash and re-verifies (failing).
     cache = runnerindex.cache_path()
     state = json.loads(cache.read_text())
     state["accepted"]["body"] = state["accepted"]["body"].replace(
-        "dwproton-11.0-20", "dwproton-11.0-99"
+        "dwproton-11.0-22", "dwproton-11.0-99"
     )
     cache.write_text(json.dumps(state))
     verify_calls.clear()
@@ -836,7 +836,7 @@ def test_maintainer_output_is_accepted_and_sign_command_selects_release_key(
 
 def test_maintainer_script_refuses_an_archive_named_for_another_tag(tmp_path):
     """The app rejects a file that does not name its tag; the script must not write one."""
-    archive = tmp_path / "dwproton-11.0-18-x86_64.tar.xz"
+    archive = tmp_path / "dwproton-11.0-20-x86_64.tar.xz"
     archive.write_bytes(b"archive")
     output = tmp_path / "runners.json"
     result = _run_script(

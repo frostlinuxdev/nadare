@@ -213,3 +213,55 @@ def test_adding_a_shortcut_leaves_a_wrong_header_file_untouched(tmp_path, monkey
     with pytest.raises(shortcuts.ShortcutError):
         shortcuts.add_steam_shortcut(vdf, "p", "T", ["/bin/x"])
     assert vdf.read_bytes() == original
+
+
+def test_steam_account_zero_only_as_fallback(tmp_path):
+    users = tmp_path / "home/.local/share/Steam/userdata"
+    zero = users / "0/config/shortcuts.vdf"
+    zero.parent.mkdir(parents=True)
+    assert shortcuts.find_steam_shortcut_files() == [zero]
+    real = users / "42/config/shortcuts.vdf"
+    real.parent.mkdir(parents=True)
+    assert shortcuts.find_steam_shortcut_files() == [real]
+
+
+def test_flatpak_steam_repair_and_rolling_backup(tmp_path, monkeypatch):
+    monkeypatch.setattr(shortcuts, "steam_running", lambda: False)
+    monkeypatch.setattr(shortcuts, "_host_home", lambda: Path("/home/test user"))
+    vdf = tmp_path / "shortcuts.vdf"
+    monkeypatch.setattr(shortcuts, "find_steam_shortcut_files", lambda: [vdf])
+    prev = tmp_path / "shortcuts.vdf.nadare-prev"
+    first = tmp_path / "shortcuts.vdf.nadare-bak"
+    argv = shortcuts.launcher_argv({}, True)
+    monkeypatch.setattr(shortcuts, "_host_exists", lambda path: None)
+    shortcuts.add_steam_shortcut(vdf, "one", "One", argv)
+    legacy = shortcuts.vdf_loads(vdf.read_bytes())[0]
+    assert legacy["Exe"] == '"flatpak"'
+    assert legacy["StartDir"] == '"/home/test user"'
+    legacy["StartDir"] = "."
+    before = shortcuts.vdf_dumps([legacy])
+    vdf.write_bytes(before)
+
+    monkeypatch.setattr(shortcuts, "_host_exists", lambda path: path == "/usr/bin/flatpak")
+    assert shortcuts.add_steam_shortcut(vdf, "one", "One", argv)
+    assert first.read_bytes() == prev.read_bytes() == before
+    repaired, = shortcuts.vdf_loads(vdf.read_bytes())
+    assert repaired["Exe"] == '"/usr/bin/flatpak"'
+    assert repaired["StartDir"] == '"/home/test user"'
+    assert repaired["appid"] == legacy["appid"]
+    assert repaired["LaunchOptions"] == legacy["LaunchOptions"]
+    original = vdf.read_bytes()
+    shortcuts.add_steam_shortcut(vdf, "two", "Two", argv)
+    assert prev.read_bytes() == original
+    original = vdf.read_bytes()
+    shortcuts.remove_steam_shortcut(vdf, "two")
+    assert prev.read_bytes() == original
+    vdf.write_bytes(before)
+    profiles = {"one": {"title": "One"}}
+    assert shortcuts.refresh_steam_shortcuts(profiles, argv=argv)["updated"] == [vdf]
+    assert shortcuts.vdf_loads(vdf.read_bytes()) == [repaired]
+    assert first.read_bytes() == prev.read_bytes() == before
+    assert shortcuts.refresh_steam_shortcuts(profiles, argv=argv)["updated"] == []
+    vdf.write_bytes(before)
+    shortcuts.refresh_steam_shortcuts(profiles, argv=argv, orphans_only=True, repair_stale=True)
+    assert shortcuts.vdf_loads(vdf.read_bytes()) == [repaired]

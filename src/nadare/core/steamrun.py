@@ -420,6 +420,7 @@ def umu_run_command(
     umu.prepare_runtime(str(umu_run), env)
     umucheck.refuse_if_changed(env, emit=emit)
     env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = str(client_path)
+    flatpakgl.apply_pressure_vessel_arch(env)
     log.info("WebView2 installer: running through umu %s", umu_run)
     return argv, process.sanitize_game_env(env)
 

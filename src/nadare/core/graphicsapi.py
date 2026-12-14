@@ -186,7 +186,12 @@ _UNITY_API_RE = re.compile(
     ^\s*(?:
         Version:\s*(?P<ver>Direct3D\s*12(?:\.\d+)?|Direct3D\s*11(?:\.\d+)?|Vulkan)\b
         | SystemInfo\.graphicsDeviceType\s*[:=]\s*(?P<sys>Direct3D\s*12|Direct3D\s*11|Vulkan)\b
-        | (?P<vk>Vulkan:\s*$|Vulkan\s+(?:API\s+version\b|device\s*:))
+        | (?P<vk>
+            \[Vulkan\s+init\]
+            | Vulkan:\s*(?:$|(?:API|device|Renderer|Vendor|Version)\b)
+            | Vulkan\s+(?:API\b|device\s*:|adapter\b)
+            | supported\s+format\s*:.*?\(\s*colorspace\s*:\s*10001040\d{2}\s*\)
+        )
     )
     """
 )
@@ -232,7 +237,10 @@ def parse_unity_log(text: str) -> str | None:
     for match in _UNITY_API_RE.finditer(text):
         token = match.group("ver") or match.group("sys") or match.group("vk")
         if token:
-            found = _normalise_api_token(token)
+            if "vulkan" in token.lower() or "colorspace" in token.lower():
+                found = "vulkan"
+            else:
+                found = _normalise_api_token(token)
     return found
 
 

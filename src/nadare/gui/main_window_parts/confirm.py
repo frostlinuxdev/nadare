@@ -10,22 +10,29 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
 from collections.abc import Mapping
+from concurrent.futures import Future
 from typing import Any
 
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import (
     QDialog,
     QMessageBox,
+    QProgressDialog,
 )
 
 from ...core import backends as core_backends
 from ...core import (
     diskspace,
+    gamefacts,
     location,
     operation_policy,
     paths,
 )
 from ...core.config import Config
+from ...core.events import Cancel
 from ...core.gamefacts import primary_operation
 from .. import i18n
 from ..add_game import PREFIX_ONLY_KINDS
@@ -67,6 +74,9 @@ def download_folder(kind: str, data: Mapping[str, Any]) -> str:
         except (core_backends.BackendError, OSError, TypeError, ValueError):
             log.debug("%s: could not resolve the backend install folder", kind, exc_info=True)
     return install or str(paths.profiles_dir())
+
+
+PLAY_CHECK_MS = 3000
 
 
 class ConfirmMixin:
@@ -116,7 +126,81 @@ class ConfirmMixin:
 
             if not confirm_signin(self, self.config, profile):
                 return False
-        return True
+        return operation != "launch" or self._play_current(profile)
+
+    def _quick_version(self, profile: str) -> str | None:
+        """Bound Play's wait even when a publisher's resolver blocks in network I/O."""
+        cancel = Cancel()
+        answer = Future()
+        config = self.config
+
+        def check():
+            try:
+                backend = core_backends.create(profile, config, cancel=cancel)
+                backend.ctx.game_page = backend.ctx.version_only = True
+                backend.check_update()
+                if cancel.cancelled or backend.ctx.published_at is None:
+                    answer.set_result(None)
+                    return
+                status = backend.status()
+                answer.set_result((backend.ctx.published_at, status))
+            except Exception as exc:  # noqa: BLE001 - Play works offline
+                log.debug("Play update check failed: %s", exc)
+                answer.set_result(None)
+
+        dialog = QProgressDialog(i18n.tr("Checking for updates…"), i18n.tr("Skip"), 0, 0, self)
+        dialog.setWindowTitle(self._game_title(profile))
+        timer = QTimer(dialog)
+        timer.timeout.connect(lambda: dialog.accept() if answer.done() else None)
+        timer.start(30)
+        QTimer.singleShot(PLAY_CHECK_MS, dialog.reject)
+        threading.Thread(target=check, daemon=True).start()
+        accepted = dialog.exec()
+        timer.stop()
+        dialog.deleteLater()
+        cancel.cancel()
+        if not accepted or not answer.done() or answer.result() is None:
+            return None
+        stamp, status = answer.result()
+        if profile not in self.config.profiles or self._auto_exiting():
+            return None
+        self._on_result(profile, "check_update", stamp)
+        self._on_result(profile, "status", status)
+        return status.data.get("latest_version", "") if gamefacts.update_available(status) else ""
+
+    def _ask_update(self, profile: str, version: str) -> bool:
+        box = QMessageBox(self)
+        box.setWindowTitle(i18n.tr("Update available"))
+        box.setText(i18n.tr("{game} has an update", game=self._game_title(profile)))
+        update = box.addButton(i18n.tr("Update now"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(i18n.tr("Play anyway"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return box.clickedButton() is update
+
+    def _play_current(self, profile: str) -> bool:
+        status = self._snapshots.get(profile, {}).get("status")
+        if (not status or status.state != "installed" or not self._version_due(profile, time.time())
+                or self._auto_playing() or self.controller.is_busy(profile)
+                or self.controller.paused_operation(profile) or self.predownloads.is_busy(profile)):
+            return True
+        self._checking_play = True
+        try:
+            version = self._quick_version(profile)
+            if profile not in self.config.profiles or self._auto_exiting():
+                return False
+            if version is None:
+                self._version_failed(profile)
+                return True
+            if not version or self._version_seen(profile, version, "play"):
+                return True
+            if self._ask_update(profile, version):
+                if self._confirm_action(profile, "update"):
+                    self._start(profile, "update")
+                return False
+            self._version_seen(profile, version, "play", mark=True)
+            return True
+        finally:
+            self._checking_play = False
 
     def _confirm_hold(self, profile: str) -> bool:
         """Ask before starting a game the maintainers marked dangerous (#805)."""

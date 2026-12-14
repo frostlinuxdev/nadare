@@ -57,6 +57,8 @@ finish-args:
   - --filesystem=xdg-run/gamescope-0:rw
   - --filesystem=/run/udev:ro
   - --allow=per-app-dev-shm
+  # Wine's WoW64 makes a 32-bit syscall when starting each 32-bit Windows program (#2486).
+  - --allow=multiarch
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.kde.kwalletd6
   - --talk-name=org.kde.kwalletd5
