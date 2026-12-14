@@ -31,6 +31,8 @@ def test_finish_arguments_match_the_manifest(stage):
     for arg in manifest["finish-args"]:
         assert arg in argv
     assert "--talk-name=org.freedesktop.Flatpak" in argv
+    # The beta export must also allow WoW64's 32-bit syscalls (#2486).
+    assert "--allow=multiarch" in argv
     assert not any(a.startswith("--extension=") for a in argv)
 
 

@@ -25,7 +25,7 @@ def _env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fstab.write_text("", encoding="utf-8")
     mountinfo = tmp_path / "mountinfo"
     mountinfo.write_text("22 1 0:20 / / rw,relatime - ext4 /dev/sda1 rw\n", encoding="utf-8")
-    monkeypatch.setattr(storage, "FSTAB", fstab)
+    monkeypatch.setattr(storage, "FSTAB", fstab, raising=False)
     monkeypatch.setattr(storage, "MOUNTINFO", mountinfo)
     storage.clear_cache()
 
@@ -114,17 +114,12 @@ def test_an_unplugged_library_drive_is_still_a_missing_drive(tmp_path, monkeypat
         "prefix": str(game / "prefix"),
         "owned_paths": {"install_dir": str(game / "install"), "prefix": str(game / "prefix")},
     }
+    profile["installed_paths"] = profile["owned_paths"].copy()
     problem = storage.check_profile_storage(
         profile, install_dir=game / "install", prefix=game / "prefix", profile_name="mongil"
     )
     assert problem is not None
     assert problem.reason == "missing_folder"
-
-
-def test_the_fresh_add_marker_uses_the_name_nadare_writes():
-    from nadare.core import libraries, storage
-
-    assert storage._GAME_MANIFEST == libraries.MANIFEST_NAME
 
 
 def test_direct_game_added_but_not_installed_shows_not_installed(tmp_path, monkeypatch):

@@ -47,7 +47,7 @@ def test_a_runner_the_player_picked_still_wins(modern_vulkan):
 
 
 def test_the_runner_list_counts_ge_as_used_by_haoplay(modern_vulkan, monkeypatch, tmp_path):
-    ge, dw = tmp_path / "GE-Proton11-7", tmp_path / "dwproton-11.0-17"
+    ge, dw = tmp_path / "GE-Proton11-7", tmp_path / "dwproton-11.0-19"
     monkeypatch.setattr(runners, "nadare_runners", lambda: [ge, dw])
     monkeypatch.setattr(
         runners,

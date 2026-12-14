@@ -14,7 +14,7 @@ from nadare.backends.direct import EndfieldBackend
 from nadare.core import runners
 
 
-def _runner(tmp_path, version="dwproton-11.0-17"):
+def _runner(tmp_path, version="dwproton-11.0-19"):
     root = tmp_path / "runner"
     root.mkdir(exist_ok=True)
     (root / "proton").write_text(
@@ -34,12 +34,12 @@ def _prefix(tmp_path, version="dwproton-11.0-15"):
 def test_a_different_prefix_version_is_an_upgrade(tmp_path):
     assert runners.prefix_upgrade(_prefix(tmp_path), _runner(tmp_path)) == (
         "dwproton-11.0-15",
-        "dwproton-11.0-17",
+        "dwproton-11.0-19",
     )
 
 
 def test_the_same_version_is_not(tmp_path):
-    prefix = _prefix(tmp_path, "dwproton-11.0-17")
+    prefix = _prefix(tmp_path, "dwproton-11.0-19")
     assert runners.prefix_upgrade(prefix, _runner(tmp_path)) is None
 
 
@@ -84,7 +84,7 @@ def test_play_says_so_once(tmp_path):
 
     steps = [e.message for e in events if e.kind == "step"]
     assert len(steps) == 1
-    assert "dwproton-11.0-17" in steps[0]
+    assert "dwproton-11.0-19" in steps[0]
     assert "once" in steps[0]
 
 

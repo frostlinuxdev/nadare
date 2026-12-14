@@ -229,7 +229,9 @@ deletes anything.
 The signing key and the bucket credentials are kept off this repository and off CI.
 
 Only Nadare goes into the repository (about 72 MB per release). The runtime comes from Flathub through
-`RuntimeRepo`. Proton uses WoW64. Only the 64-bit graphics driver needs to match.
+`RuntimeRepo`. The manifest grants `--allow=multiarch` because Proton's WoW64 makes a 32-bit
+system call when starting a 32-bit Windows program, including during prefix setup (#2486).
+The Flatpak still uses only 64-bit libraries and drivers.
 The NVIDIA banner offers to install a missing driver package from Flathub.
 The app id must never change: user data lives in `~/.var/app/io.github.frostlinuxdev.Nadare`.
 

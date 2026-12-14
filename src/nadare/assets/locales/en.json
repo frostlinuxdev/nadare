@@ -261,5 +261,15 @@
   "Could not save config: {error}": "Could not save config: {error}",
   "The graphics packages are installed. Press Restart Nadare when your game or install has finished.": "The graphics packages are installed. Press Restart Nadare when your game or install has finished.",
   "Run sandboxed games in the Steam Runtime (testing)": "Run sandboxed games in the Steam Runtime (testing)",
-  "Games that use the Sandbox run Proton inside Valve's Steam Runtime, the same libraries Steam uses. If it cannot be prepared, the game starts the usual way and the log says why.": "Games that use the Sandbox run Proton inside Valve's Steam Runtime, the same libraries Steam uses. If it cannot be prepared, the game starts the usual way and the log says why."
+  "Games that use the Sandbox run Proton inside Valve's Steam Runtime, the same libraries Steam uses. If it cannot be prepared, the game starts the usual way and the log says why.": "Games that use the Sandbox run Proton inside Valve's Steam Runtime, the same libraries Steam uses. If it cannot be prepared, the game starts the usual way and the log says why.",
+  "Available: {version}": "Available: {version}",
+  "Checking for updates…": "Checking for updates…",
+  "Play anyway": "Play anyway",
+  "Reinstall": "Reinstall",
+  "Resume the interrupted update first.": "Resume the interrupted update first.",
+  "Skip": "Skip",
+  "Update available": "Update available",
+  "Update now": "Update now",
+  "{game} has an update": "{game} has an update",
+  "{path} is missing or empty.\n\nIf the game is on a drive that is not connected, connect the drive, then press Check again.\n\nIf you removed the game, choose Reinstall: Nadare then shows it as not installed.": "{path} is missing or empty.\n\nIf the game is on a drive that is not connected, connect the drive, then press Check again.\n\nIf you removed the game, choose Reinstall: Nadare then shows it as not installed."
 }

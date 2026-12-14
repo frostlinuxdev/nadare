@@ -13,7 +13,7 @@ import pytest
 
 from nadare.core import runner_failures
 
-TAG = "dwproton-11.0-17"
+TAG = "dwproton-11.0-19"
 
 
 @pytest.fixture

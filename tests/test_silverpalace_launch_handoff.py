@@ -359,6 +359,8 @@ def _refused_run(backend, monkeypatch):
 def test_the_switch_is_on_by_default_and_shown_in_settings(backend):
     option = next(o for o in backend.options if o.key == direct_sp.DIRECT_OPTION)
     assert option.kind == "bool" and option.default is True
+    assert "most players" in option.help.lower() and "leave this on" in option.help
+    assert "Turn it off" in option.help and "publisher's launcher" in option.help
     assert backend._direct_start_enabled()
 
 

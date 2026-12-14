@@ -523,3 +523,233 @@ def test_observation_error_never_escapes_launch_teardown(tmp_path: Path, monkeyp
     backend = _PgrWine(ctx)
     backend._log_observed_graphics_api()
     assert _observed_lines(events) == []
+
+
+# ---- maps and logs seen with D3D11/D3D9, native Vulkan, WineD3D and real VKD3D ----
+def _maps(*paths: str) -> str:
+    """A realistic ``/proc/<pid>/maps`` blob with one mapped module per line."""
+    return "".join(
+        f"7f00{index:04x}-7f00{index + 1:04x} r-xp 00000000 08:01 {index + 10} {path}\n"
+        for index, path in enumerate(paths)
+    )
+
+
+def test_classify_maps_ignores_the_games_own_d3d12core_when_dxvk_draws() -> None:
+    """Silver Palace ships D3D12Core.dll (Agility SDK) even in a D3D11/DXVK run."""
+    maps = _maps(
+        "/games/Nadare/Silver Palace/prefix/pfx/drive_c/windows/system32/d3d11.dll",
+        "/games/Nadare/Silver Palace/prefix/pfx/drive_c/windows/system32/dxgi.dll",
+        "/games/Nadare/Silver Palace/game/SilverPalace/Binaries/Win64/D3D12Core.dll",
+        "/usr/lib/libvulkan.so.1",
+    )
+    assert graphics.classify_maps(maps) == "DXVK on Vulkan"
+
+
+def test_classify_maps_ignores_game_d3d12core_even_if_the_d3d12_stub_is_mapped() -> None:
+    """A D3D11 game can probe D3D12 (mapping d3d12.dll) but still draw with DXVK.
+
+    VKD3D-Proton needs its own d3d12core.dll; the game folder's Agility SDK copy is not it.
+    """
+    maps = _maps(
+        "/games/Nadare/Silver Palace/prefix/pfx/drive_c/windows/system32/d3d11.dll",
+        "/games/Nadare/Silver Palace/prefix/pfx/drive_c/windows/system32/dxgi.dll",
+        "/games/Nadare/Silver Palace/prefix/pfx/drive_c/windows/system32/d3d12.dll",
+        "/games/Nadare/Silver Palace/game/SilverPalace/Binaries/Win64/D3D12Core.dll",
+        "/usr/lib/libvulkan.so.1",
+    )
+    assert graphics.classify_maps(maps) == "DXVK on Vulkan"
+
+
+def test_classify_maps_still_detects_real_vkd3d_with_dxvk_dlls_loaded() -> None:
+    maps = _maps(
+        "/pfx/drive_c/windows/system32/d3d12.dll",
+        "/pfx/drive_c/windows/system32/d3d12core.dll",
+        "/pfx/drive_c/windows/system32/dxgi.dll",
+        "/pfx/drive_c/windows/system32/d3d11.dll",
+        "/usr/lib/libvulkan.so.1",
+    )
+    assert graphics.classify_maps(maps) == "VKD3D on Vulkan"
+
+
+def test_classify_maps_native_vulkan_with_a_game_d3d12core_is_vulkan() -> None:
+    maps = _maps(
+        "/pfx/drive_c/Games/ArknightsEndfield/D3D12Core.dll",
+        "/usr/lib/libvulkan.so.1",
+    )
+    assert graphics.classify_maps(maps) == "Vulkan"
+
+
+def test_classify_maps_bare_d3d12_loader_with_vulkan_is_ambiguous() -> None:
+    """Unity/Proton can load d3d12.dll to probe support; without d3d12core it proves nothing."""
+    maps = _maps(
+        "/pfx/drive_c/windows/system32/d3d12.dll",
+        "/runner/files/lib/wine/x86_64-windows/winevulkan.dll",
+        "/runner/files/lib/wine/x86_64-windows/vulkan-1.dll",
+        "/usr/lib/libvulkan.so.1",
+    )
+    assert graphics.classify_maps(maps) == "unknown"
+
+
+def test_classify_maps_dxvk_d3d9_from_prefix_copies() -> None:
+    maps = _maps(
+        "/pfx/drive_c/windows/system32/d3d9.dll",
+        "/pfx/drive_c/windows/system32/dxgi.dll",
+        "/usr/lib/libvulkan.so.1",
+    )
+    assert graphics.classify_maps(maps) == "DXVK on Vulkan"
+
+
+def test_classify_maps_wined3d_with_its_d3d11_and_opengl_is_wined3d() -> None:
+    maps = _maps(
+        "/pfx/drive_c/windows/system32/d3d11.dll",
+        "/pfx/drive_c/windows/system32/dxgi.dll",
+        "/runner/files/lib/wine/x86_64-windows/wined3d.dll",
+        "/usr/lib/libGL.so.1",
+        "/usr/lib/libEGL.so.1",
+    )
+    assert graphics.classify_maps(maps) == "WineD3D on OpenGL"
+
+
+def test_parse_unity_log_detects_vulkan_init_lines() -> None:
+    snippet = (
+        "Initialize engine version: 2022.3.50f1 (1234567890ab)\n"
+        "GfxDevice: creating device client; threaded=1; jobified=1\n"
+        "[Vulkan init] extensions: count=18\n"
+        "[Vulkan init] extensions: name=VK_KHR_surface\n"
+    )
+    assert graphicsapi.parse_unity_log(snippet) == "vulkan"
+
+
+def test_parse_unity_log_detects_vulkan_swapchain_colorspace() -> None:
+    snippet = (
+        "  supported format: 64 (colorspace: 1000104013)\n"
+        "  supported format: 44 (colorspace: 1000104001)\n"
+    )
+    assert graphicsapi.parse_unity_log(snippet) == "vulkan"
+    assert graphicsapi.parse_unity_log("supported format: 64 (colorspace: 0)") is None
+
+
+def test_observe_api_prefers_the_endfield_game_log_over_a_d3d12_maps_probe(
+    tmp_path: Path,
+) -> None:
+    prefix = tmp_path / "prefix"
+    log = prefix / "drive_c/users/steamuser/AppData/LocalLow/Gryphline/Endfield/Player.log"
+    log.parent.mkdir(parents=True)
+    log.write_text(
+        "GfxDevice: creating device client; threaded=1; jobified=1\n"
+        "[Vulkan init] extensions: count=18\n",
+        encoding="utf-8",
+    )
+    assert graphicsapi.observe_api("VKD3D on Vulkan", prefix=prefix) == ("vulkan", "game log")
+
+
+def test_runlog_endfield_native_vulkan_is_recorded_from_its_player_log(
+    tmp_path: Path, monkeypatch
+) -> None:
+    events = []
+    ctx = make_context(
+        tmp_path,
+        "direct-endfield",
+        {
+            "install_dir": str(tmp_path / "game"),
+            "prefix": str(tmp_path / "prefix"),
+            "graphics_api": "vulkan",
+        },
+    )
+    ctx.emit = events.append
+    backend = get("direct-endfield")(ctx)
+
+    def write_player_log() -> None:
+        log = (
+            tmp_path
+            / "prefix"
+            / "drive_c"
+            / "users"
+            / "steamuser"
+            / "AppData"
+            / "LocalLow"
+            / "Gryphline"
+            / "Endfield"
+            / "Player.log"
+        )
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(
+            "GfxDevice: creating device client; threaded=1; jobified=1\n"
+            "[Vulkan init] extensions: count=18\n",
+            encoding="utf-8",
+        )
+
+    _setup_launch(
+        tmp_path,
+        monkeypatch,
+        backend,
+        probe_result="VKD3D on Vulkan",
+        on_stream=write_player_log,
+    )
+    monkeypatch.setattr(
+        "nadare.backends.direct_games.endfield_shim.is_steam_build", lambda _folder: True
+    )
+
+    assert backend.launch() == 0
+    assert _observed_lines(events) == [
+        "graphics_api: chosen vulkan (-force-vulkan), observed vulkan (game log)"
+    ]
+
+
+def test_runlog_silver_palace_dx11_is_not_reported_as_dx12_from_maps(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "proc"
+    maps = _maps(
+        "/games/Nadare/Silver Palace/prefix/pfx/drive_c/windows/system32/d3d11.dll",
+        "/games/Nadare/Silver Palace/prefix/pfx/drive_c/windows/system32/dxgi.dll",
+        "/games/Nadare/Silver Palace/game/SilverPalace/Binaries/Win64/D3D12Core.dll",
+        "/usr/lib/libvulkan.so.1",
+    )
+    _fake_proc(root, 4242, maps)
+    label = graphics.detect_renderer([4242], proc_root=root)
+
+    events = []
+    ctx = make_context(
+        tmp_path,
+        "direct-silverpalace",
+        {
+            "install_dir": str(tmp_path / "game"),
+            "prefix": str(tmp_path / "prefix"),
+            "graphics_api": "dx11",
+        },
+    )
+    ctx.emit = events.append
+    backend = get("direct-silverpalace")(ctx)
+    exe = _setup_launch(tmp_path, monkeypatch, backend, probe_result=label)
+    monkeypatch.setattr(backend, "_direct_start_enabled", lambda: False)
+    monkeypatch.setattr(backend, "_launcher_argv", lambda: [str(exe)])
+
+    assert backend.launch() == 0
+    assert _observed_lines(events) == [
+        "graphics_api: chosen dx11 (-dx11), observed dx11 (maps)"
+    ]
+
+
+def test_classify_maps_d3d12_stub_without_core_does_not_hide_dxvk() -> None:
+    maps = _maps(
+        "/pfx/drive_c/windows/system32/d3d11.dll",
+        "/pfx/drive_c/windows/system32/dxgi.dll",
+        "/pfx/drive_c/windows/system32/d3d12.dll",
+        "/usr/lib/libvulkan.so.1",
+    )
+    assert graphics.classify_maps(maps) == "DXVK on Vulkan"
+
+
+def test_parse_unity_log_detects_vulkan_api_without_version_word() -> None:
+    assert graphicsapi.parse_unity_log("Vulkan API 1.3.289\n") == "vulkan"
+    assert graphicsapi.parse_unity_log("Vulkan: API 1.3.289\n") == "vulkan"
+
+
+def test_classify_maps_d3d12_loader_with_only_dxgi_and_vulkan_is_ambiguous() -> None:
+    maps = _maps(
+        "/pfx/drive_c/windows/system32/d3d12.dll",
+        "/pfx/drive_c/windows/system32/dxgi.dll",
+        "/usr/lib/libvulkan.so.1",
+    )
+    assert graphics.classify_maps(maps) == "unknown"

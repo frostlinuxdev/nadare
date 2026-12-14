@@ -24,7 +24,7 @@ def root(tmp_path, monkeypatch):
     monkeypatch.setattr(runners.paths, "runners_dir", lambda: folder)
     monkeypatch.setattr(runners, "steam_runners", lambda: [])
     monkeypatch.setattr(
-        runners, "pinned_tag", lambda family: {"dwproton": "dwproton-11.0-17"}.get(family)
+        runners, "pinned_tag", lambda family: {"dwproton": "dwproton-11.0-19"}.get(family)
     )
     return folder
 
@@ -49,7 +49,7 @@ def _make(root, name):
 def test_a_named_older_build_is_behind(root, profile):
     _make(root, "dwproton-11.0-15-x86_64")
     profile = _fill(profile, root)
-    assert runners.behind_pin(profile) == ("dwproton-11.0-15-x86_64", "dwproton-11.0-17")
+    assert runners.behind_pin(profile) == ("dwproton-11.0-15-x86_64", "dwproton-11.0-19")
 
 
 @pytest.mark.parametrize(
@@ -58,8 +58,8 @@ def test_a_named_older_build_is_behind(root, profile):
         {"backend": "wine"},  # follows the pin
         {"backend": "wine", "runner": "dwproton"},  # a family id follows the pin
         {"backend": "wine", "runner": "latest"},
-        {"backend": "wine", "runner": "dwproton-11.0-17-x86_64"},  # the pin itself
-        {"backend": "wine", "runner": "dwproton-11.0-18-x86_64"},  # newer: untested, not behind
+        {"backend": "wine", "runner": "dwproton-11.0-19-x86_64"},  # the pin itself
+        {"backend": "wine", "runner": "dwproton-11.0-20-x86_64"},  # newer: untested, not behind
         {"backend": "wine", "runner": "GE-Proton10-1"},  # a family with no pin
         {"backend": "wine", "runner": "my-own-proton"},  # custom: nothing to compare
         {"backend": "wine", "wine_binary": "/usr/bin/wine"},
@@ -102,7 +102,7 @@ def test_settings_show_the_note_for_an_older_build_and_clear_it_on_default(root,
     from nadare.core.config import Config
 
     old = _make(root, "dwproton-11.0-15-x86_64")
-    _make(root, "dwproton-11.0-17-x86_64")
+    _make(root, "dwproton-11.0-19-x86_64")
     config = Config.load(tmp_path / "config.json")
     config.add_profile("game", backend="wine", runner=str(old))
     page = _page(qapp)
@@ -110,7 +110,7 @@ def test_settings_show_the_note_for_an_older_build_and_clear_it_on_default(root,
         page.load(config, "game")
         text = page.runner_behind.text()
         assert not page.runner_behind.isHidden()
-        assert "dwproton-11.0-15-x86_64" in text and "dwproton-11.0-17" in text
+        assert "dwproton-11.0-15-x86_64" in text and "dwproton-11.0-19" in text
 
         page.runner.setCurrentIndex(page.runner.findData(""))
         assert page.runner_behind.isHidden()
@@ -121,7 +121,7 @@ def test_settings_show_the_note_for_an_older_build_and_clear_it_on_default(root,
 def test_settings_say_nothing_for_a_game_that_follows_the_pin(root, tmp_path, qapp):
     from nadare.core.config import Config
 
-    _make(root, "dwproton-11.0-17-x86_64")
+    _make(root, "dwproton-11.0-19-x86_64")
     config = Config.load(tmp_path / "config.json")
     config.add_profile("game", backend="wine")
     page = _page(qapp)

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import time
 
-from ...core import operation_policy, runner_failures
+from ...core import gamefacts, operation_policy, runner_failures
 from ...core.eta import format_eta, format_speed
 from ...core.events import Event
 from ...core.exitcode import STOPPED_EXIT_CODES, crash_signal, play_time
@@ -585,7 +585,7 @@ class BusyMixin:
         """Drop the busy pill once an operation ends without a status refresh."""
         self._set_detail(self._status.message if self._status is not None else "")
         if self._status is not None:
-            self._set_badge(self._status.state, self._status.message)
+            self._set_badge(gamefacts.display_state(self._status), self._status.message)
         else:
             self._set_badge("checking", "")
 

@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, NoReturn
 
+from .. import __version__
 from . import atomicfile, crc64, tls, transfer
 from .diskspace import human_size
 from .events import Cancel, Emitter, Event, emitter
@@ -62,7 +63,8 @@ MAX_TEXT_BYTES = 16 << 20
 #: Only a guard against an endless stream: single game archives pass 8 GiB, and the disk bounds
 #: the rest (audit 11-30 P01 F5, #2015).
 MAX_DOWNLOAD_BYTES = 128 << 30
-USER_AGENT = "nadare-launcher/0.1 (+https://github.com/frostlinuxdev/nadare)"
+#: Names the build so server logs can tell releases apart (#2417); log filters match the prefix.
+USER_AGENT = f"nadare-launcher/{__version__} (+https://github.com/frostlinuxdev/nadare)"
 
 #: Write errors that a retry can never fix: the disk or the destination is the
 #: problem, not the network.

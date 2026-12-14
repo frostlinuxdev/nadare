@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from nadare.core import backends, sandbox
 
@@ -12,7 +13,9 @@ FLATPAK = ROOT / "packaging/flatpak"
 
 def test_manifest():
     manifest = next(FLATPAK.glob("*.yml")).read_text()
-    for forbidden in ("i386", "GL32", "multiarch"):
+    # WoW64 needs 32-bit syscalls while the runtime stays 64-bit only (#2486).
+    assert "--allow=multiarch" in yaml.safe_load(manifest)["finish-args"]
+    for forbidden in ("i386", "GL32"):
         assert forbidden not in manifest
     pins = json.loads((FLATPAK / "proton-libs.json").read_text())
     assert {row["arch"] for row in pins} == {"amd64"}

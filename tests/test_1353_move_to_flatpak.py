@@ -386,3 +386,22 @@ def test_a_game_in_native_steam_is_visible_to_the_flatpak(rel):
     assert flatpakmove._unreachable(data, home) == []  # noqa: SLF001
     data["profiles"]["ba"]["install_dir"] = str(home / "Elsewhere/BA")
     assert any("Blue Archive" in n for n in flatpakmove._unreachable(data, home))  # noqa: SLF001
+
+
+def test_atomic_flatpak_move_recognizes_real_roots_and_quotes_hint(tmp_path, monkeypatch):
+    base = tmp_path / "atomic"
+    (base / "var/home/user").mkdir(parents=True)
+    (base / "var/mnt").mkdir()
+    (base / "home").symlink_to("var/home")
+    (base / "mnt").symlink_to("var/mnt")
+    monkeypatch.setattr(flatpakmove, "_VISIBLE_ROOTS", [str(base / "mnt")])
+    home = base / "home/user"
+    game = {
+        "install_dir": str(base / "var/home/user/Games/Game"),
+        "prefix": str(base / "var/mnt/P"),
+    }
+    config = {"profiles": {"game": game}}
+    assert flatpakmove._unreachable(config, home) == []
+    game["prefix"] = "/data/My Games"
+    note, = flatpakmove._unreachable(config, home)
+    assert "--filesystem='/data/My Games'" in note

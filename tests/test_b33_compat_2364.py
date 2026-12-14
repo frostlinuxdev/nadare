@@ -34,7 +34,7 @@ def _root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *mounts: str) -> Path
     lines += [m.format(R=root) for m in mounts]
     info = tmp_path / "mountinfo"
     info.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    monkeypatch.setattr(storage, "FSTAB", fstab)
+    monkeypatch.setattr(storage, "FSTAB", fstab, raising=False)
     monkeypatch.setattr(storage, "MOUNTINFO", info)
     monkeypatch.setattr(storage, "_SYSTEM_MOUNTS", frozenset({str(root), str(root / "run")}))
     real_rule = storage._is_drive_root
@@ -50,10 +50,11 @@ def _root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *mounts: str) -> Path
     return root
 
 
-def _check(path: Path):
+def _check(path: Path, *, recorded=False):
     from nadare.core import storage
 
-    return storage.check_profile_storage(PLAYED, install_dir=path)
+    profile = {"installed_paths": {"install_dir": str(path)}} if recorded else PLAYED
+    return storage.check_profile_storage(profile, install_dir=path)
 
 
 # ---- 1. a folder that is itself a mounted drive is a drive that is there --------------------
@@ -97,7 +98,7 @@ def test_a_game_folder_deleted_on_a_drive_mounted_at_mnt_offers_install(tmp_path
 def test_an_unplugged_udisks_drive_is_still_missing(tmp_path, monkeypatch):
     root = _root(tmp_path, monkeypatch, "30 22 0:25 / {R}/run rw - tmpfs tmpfs rw")
     (root / "run" / "media" / "u").mkdir(parents=True)
-    problem = _check(root / "run" / "media" / "u" / "SD" / "Genshin")
+    problem = _check(root / "run" / "media" / "u" / "SD" / "Genshin", recorded=True)
     assert problem is not None and problem.reason == "missing_folder"
 
 
@@ -113,7 +114,7 @@ def test_silverblue_mnt_drive_unplugged_is_missing(tmp_path, monkeypatch):
     )
     (root / "var" / "mnt" / "games").mkdir(parents=True)
     os.symlink("var/mnt", root / "mnt")
-    problem = _check(root / "mnt" / "games" / "Genshin")
+    problem = _check(root / "mnt" / "games" / "Genshin", recorded=True)
     assert problem is not None and problem.reason == "missing_folder"
 
 
@@ -122,7 +123,7 @@ def test_an_empty_mount_point_in_var_mnt_on_its_own_var_partition_is_missing(
 ):
     root = _root(tmp_path, monkeypatch, "45 22 8:3 / {R}/var rw - ext4 /dev/sda3 rw")
     (root / "var" / "mnt" / "games").mkdir(parents=True)
-    problem = _check(root / "var" / "mnt" / "games" / "Genshin")
+    problem = _check(root / "var" / "mnt" / "games" / "Genshin", recorded=True)
     assert problem is not None and problem.reason == "missing_folder"
 
 
@@ -132,7 +133,7 @@ def test_a_flatpak_grant_of_an_empty_host_folder_is_missing(tmp_path, monkeypatc
         tmp_path, monkeypatch, "50 22 8:1 {R}/data/games {R}/data/games rw - ext4 /dev/sda1 rw"
     )
     (root / "data" / "games").mkdir(parents=True)
-    problem = _check(root / "data" / "games" / "Genshin")
+    problem = _check(root / "data" / "games" / "Genshin", recorded=True)
     assert problem is not None and problem.reason == "missing_folder"
 
 
@@ -143,7 +144,7 @@ def test_a_flatpak_grant_of_a_host_folder_on_btrfs_is_missing(tmp_path, monkeypa
         "50 22 0:31 /@{R}/data/games {R}/data/games rw - btrfs /dev/sda2 rw,subvol=/@",
     )
     (root / "data" / "games").mkdir(parents=True)
-    problem = _check(root / "data" / "games" / "Genshin")
+    problem = _check(root / "data" / "games" / "Genshin", recorded=True)
     assert problem is not None and problem.reason == "missing_folder"
 
 

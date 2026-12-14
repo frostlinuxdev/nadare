@@ -32,7 +32,7 @@ GAME_DLL_ABORT = (
     "wine: Call from 0000000180001234 to unimplemented function "
     "GameAssembly.dll.il2cpp_thread_attach, aborting"
 )
-FACTS = {"runner": "DW-Proton-11.0-17", "runner_recommended": True, "runner_default": "DW-Proton"}
+FACTS = {"runner": "DW-Proton-11.0-19", "runner_recommended": True, "runner_default": "DW-Proton"}
 
 
 def watch(lines):
@@ -106,7 +106,7 @@ def _start(view, facts=FACTS):
     view.append_event(Event("log", "runner", data=dict(facts)))
 
 
-def _entry(runner="DW-Proton-11.0-17"):
+def _entry(runner="DW-Proton-11.0-19"):
     from nadare.core import paths
 
     return runner_failures._load(paths.data_dir() / "runner-failures.json", time.time()).get(runner)
@@ -127,7 +127,7 @@ def test_crash_while_waiting_shows_the_box_without_waiting_for_exit(view, qtbot)
     assert title == "The game crashed"
     assert "win32u.dll" in message and "NtUserSetProcessUIAccessZorder" in message
     assert "runner" in message and "damaged" in message
-    assert "DW-Proton-11.0-17" in message
+    assert "DW-Proton-11.0-19" in message
     assert retry is False
     assert options.get("redownload") is True
     entry = _entry()
@@ -182,7 +182,7 @@ def test_download_again_asks_for_a_fresh_runner_and_stops_the_launch(view, qtbot
     for line in ABORT_LINES:
         view.append_event(Event("log", mask(line)))
     qtbot.waitUntil(lambda: bool(view.shown), timeout=2000)
-    assert runner_failures.reinstall_requested("DW-Proton-11.0-17")
+    assert runner_failures.reinstall_requested("DW-Proton-11.0-19")
     assert view.actions == ["stop"]
 
 
@@ -301,7 +301,7 @@ def test_mask_keeps_a_wine_export_name_but_still_masks_tokens():
     assert secret not in mask(f"unimplemented function {secret}")  # no dll before it
 
 
-TAG = "dwproton-11.0-17"
+TAG = "dwproton-11.0-19"
 
 
 @pytest.fixture

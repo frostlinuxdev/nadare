@@ -510,10 +510,7 @@ class WineGameBackend(
             # only a finished sync counts as installed.
             interrupted = self._interrupted_update() if incomplete else None
             if interrupted is not None:
-                message = (
-                    f"update to {interrupted[1]} was interrupted — click RESUME to finish it; "
-                    "only what is missing is downloaded"
-                )
+                message = "Update interrupted. RESUME finishes the update to the latest version."
             elif incomplete:
                 # Say how much is on disk, so "Cancel" is not mistaken for "deleted" (#991).
                 # status() runs off the GUI thread; only an interrupted install walks the tree.

@@ -384,9 +384,14 @@ class BackendWorker(QThread):
         elif op == "media":
             self.result.emit(self._load_media(backend))
         elif op == "check_update":
-            if self._payload == "game_page":
+            if self._payload in ("game_page", "library"):
                 backend.ctx.game_page = True
+                backend.ctx.version_only = self._payload == "library"
             backend.check_update()
+            if self._payload in ("game_page", "library"):
+                if backend.ctx.published_at is None:
+                    raise BackendError("No published version available.")
+                self.result.emit(backend.ctx.published_at)
         elif op == "predownload":
             if not backend.supports_predownload:
                 raise BackendUnsupported("this game has no predownload")
@@ -1071,10 +1076,11 @@ class BackendController(QObject):
             worker.cancel()
             return True
 
+        if operation in BACKGROUND and (worker is not None or pending is not None or waiting):
+            # A finished thread still owns its slot until Qt delivers its result. Replacing
+            # it here would drop the failure and leave CANCEL on the game page (#2094).
+            return False
         if running or pending is not None or waiting:
-            if operation in BACKGROUND:
-                # Background refreshes are best-effort and never queue up.
-                return False
             if operation == "stop" and pending is not None and pending[0] == "launch":
                 self.cancel(profile)
                 return True

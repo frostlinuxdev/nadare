@@ -69,7 +69,7 @@ def test_the_kill_test_leftovers_are_removed(cache: Path) -> None:
     (unpack / ".nadare-owner-pid").write_text(str(DEAD_PID))
     _old(unpack / ".nadare-owner-pid")  # a crash leftover's marker is as old as it (#1494)
     _old(unpack)
-    tarball = _file(cache / "runners" / "dwproton-11.0-17-x86_64.tar.xz", 342)
+    tarball = _file(cache / "runners" / "dwproton-11.0-19-x86_64.tar.xz", 342)
     tar_part = _file(cache / "runners" / "GE-Proton9-27.tar.gz.part", 120)
 
     result = leftovers.sweep()
@@ -85,10 +85,10 @@ def test_what_is_kept(cache: Path) -> None:
     keep = [
         _file(cache / "czn" / "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"),
         _file(cache / "czn" / "vc_redist.x64.exe"),
-        _file(cache / "runners" / ".dwproton-11.0-17-x86_64.tar.xz.lock", 0),
+        _file(cache / "runners" / ".dwproton-11.0-19-x86_64.tar.xz.lock", 0),
         _file(cache / "czn" / "notes.part"),  # no pid in the name: not ours to judge
         _file(cache / "czn" / "game.7z.part"),
-        _dir(paths.runners_dir() / "dwproton-11.0-17-x86_64"),
+        _dir(paths.runners_dir() / "dwproton-11.0-19-x86_64"),
         _file(paths.state_dir() / "locks" / "czn-kill-3ed971029086.ops.lock", 0),
     ]
     assert leftovers.sweep().removed == []
@@ -135,8 +135,8 @@ def test_an_unpack_dir_without_an_owner_marker_goes_when_old() -> None:
 
 
 def test_a_locked_runner_download_is_kept(cache: Path) -> None:
-    part = _file(cache / "runners" / "dwproton-11.0-18-x86_64.tar.xz.part")
-    lock = cache / "runners" / ".dwproton-11.0-18-x86_64.tar.xz.lock"
+    part = _file(cache / "runners" / "dwproton-11.0-20-x86_64.tar.xz.part")
+    lock = cache / "runners" / ".dwproton-11.0-20-x86_64.tar.xz.lock"
     with open(lock, "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         # Held by another process: the sweep's own attempt must fail, as with a live install.

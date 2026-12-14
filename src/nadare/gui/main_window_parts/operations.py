@@ -90,6 +90,7 @@ REPROBE_OPERATIONS = operation_policy.operations_with("reprobe")
 #: What each operation's result is (#1458); an operation not listed has no result.
 _RESULT_TYPES: dict[str, type | tuple[type, ...]] = {
     "status": Status,
+    "check_update": float,
     "verify": (VerifyResult, dict),
     "verify_quick": (VerifyResult, dict),
     "news": NewsResult,
@@ -434,6 +435,10 @@ class OperationsMixin:
                 operation, type(result).__name__, profile,
             )
             return
+        if operation == "check_update":
+            self._update_checked[profile] = result
+            self._update_retry.pop(profile, None)
+            return
         if operation == "remove_qualities":
             self._quality_cleanup_finished(profile, result)
             return
@@ -481,6 +486,7 @@ class OperationsMixin:
                 self._status_errors.pop(profile, None)
             self.library.set_state(profile, result)
             self.sidebar_games.set_status(profile, result)
+            self._notify_game_update(profile, result)
             self._maybe_offer_spare_copies(profile, result)
             if profile == self._current_profile:
                 self.game.set_busy_elsewhere(self._busy_elsewhere(profile))
@@ -732,10 +738,7 @@ class OperationsMixin:
             if operation == "news":
                 self._maybe_start_media(profile)
             if operation == "check_update":
-                # A failed check is asked again next time, not after six hours (final round).
-                self._update_checked.pop(profile, None)
-                # Keep the page's normal refresh going even when offline.
-                self._start(profile, "status", silent=True)
+                self._version_failed(profile)
             return
         if operation == "set_remember":
             self._remember_watching.discard(profile)

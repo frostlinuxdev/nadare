@@ -266,3 +266,24 @@ def test_existing_owned_runtime_is_kept_without_migration_marker(monkeypatch):
     assert not (paths.data_dir() / "umu-runtime/.migration-attempted").exists()
 
 
+def test_linked_data_root_uses_the_same_attachment_for_install_and_check(monkeypatch, tmp_path):
+    home = tmp_path / "user"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    link = tmp_path / "data-link"
+    real = tmp_path / "other data"
+    real.mkdir()
+    link.symlink_to(real)
+    (home / ".local").symlink_to(real)
+    monkeypatch.setenv("XDG_DATA_HOME", str(link))
+    monkeypatch.setattr(userns, "restricted", lambda: True)
+    profile = tmp_path / "profile"
+    monkeypatch.setattr(userns, "PROFILE_PATH", str(profile))
+    text = userns.profile_text()
+    assert str((umu.runtime_base() / "umu").resolve()) in text
+    assert str(real / "umu") in text
+    assert str(real / "share/umu") in text
+    profile.write_text(text.replace(str(real), str(link)))
+    assert userns.runtime_profile_outdated()
+    profile.write_text(text)
+    assert not userns.runtime_profile_outdated()

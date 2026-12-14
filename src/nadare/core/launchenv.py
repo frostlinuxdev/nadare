@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from .config import profile_value
@@ -106,6 +107,17 @@ def _is_steam_overlay(entry: str) -> bool:
         return False
     root = os.path.dirname(os.path.dirname(entry))
     return os.path.isdir(os.path.join(root, "steamapps"))
+
+
+def steam_overlay_files(env: Mapping[str, str]) -> list[Path]:
+    """Only Steam's regular overlay libraries, never their parent or a symlink target."""
+    if not steam_started(env):
+        return []
+    return [
+        Path(entry)
+        for entry in env.get("LD_PRELOAD", "").split(":")
+        if _is_steam_overlay(entry) and not os.path.islink(entry) and os.path.isfile(entry)
+    ]
 
 
 def _is_gamemode(entry: str) -> bool:

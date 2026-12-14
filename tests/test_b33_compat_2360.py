@@ -20,7 +20,7 @@ def _tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mountinfo: str = ""
     fstab.write_text("", encoding="utf-8")
     info = tmp_path / "mountinfo"
     info.write_text("22 1 0:20 / / rw,relatime - ext4 /dev/sda1 rw\n" + mountinfo, "utf-8")
-    monkeypatch.setattr(storage, "FSTAB", fstab)
+    monkeypatch.setattr(storage, "FSTAB", fstab, raising=False)
     monkeypatch.setattr(storage, "MOUNTINFO", info)
     storage.clear_cache()
     return info
@@ -43,7 +43,9 @@ def test_a_game_on_a_mounted_share_of_an_indirect_autofs_map_is_fine(tmp_path, m
         f"40 22 0:50 / {root} rw,relatime - autofs auto.misc rw\n"
         f"41 40 0:51 / {root / 'games'} rw,relatime - nfs4 srv:/g rw\n",
     )
-    assert storage.check_profile_storage({"last_played": "x"}, install_dir=install) is None
+    assert storage.check_profile_storage(
+        {"installed_paths": {"install_dir": str(install)}}, install_dir=install
+    ) is None
 
 
 def test_an_idle_automount_is_woken_and_then_checked(tmp_path, monkeypatch):
@@ -66,7 +68,9 @@ def test_an_idle_automount_is_woken_and_then_checked(tmp_path, monkeypatch):
         storage.clear_cache()
 
     monkeypatch.setattr(storage, "_wake_automount", wake)
-    assert storage.check_profile_storage({"last_played": "x"}, install_dir=install) is None
+    assert storage.check_profile_storage(
+        {"installed_paths": {"install_dir": str(install)}}, install_dir=install
+    ) is None
     assert woken == [mount]
 
 
@@ -77,8 +81,10 @@ def test_an_automount_that_does_not_wake_is_still_not_mounted(tmp_path, monkeypa
     mount.mkdir()
     _tables(tmp_path, monkeypatch, f"55 22 0:42 / {mount} rw,relatime - autofs systemd-1 rw\n")
     monkeypatch.setattr(storage, "_wake_automount", lambda point, target: None)
-    problem = storage.check_profile_storage({}, install_dir=mount / "MyGame")
-    assert problem is not None and problem.reason == "unmounted_drive"
+    problem = storage.check_profile_storage(
+        {"installed_paths": {"install_dir": str(mount / "MyGame")}}, install_dir=mount / "MyGame"
+    )
+    assert problem is not None and problem.reason == "missing_folder"
 
 
 def test_waking_an_automount_gives_up_after_a_timeout(tmp_path, monkeypatch):
@@ -106,7 +112,7 @@ def test_waking_an_automount_gives_up_after_a_timeout(tmp_path, monkeypatch):
 # ---- 2. a deleted folder on a drive that is there ----------------------------------------
 
 
-def test_a_deleted_prefix_of_a_played_game_on_a_mounted_drive_is_not_a_missing_drive(
+def test_a_deleted_prefix_of_a_played_game_on_a_mounted_drive_is_missing_when_recorded(
     tmp_path, monkeypatch
 ):
     """Deleting the prefix to reset it: b33 made a new one at Play."""
@@ -126,10 +132,10 @@ def test_a_deleted_prefix_of_a_played_game_on_a_mounted_drive_is_not_a_missing_d
         "last_played": "2026-11-01T10:00:00",
         "installed_paths": {"prefix": str(prefix)},
     }
-    assert storage.check_profile_storage(profile, install_dir=game, prefix=prefix) is None
+    assert storage.check_profile_storage(profile, install_dir=game, prefix=prefix) is not None
 
 
-def test_a_deleted_game_folder_inside_nadares_data_folder_is_not_a_missing_drive(
+def test_a_deleted_game_folder_inside_nadares_data_folder_is_missing_when_recorded(
     tmp_path, monkeypatch
 ):
     from nadare.core import paths, storage
@@ -138,7 +144,7 @@ def test_a_deleted_game_folder_inside_nadares_data_folder_is_not_a_missing_drive
     install = paths.profiles_dir() / "osu" / "install"
     install.parent.mkdir(parents=True)
     profile = {"last_played": "x", "installed_paths": {"install_dir": str(install)}}
-    assert storage.check_profile_storage(profile, install_dir=install) is None
+    assert storage.check_profile_storage(profile, install_dir=install) is not None
 
 
 def test_a_played_game_whose_drive_folder_vanished_from_the_media_folder_is_missing(
@@ -152,7 +158,9 @@ def test_a_played_game_whose_drive_folder_vanished_from_the_media_folder_is_miss
     (media / "OtherDrive").mkdir(parents=True)
     install = media / "GAMES" / "MyGame"
     monkeypatch.setattr(storage, "_is_drive_root", lambda path: path == media)
-    problem = storage.check_profile_storage({"last_played": "x"}, install_dir=install)
+    problem = storage.check_profile_storage(
+        {"installed_paths": {"install_dir": str(install)}}, install_dir=install
+    )
     assert problem is not None and problem.reason == "missing_folder"
 
 
@@ -163,7 +171,9 @@ def test_a_played_game_whose_mount_point_is_empty_is_missing(tmp_path, monkeypat
     mount = tmp_path / "games"
     mount.mkdir()
     install = mount / "Nadare" / "MyGame" / "install"
-    problem = storage.check_profile_storage({"last_played": "x"}, install_dir=install)
+    problem = storage.check_profile_storage(
+        {"installed_paths": {"install_dir": str(install)}}, install_dir=install
+    )
     assert problem is not None and problem.reason == "missing_folder"
 
 
@@ -189,6 +199,7 @@ def _missing_drive_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> t
         "gone",
         backend="wine",
         install_dir=str(mount / "MyGame"),
+        installed_paths={"install_dir": str(mount / "MyGame")},
         prefix=str(mount / "prefix"),
         last_played="2026-11-01T10:00:00",
     )

@@ -155,8 +155,10 @@ def tree_safety(config_profiles, name: str, path) -> tuple[bool, str]:
     home = Path.home().resolve()
     if os.path.ismount(resolved):
         return False, "is a mount point"
-    if storage.is_unmounted_mountpoint(expanded) or storage.is_unmounted_mountpoint(resolved):
-        return False, "is an unmounted mount point"
+    profile = config_profiles.get(name) or {}
+    problem = storage.check_profile_storage(profile, install_dir=expanded, for_removal=True)
+    if problem:
+        return False, problem.message
     if resolved == home or resolved in home.parents or resolved == Path("/"):
         return False, "is home or an ancestor of home"
     if steamowned.steam_folder(resolved) is not None:
@@ -1079,6 +1081,12 @@ def _storage_problem(config, name: str) -> str | None:
         return None  # finishing an earlier interrupted uninstall
     install_dir = _setting(profile, "install_dir")
     prefix = _setting(profile, "prefix") or _setting(profile, "wineprefix")
+    recorded = profile.get(storage.INSTALLED_PATHS_KEY)
+    if isinstance(recorded, Mapping):
+        if not install_dir and isinstance(recorded.get("install_dir"), str):
+            install_dir = recorded["install_dir"]
+        if not prefix and isinstance(recorded.get("prefix"), str):
+            prefix = recorded["prefix"]
     if not install_dir and not prefix:
         return None
     problem = storage.check_profile_storage(

@@ -18,7 +18,7 @@ from nadare.core import runners
 from nadare.core.backends import get
 from nadare.gui.settings_parts import extras
 
-PIN = "dwproton-11.0-17"
+PIN = "dwproton-11.0-19"
 
 
 @pytest.fixture
