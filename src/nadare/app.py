@@ -560,6 +560,37 @@ def _run_patch(args: argparse.Namespace, backend: Any, name: str, printer: Any) 
     return 0
 
 
+@contextlib.contextmanager
+def _cli_launch_log(name: str, printer):
+    """Keep a private per-run log even when a shortcut has no terminal (#2474)."""
+    from .core import runlog
+    from .core.events import mask
+
+    try:
+        path = runlog.run_log_path(paths.logs_dir(), name, "launch")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError:
+        yield printer
+        return
+
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        def note(line):
+            with contextlib.suppress(OSError):
+                stream.write(mask(line) + "\n")
+                stream.flush()
+
+        def emit(event):
+            if event.kind != "progress":
+                note(f"[{event.kind}] {event.message}")
+            printer(event)
+
+        note(f"launch | nadare {__version__}")
+        with contextlib.suppress(OSError):
+            runlog.prune_game(path.parent, protect=[path])
+        yield emit
+
+
 def _run_backend_command(
     args: argparse.Namespace, config: Config, name: str, cancel: Cancel, printer: Any
 ) -> int:
@@ -1166,7 +1197,12 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     try:
         name = _resolve_profile(args, config)
         with _operation_lock(args.command, name, getattr(args, "action", None)):
-            code = _run_backend_command(args, config, name, cancel, printer)
+            output = (
+                _cli_launch_log(name, printer)
+                if args.command == "launch" else contextlib.nullcontext(printer)
+            )
+            with output as emit:
+                code = _run_backend_command(args, config, name, cancel, emit)
     except Cancelled:
         print(f"\n[{i18n.translate('cancelled')}]", file=sys.stderr)
         code = 130

@@ -474,3 +474,11 @@ def test_a_new_prefix_is_made_and_exposed(layout):
     assert layout["prefix"].is_dir()
     assert f"--sandbox-expose-path={layout['prefix']}" in _spawn_args(argv)
 
+
+
+def test_flatpak_private_tmp_does_not_inherit_a_host_subdirectory(layout):
+    layout["env"]["TMPDIR"] = "/tmp/user/1000"
+    _wrap(layout)
+    entries = next(layout["envdir"].iterdir()).read_text().split("\0")
+    assert "TMPDIR=/tmp" in entries
+    assert layout["env"]["TMPDIR"] == "/tmp/user/1000"

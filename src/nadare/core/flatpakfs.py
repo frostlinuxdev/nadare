@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import configparser
 import os
+import shlex
 from pathlib import Path
 
 from . import sandbox
@@ -71,6 +72,21 @@ def _granted_roots(grants: list[str], home: Path) -> tuple[bool, list[Path]]:
     return False, roots
 
 
+def granted_path(path: Path, roots: list[Path], home: Path) -> bool:
+    """Accept Atomic's system links without following user links out of a grant."""
+    real_home = Path(os.path.realpath(home))
+    places = set(roots)
+    for root in roots:
+        if _inside(root, home):
+            places.add(real_home / root.relative_to(home))
+        else:
+            resolved = Path(os.path.realpath(root))
+            if resolved != Path("/"):
+                places.add(resolved)
+    real = Path(os.path.realpath(path))
+    return any(_inside(path, r) for r in places) and any(_inside(real, r) for r in places)
+
+
 def unreachable_reason(folder: str | os.PathLike[str]) -> str | None:
     """Why the Flatpak cannot keep a game in ``folder``; ``None`` when it can (or no Flatpak)."""
     if not sandbox.in_flatpak():
@@ -86,23 +102,17 @@ def unreachable_reason(folder: str | os.PathLike[str]) -> str | None:
         if _inside(path, home / ".var" / "app" / app_id):
             return None  # Nadare's own data folder is always there
         everything, roots = _granted_roots(grants, home)
-        real = Path(os.path.realpath(path))
-        # A link inside a granted folder can point anywhere: both the name and where it leads
-        # must be reachable (storage review C4).
-        if everything or (
-            any(_inside(path, root) for root in roots)
-            and any(_inside(real, root) for root in roots)
-        ):
+        if everything or granted_path(path, roots, home):
             return None
     shown = path if not portal else "that folder"
+    argument = shlex.quote(str(path)) if not portal else "<the real folder>"
     return (
         f"The Flatpak version of Nadare cannot use {shown}: it may only use ~/Games, /mnt, "
         "/media and /run/media (and folders you allowed), so your personal files stay out of "
         "its reach. Pick a folder there, or allow this one once in a terminal and restart "
         "Nadare:\n"
-        f"flatpak override --user --filesystem={path if not portal else '<the real folder>'} "
-        f"{APP_ID}"
+        f"flatpak override --user --filesystem={argument} {APP_ID}"
     )
 
 
-__all__ = ["APP_ID", "FLATPAK_INFO", "unreachable_reason"]
+__all__ = ["APP_ID", "FLATPAK_INFO", "granted_path", "unreachable_reason"]

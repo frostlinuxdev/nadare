@@ -9,9 +9,12 @@ the window works as before (#114, #1160).
 
 from __future__ import annotations
 
+import hashlib
+
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
+from ...core import gamefacts, paths
 from .. import i18n
 from ..theme import app_icon
 
@@ -64,6 +67,32 @@ class TrayMixin:
         self._tray_timer.setInterval(TOOLTIP_REFRESH_MS)
         self._tray_timer.timeout.connect(self._refresh_tray_tooltip)
         self._tray_timer.start()
+
+    def _version_seen(self, profile: str, version: str, action: str, *, mark=False) -> bool:
+        """Keep acknowledgement across restarts without storing game names or versions."""
+        kind = self.config.profiles[profile].get("backend")
+        key = hashlib.sha256(repr((profile, kind, version, action)).encode()).hexdigest()
+        path = paths.state_dir() / "game-updates" / key
+        try:
+            if mark:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch(exist_ok=False)
+            else:
+                return path.is_file()
+        except FileExistsError:
+            return True
+        except OSError:
+            return True
+        return False
+
+    def _notify_game_update(self, profile, status) -> None:
+        version = status.data.get("latest_version")
+        if (self._keeps_in_tray() and self.config.data.get("check_updates", True)
+                and version and gamefacts.update_available(status)
+                and not self._version_seen(profile, version, "notice", mark=True)):
+            self._tray.showMessage(
+                "Nadare", i18n.tr("{game} has an update", game=self._game_title(profile))
+            )
 
     def _keeps_in_tray(self) -> bool:
         """Closing the window should only hide it (the setting is on and there is a tray)."""

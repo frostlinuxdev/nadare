@@ -2,7 +2,7 @@
 
 ## The short version
 
-- **No telemetry, no analytics, no crash reporting.** Nothing about you goes to the Nadare project. Every request carries your IP address and a User-Agent that names Nadare; that is all.
+- **No telemetry, no analytics, no crash reporting.** Nothing about you goes to the Nadare project. Every request carries your IP address and a User-Agent that names Nadare and its version; that is all.
 - **At start, and at most every 6 hours,** Nadare asks the project host for an update check, the notices feed and a signed held-games list. With the update check on, it may also download a newer recommended runner from GitHub.
 - **Opening a game page** fetches that game's public news and art from its publisher, when it has any. These requests are not affected by the update-check setting. News is cached for 15 minutes.
 - **Everything else waits for you:** install, update, sign in, or an optional patch.

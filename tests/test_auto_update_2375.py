@@ -365,6 +365,7 @@ def test_tray_polls_for_external_games_and_new_versions(window, monkeypatch):
     window._probe_queue.clear()
     monkeypatch.setattr(window, "_maybe_start_check_update", window._real_maybe_start_check_update)
     window._update_checked.clear()
+    window._snapshot("wuwa")["status"] = Status("installed")
     window._auto_updating().add("wuwa")
     window._refresh_tray_tooltip()
     assert ("other", "status") in seen
@@ -607,6 +608,7 @@ def test_streamed_zip_counts_unpack_and_fallback(space, tmp_path, monkeypatch):
 
 
 def test_tray_does_no_extra_work_when_disabled(window, monkeypatch):
+    window.config.data["check_updates"] = False
     window.config.profiles["wuwa"]["auto_update"] = False
     window._snapshot("other")["status"] = Status(state="running", running=True)
     seen = []
@@ -715,3 +717,168 @@ def test_close_to_tray_keeps_download_and_quit_blocks_starts(window, monkeypatch
     assert not window._closing and "wuwa" in window._auto_updating()
     window._quit_from_tray()
     assert window._closing and not window._start("other", "status", silent=True)
+
+
+@pytest.fixture
+def polling(window, monkeypatch):
+    import time
+
+    clock = [time.time()]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    monkeypatch.setattr(window, "_maybe_start_check_update", window._real_maybe_start_check_update)
+    monkeypatch.setattr(window.controller, "is_busy", lambda p: False)
+    window.config.data["check_updates"] = True
+    window._current_profile = None
+    for name, data in window.config.profiles.items():
+        data["auto_update"] = False
+        window._snapshot(name)["status"] = Status("installed", "1")
+    seen = []
+    monkeypatch.setattr(window, "_start", lambda p, op, **kw: seen.append((p, op)) or True)
+    return clock, seen
+
+
+def test_library_checks_one_at_a_time_and_catches_up_on_show(window, polling):
+    clock, seen = polling
+    first, second = window.config.profiles
+    window._auto_update_tick()
+    assert seen == [(first, "check_update")]
+    clock[0] += 4
+    window._auto_update_tick()
+    assert seen[-1] == (second, "check_update")
+    clock[0] += 895
+    window._auto_update_tick()
+    assert len(seen) == 2
+    clock[0] += 2
+    window.show()
+    assert seen.count((first, "check_update")) == 2
+    assert seen.count((second, "check_update")) == 1
+
+
+def test_library_skips_missing_busy_and_running(window, polling, monkeypatch):
+    clock, seen = polling
+    window._snapshot("wuwa")["status"] = Status("not_installed")
+    monkeypatch.setattr(window.controller, "is_busy", lambda p: p == "other")
+    window._auto_update_tick()
+    assert not seen
+    monkeypatch.setattr(window.controller, "is_busy", lambda p: False)
+    window._busy["wuwa"] = "launch"
+    assert not window._maybe_start_check_update("other")
+    window._busy.clear()
+    window.config.data["check_updates"] = False
+    window._auto_update_tick()
+    assert not seen
+    window.config.data["check_updates"] = True
+    window._auto_update_tick()
+    assert seen == [("other", "check_update")]
+
+
+def test_cached_answer_age_and_offline_backoff(window, polling):
+    clock, seen = polling
+    window._on_result("wuwa", "check_update", clock[0] - 895)
+    assert not window._maybe_start_check_update("wuwa")
+    clock[0] += 6
+    assert window._maybe_start_check_update("wuwa")
+    old = Status("installed", "1", data={"latest_version": "2", "update_available": True})
+    window._snapshot("wuwa")["status"] = old
+    window._on_failed("wuwa", "check_update", "offline")
+    clock[0] += 29
+    assert not window._maybe_start_check_update("wuwa")
+    assert window._snapshot("wuwa")["status"] is old
+    clock[0] += 2
+    assert window._maybe_start_check_update("wuwa")
+    window._on_failed("wuwa", "check_update", "offline")
+    clock[0] += 31
+    assert not window._maybe_start_check_update("wuwa")
+
+
+def test_one_tray_notice_per_version(window, polling, monkeypatch):
+    messages = []
+    monkeypatch.setattr(window, "_tray", SimpleNamespace(
+        showMessage=lambda title, body: messages.append(body), hide=lambda: None
+    ))
+    window.config.data["keep_in_tray"] = True
+    for version in ("2", "2", "3", "2"):
+        window._on_result("wuwa", "status", Status(
+            "installed", "1", data={"update_available": True, "latest_version": version}
+        ))
+    assert messages == [f"{window._game_title('wuwa')} has an update"] * 2
+
+
+def test_play_checks_once_and_remembers_play_anyway(window, polling, monkeypatch):
+    clock, seen = polling
+    answers = iter(["2", "2", "3"])
+    asked = []
+    def quick(profile):
+        window._on_result(profile, "check_update", clock[0])
+        return next(answers)
+
+    monkeypatch.setattr(window, "_quick_version", quick)
+    monkeypatch.setattr(window, "_ask_update", lambda p, v: asked.append(v) or v == "3")
+    assert window._play_current("wuwa")
+    assert window._play_current("wuwa")
+    clock[0] += 901
+    assert window._play_current("wuwa")
+    clock[0] += 901
+    monkeypatch.setattr(window, "_confirm_action", lambda p, op: op == "update")
+    assert not window._play_current("wuwa")
+    assert asked == ["2", "3"]
+    assert ("wuwa", "update") in seen
+
+
+def test_play_timeout_and_offline_do_not_prompt(window, polling, monkeypatch):
+    import threading
+
+    from nadare.gui.main_window_parts import confirm
+
+    wait = threading.Event()
+    monkeypatch.setattr(confirm, "PLAY_CHECK_MS", 50)
+    monkeypatch.setattr(window, "_ask_update", lambda *a: pytest.fail("prompt"))
+    monkeypatch.setattr(core_backends, "create", lambda *a, **k: wait.wait(2))
+    try:
+        assert window._play_current("wuwa")
+        assert not wait.is_set()
+        monkeypatch.setattr(core_backends, "create", lambda *a, **k: 1 / 0)
+        assert window._play_current("other")
+    finally:
+        wait.set()
+
+
+def test_play_publishes_answer_with_original_age(window, polling, monkeypatch):
+    clock, seen = polling
+    status = Status("installed", "1", data={"update_available": True, "latest_version": "2"})
+    backend = SimpleNamespace(
+        ctx=SimpleNamespace(published_at=clock[0] - 899),
+        check_update=lambda: None, status=lambda: status,
+    )
+    monkeypatch.setattr(core_backends, "create", lambda *a, **kw: backend)
+    monkeypatch.setattr(window, "_ask_update", lambda *a: False)
+    assert window._play_current("wuwa")
+    assert window._snapshot("wuwa")["status"] is status
+    clock[0] += 2
+    assert window._version_due("wuwa", clock[0])
+
+
+def test_other_download_does_not_starve_library(window, polling, monkeypatch):
+    clock, seen = polling
+    window._auto_updating().add("wuwa")
+    monkeypatch.setattr(window.controller, "is_busy", lambda p: p == "wuwa")
+    window._auto_update_tick()
+    assert ("other", "check_update") in seen
+
+
+def test_steam_owned_direct_copy_never_contacts_publisher(window, polling, monkeypatch):
+    clock, seen = polling
+    window._snapshot("wuwa")["status"] = Status("installed", "1", data={"steam_managed": True})
+    window._snapshot("other")["status"] = Status("not_installed")
+    monkeypatch.setattr(window, "_quick_version", lambda p: pytest.fail("Steam owns this copy"))
+    window._poll_versions()
+    assert not seen
+    assert window._play_current("wuwa")
+
+
+def test_opted_in_background_check_still_discovers_predownloads(window, polling, monkeypatch):
+    modes = []
+    window.config.profiles["wuwa"]["auto_update"] = True
+    monkeypatch.setattr(window, "_start", lambda p, op, **kw: modes.append(kw["payload"]) or True)
+    assert window._maybe_start_check_update("wuwa")
+    assert modes == ["game_page"]

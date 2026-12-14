@@ -27,7 +27,7 @@ def _write_mount_tables(
     fstab_file.write_text(fstab, encoding="utf-8")
     mountinfo_file = tmp_path / "mountinfo"
     mountinfo_file.write_text(mountinfo, encoding="utf-8")
-    monkeypatch.setattr(storage, "FSTAB", fstab_file)
+    monkeypatch.setattr(storage, "FSTAB", fstab_file, raising=False)
     monkeypatch.setattr(storage, "MOUNTINFO", mountinfo_file)
     storage.clear_cache()
 
@@ -82,13 +82,13 @@ def test_atomic_home_allows_first_install(tmp_path, monkeypatch, folder):
         storage.require_path(target, kind="prefix")
     else:
         storage.guard_install(SimpleNamespace(install_dir=lambda: target))
-        assert not storage.is_unmounted_mountpoint(target)
+        assert storage.check_path(target) is None
 
 
 @pytest.mark.parametrize("mount_type", ["fstab", "autofs"])
 def test_own_folders_need_no_game_drive_but_removal_still_checks(tmp_path, monkeypatch, mount_type):
     """#2479: cache and data are created on demand, even with incomplete mount tables."""
-    from nadare.core import diskspace, paths, removal, storage
+    from nadare.core import diskspace, paths, storage
 
     _make_config(tmp_path, monkeypatch)
     drive = tmp_path / "disk"
@@ -105,9 +105,7 @@ def test_own_folders_need_no_game_drive_but_removal_still_checks(tmp_path, monke
     diskspace.check_files(paths.runners_dir(), 1)
     prefix = paths.profiles_dir() / "nikke/prefix"
     storage.require_path(prefix, kind="prefix")
-    assert not removal.tree_safety({}, "nikke", prefix)[0]
-    with pytest.raises(BackendError, match="drive is not mounted"):
-        diskspace.free_bytes(drive / "nadare-games" / "Game")
+    diskspace.free_bytes(drive / "nadare-games" / "Game")
 
 
 def test_storage_missing_dir_with_owned_record_returns_missing(tmp_path, monkeypatch):
@@ -129,10 +127,7 @@ def test_storage_missing_dir_with_owned_record_returns_missing(tmp_path, monkeyp
     problem = storage.check_profile_storage(
         profile_owned, install_dir=install_dir, prefix=prefix
     )
-    assert problem is not None
-    assert problem.reason == "missing_folder"
-    assert problem.path == install_dir
-    assert str(install_dir) in problem.message
+    assert problem is None  # Ownership alone predates installation.
 
     # With the record a finished install writes (no fstab, no owned_dirs)
     profile_installed = {
@@ -149,7 +144,7 @@ def test_storage_missing_dir_with_owned_record_returns_missing(tmp_path, monkeyp
     assert problem2.path == install_dir
 
 
-def test_storage_evidence_playtime_last_played_and_external_record(tmp_path, monkeypatch):
+def test_playtime_and_predownload_do_not_record_the_install_path(tmp_path, monkeypatch):
     from nadare.core import playtime, storage
 
     _make_config(tmp_path, monkeypatch)
@@ -157,23 +152,20 @@ def test_storage_evidence_playtime_last_played_and_external_record(tmp_path, mon
     missing = tmp_path / "gone" / "install"
     (tmp_path / "gone").mkdir(exist_ok=True)  # empty mount point (#2360)
 
-    # last_played counts as prior-install evidence
     p1 = storage.check_profile_storage(
         {"install_dir": str(missing), "last_played": "2026-11-01T12:00:00+00:00"},
         install_dir=missing,
     )
-    assert p1 is not None and p1.reason == "missing_folder"
+    assert p1 is None
 
-    # playtime record outside the game folder counts as prior-install evidence
     monkeypatch.setattr(playtime, "total", lambda name: 3600.0 if name == "played" else 0.0)
     p2 = storage.check_profile_storage(
         {"install_dir": str(missing)},
         install_dir=missing,
         profile_name="played",
     )
-    assert p2 is not None and p2.reason == "missing_folder"
+    assert p2 is None
 
-    # Version/install record held in profile data_dir counts as evidence
     data_dir = tmp_path / "profile_data"
     data_dir.mkdir()
     (data_dir / "predownload.json").write_text('{"version": "2.0"}', encoding="utf-8")
@@ -183,10 +175,10 @@ def test_storage_evidence_playtime_last_played_and_external_record(tmp_path, mon
         profile_name="fresh",
         data_dir=data_dir,
     )
-    assert p3 is not None and p3.reason == "missing_folder"
+    assert p3 is None
 
 
-def test_storage_empty_fstab_mountpoint_returns_unmounted(tmp_path, monkeypatch):
+def test_unrecorded_fstab_mountpoint_is_allowed(tmp_path, monkeypatch):
     from nadare.core import storage
 
     mount = tmp_path / "games_drive"
@@ -197,19 +189,8 @@ def test_storage_empty_fstab_mountpoint_returns_unmounted(tmp_path, monkeypatch)
         fstab=f"UUID=deadbeef {mount} ext4 defaults,nofail 0 2\n",
     )
     # Direct empty mount point
-    problem = storage.check_profile_storage({}, install_dir=mount)
-    assert problem is not None
-    assert problem.reason == "unmounted_drive"
-    assert problem.path == mount
-    assert problem.mount_point == mount
-
-    # Missing child under unmounted fstab mount point
-    child = mount / "Nadare" / "Game" / "install"
-    problem2 = storage.check_profile_storage({}, install_dir=child)
-    assert problem2 is not None
-    assert problem2.reason == "unmounted_drive"
-    assert problem2.path == child
-    assert problem2.mount_point == mount
+    assert storage.check_profile_storage({}, install_dir=mount) is None
+    assert storage.check_profile_storage({}, install_dir=mount / "Game") is None
 
 
 def test_storage_autofs_unmounted_never_calls_scandir(tmp_path, monkeypatch):
@@ -231,10 +212,10 @@ def test_storage_autofs_unmounted_never_calls_scandir(tmp_path, monkeypatch):
         raise AssertionError("scandir must never be called on an autofs mount point")
 
     monkeypatch.setattr(os, "scandir", boom)
-    problem = storage.check_profile_storage({}, install_dir=child)
+    profile = {"installed_paths": {"install_dir": str(child)}}
+    problem = storage.check_profile_storage(profile, install_dir=child)
     assert problem is not None
-    assert problem.reason == "unmounted_drive"
-    assert problem.mount_point == mount
+    assert problem.reason == "missing_folder"
 
 
 def test_storage_autofs_with_backing_mount_is_not_flagged(tmp_path, monkeypatch):
@@ -360,6 +341,7 @@ def test_direct_status_returns_error_when_install_dir_missing_or_empty(tmp_path,
         "wuwa_empty",
         backend="direct-wuwa",
         install_dir=str(empty_mount),
+        installed_paths={"install_dir": str(empty_mount)},
         prefix=str(prefix_dir),
     )
     backend_b = WuWaBackend(_ctx("wuwa_empty", cfg))
@@ -416,6 +398,7 @@ def test_other_backends_status_returns_error_on_missing_drive(tmp_path, monkeypa
         "w",
         backend="wine",
         install_dir=str(mount / "WineGame"),
+        installed_paths={"install_dir": str(mount / "WineGame")},
         exe_name="game.exe",
     )
     st_wine = WineBackend(_ctx("w", cfg)).status()
@@ -426,6 +409,7 @@ def test_other_backends_status_returns_error_on_missing_drive(tmp_path, monkeypa
         "s",
         backend="script",
         install_dir=str(mount / "ScriptGame"),
+        installed_paths={"install_dir": str(mount / "ScriptGame")},
         launch_exe="run.sh",
     )
     st_script = ScriptBackend(_ctx("s", cfg)).status()
@@ -433,12 +417,14 @@ def test_other_backends_status_returns_error_on_missing_drive(tmp_path, monkeypa
 
     # CZN backend
     cfg.add_profile("czn", backend="stove-czn", prefix=str(mount / "CZN" / "prefix"))
+    cfg.profiles["czn"]["installed_paths"] = {"prefix": cfg.profiles["czn"]["prefix"]}
     st_czn = CznBackend(_ctx("czn", cfg)).status()
     assert st_czn.state == "error" and st_czn.data.get("storage_missing") is True
 
 
     # Native osu backend
     cfg.add_profile("osu", backend="native-osu", install_dir=str(mount / "osu"))
+    cfg.profiles["osu"]["installed_paths"] = {"install_dir": cfg.profiles["osu"]["install_dir"]}
     st_osu = OsuBackend(_ctx("osu", cfg)).status()
     assert st_osu.state == "error" and st_osu.data.get("storage_missing") is True
 
@@ -463,6 +449,7 @@ def test_repair_refuses_empty_mountpoint_no_download(tmp_path, monkeypatch):
         "wuwa",
         backend="direct-wuwa",
         install_dir=str(empty_mount),
+        installed_paths={"install_dir": str(empty_mount)},
         prefix=str(prefix_dir),
     )
     backend = WuWaBackend(_ctx("wuwa", cfg))
@@ -494,6 +481,7 @@ def test_install_and_ensure_prefix_refuse_missing_drive(tmp_path, monkeypatch):
         backend="direct-wuwa",
         install_dir=str(install_dir),
         prefix=str(prefix_dir),
+        installed_paths={"install_dir": str(install_dir), "prefix": str(prefix_dir)},
     )
     backend = WuWaBackend(_ctx("wuwa", cfg))
     synced = []
@@ -577,7 +565,9 @@ def test_externalops_refuses_missing_prefix_or_empty_mountpoint(tmp_path, monkey
             prepared.append(True)
 
     # Case (b): empty mount point
-    b1 = FakeBackend(empty_mount, tmp_path / "ok_pfx", {"install_dir": str(empty_mount)})
+    b1 = FakeBackend(
+        empty_mount, tmp_path / "ok_pfx", {"installed_paths": {"install_dir": str(empty_mount)}}
+    )
     with pytest.raises(BackendError) as exc1:
         externalops.run(b1, externalpatch.CPDD_EN.id, consent=True)
     assert not prepared
@@ -619,6 +609,7 @@ def test_removal_tree_safety_refuses_unmounted_fstab_mountpoint(tmp_path, monkey
         fstab=f"UUID=abcd {mount} ext4 defaults 0 2\n",
     )
     profiles = {"g": {"install_dir": str(mount), "owned_trees": ["install_dir"]}}
+    profiles["g"]["installed_paths"] = {"install_dir": str(mount)}
     safe, reason = removal.tree_safety(profiles, "g", mount)
     assert safe is False
     assert "mount" in reason.lower() or "drive" in reason.lower()
@@ -640,6 +631,7 @@ def test_removal_on_missing_drive_keeps_profile(tmp_path, monkeypatch):
         "wuwa",
         backend="direct-wuwa",
         install_dir=str(missing_install),
+        installed_paths={"install_dir": str(missing_install)},
         prefix=str(mounted_prefix),
         installed_prefix=str(mounted_prefix),
         owned_trees=["install_dir", "prefix"],
@@ -688,7 +680,10 @@ def test_diskspace_check_on_missing_drive_refuses_instead_of_measuring_root(
     monkeypatch.setattr(os, "statvfs", spy_statvfs)
 
     with pytest.raises(BackendError) as exc_info:
-        diskspace.check_space(target, 1024 * 1024)
+        diskspace.install_space(SimpleNamespace(
+            ctx=SimpleNamespace(profile={"installed_paths": {"install_dir": str(target)}}),
+            install_dir=lambda: target,
+        ))
     assert not statvfs_calls
     assert str(target) in str(exc_info.value)
 
@@ -741,7 +736,7 @@ def test_gui_game_view_storage_missing_blocks_install_and_offers_refresh(tmp_pat
     )
     status = Status(
         state="error",
-        message="Game folder is not available (/mnt/games/WuWa): its drive is not mounted.",
+        message="Folder missing: connect the drive, or Reinstall (/mnt/games/WuWa).",
         data={
             "storage_missing": True,
             "missing_path": "/mnt/games/WuWa",
@@ -753,7 +748,7 @@ def test_gui_game_view_storage_missing_blocks_install_and_offers_refresh(tmp_pat
     )
     view.set_status(status)
 
-    assert view.badge.text() == "DRIVE MISSING"
+    assert view.badge.text() == "FOLDER MISSING"
     assert view.badge.property("state") == "warn"
     assert view.primary.text() == "REFRESH"
     assert view.primary.isEnabled()
@@ -794,6 +789,7 @@ def test_patchops_and_update_and_remake_prefix_refuse_missing_drive(tmp_path, mo
         "wuwa",
         backend="direct-wuwa",
         install_dir=str(empty_mount),
+        installed_paths={"install_dir": str(empty_mount)},
         prefix=str(prefix_dir),
     )
     backend = WuWaBackend(_ctx("wuwa", cfg))
@@ -810,6 +806,7 @@ def test_patchops_and_update_and_remake_prefix_refuse_missing_drive(tmp_path, mo
         backend="direct-wuwa",
         install_dir=str(tmp_path / "ok_install"),
         prefix=str(missing_pfx),
+        installed_paths={"prefix": str(missing_pfx)},
     )
     (tmp_path / "ok_install").mkdir()
     (tmp_path / "ok_install" / "Wuthering Waves.exe").write_bytes(b"MZ")
@@ -826,7 +823,9 @@ def test_patchops_and_update_and_remake_prefix_refuse_missing_drive(tmp_path, mo
         kind=fake_kind,
         install_dir=lambda: empty_mount,
         prefix=lambda: prefix_dir,
-        ctx=SimpleNamespace(profile={"install_dir": str(empty_mount)}, name="p"),
+        ctx=SimpleNamespace(
+            profile={"installed_paths": {"install_dir": str(empty_mount)}}, name="p"
+        ),
     )
     with pytest.raises(BackendError) as exc_p:
         patchops.remove(fake_backend, spec.id)
@@ -850,6 +849,7 @@ def test_removal_allow_missing_storage_removes_profile_but_never_mountpoint(
         "wuwa",
         backend="direct-wuwa",
         install_dir=str(empty_mount),
+        installed_paths={"install_dir": str(empty_mount)},
         owned_trees=["install_dir"],
         owned_paths={"install_dir": str(empty_mount.resolve())},
     )
@@ -939,4 +939,42 @@ def test_home_on_sampled_mounts_2479(tmp_path, monkeypatch, layout):
         # Simulate unplugging just the data drive, leaving its empty mount point.
         unplugged = "\n".join(line for line in mounts.splitlines() if str(drive) not in line)
         _write_mount_tables(tmp_path, monkeypatch, fstab=fstab, mountinfo=unplugged)
-        assert storage.check_path(drive).reason == "unmounted_drive"
+        assert storage.check_path(drive) is None
+        profile = {"installed_paths": {"install_dir": str(drive)}}
+        assert storage.check_profile_storage(profile, install_dir=drive).reason == "missing_folder"
+
+
+@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize("sandbox", [False, True])
+def test_only_recorded_folders_block_reinstall_2482(tmp_path, monkeypatch, empty, sandbox):
+    from nadare.core import storage
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    if sandbox:
+        monkeypatch.setenv("FLATPAK_ID", "test.nadare")
+    monkeypatch.setattr(storage.flatpakfs, "unreachable_reason", lambda path: None)
+    game = tmp_path / "Games" / "Game"
+    game.parent.mkdir()
+    if empty:
+        game.mkdir()
+    _write_mount_tables(tmp_path, monkeypatch, fstab=f"UUID=x {game} ext4 defaults 0 2")
+    profile = {"owned_paths": {"install_dir": str(game)}}
+    assert storage.check_profile_storage(profile, install_dir=game) is None
+    profile["installed_paths"] = {"install_dir": str(game)}
+    problem = storage.check_profile_storage(profile, install_dir=game)
+    assert problem.reason == "missing_folder"
+    assert "Folder missing: connect the drive, or Reinstall" in problem.message
+    storage.mark_removed_here(profile, game)
+    assert storage.check_profile_storage(profile, install_dir=game) is None
+    assert not profile.get("installed_paths")
+    profile["installed_paths"] = {"install_dir": str(game)}
+    assert storage.check_profile_storage(profile, install_dir=game) is not None
+
+
+def test_removal_checks_recorded_default_folders(tmp_path, monkeypatch):
+    from nadare.core import removal
+
+    cfg = _make_config(tmp_path, monkeypatch)
+    missing = tmp_path / "Nadare" / "game"
+    cfg.add_profile("p", backend="direct-wuwa", installed_paths={"install_dir": str(missing)})
+    assert str(missing) in (removal._storage_problem(cfg, "p") or "")

@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import gamefinder, gameversion, libraries, steamowned, steamstore
+from .directkinds import HELD_BACK_KINDS
 from .libraries import Candidate, GameSpec
 
 # Allow e.g. Heroic/Prefixes/Game/pfx, then Program Files/Publisher/Game inside drive_c.
@@ -91,7 +92,10 @@ def _guess(
 
 
 def find(config, root: Path, specs: Iterable[GameSpec]) -> list[Candidate]:
-    usable = [spec for spec in specs if libraries._catalog_kind(spec.kind) and spec.exes]
+    usable = [
+        spec for spec in specs
+        if spec.kind not in HELD_BACK_KINDS and libraries._catalog_kind(spec.kind) and spec.exes
+    ]
     used = libraries._used_folders(config.profiles)
     installed = steamstore.installed_kinds(config.profiles)
     bases = libraries._game_bases(root)

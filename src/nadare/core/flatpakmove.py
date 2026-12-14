@@ -22,6 +22,7 @@ import copy
 import json
 import logging
 import os
+import shlex
 import subprocess
 import time
 from collections.abc import Callable
@@ -29,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from . import atomicfile, location, paths, process, relocate, runlock, sandbox
-from .flatpakfs import APP_ID
+from .flatpakfs import APP_ID, granted_path
 
 log = logging.getLogger(__name__)
 
@@ -274,11 +275,11 @@ def _unreachable(config_data: dict[str, Any], home: Path) -> list[str]:
             if not value:
                 continue
             path = Path(os.path.expanduser(value))
-            if not any(path == r or r in path.parents for r in roots):
+            if not granted_path(path, roots, home):
                 title = profile.get("title") or name
                 notes.append(
                     f"{title} lives in {path}, which the Flatpak cannot see. Allow it with: "
-                    f"flatpak override --user --filesystem={path} {APP_ID}"
+                    f"flatpak override --user --filesystem={shlex.quote(str(path))} {APP_ID}"
                 )
                 break
     return notes

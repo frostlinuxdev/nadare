@@ -30,7 +30,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import process
+from . import flatpakgl, process
 from .config import as_bool
 
 log = logging.getLogger(__name__)
@@ -170,6 +170,7 @@ def fetch_runtime(
             "GAMEID": "umu-default",
         }
     )
+    flatpakgl.apply_pressure_vessel_arch(env)
     if emit is not None:
         from .events import Event
 

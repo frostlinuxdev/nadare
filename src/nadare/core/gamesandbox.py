@@ -34,6 +34,7 @@ from . import (
     diewithparent,
     fstype,
     hostlibs,
+    launchenv,
     linkrelay,
     paths,
     prefixguard,
@@ -973,7 +974,8 @@ def wrap(
     checked and its flags go after Nadare's own; with none, the command line is unchanged.
     A refused entry is logged and also given to ``on_refused`` (the game's log panel).
     """
-    real_home = Path(home or Path.home()).resolve()
+    written_home = Path(home or Path.home()).absolute()
+    real_home = written_home.resolve()
     home_mask = (
         ["--bind", str(scratch_home), str(real_home)]
         if scratch_home is not None
@@ -1009,10 +1011,13 @@ def wrap(
         # Without an address GIO can rediscover the host bus via X11 (dbus-launch).
         # pressure-vessel would then require a missing /tmp/dbus-* socket (#2480).
         flags += ["--setenv", "DBUS_SESSION_BUS_ADDRESS", "disabled:"]
+    # System links survive (Atomic /home and /mnt). Personal links below them do not.
+    roots = {written_home: real_home, Path("/home"): Path("/home").resolve()}
     hidden: list[str] = []
     for mount in _HIDDEN_MOUNTS:
         # bwrap cannot mount on a symlink (/mnt -> var/mnt on Bazzite): use the target.
         target = str(Path(mount).resolve())
+        roots[Path(mount)] = Path(target)
         if Path(target).is_dir() and target not in hidden:
             hidden.append(target)
             disk_dir = scratch_mounts.get(target) if scratch_mounts else None
@@ -1068,6 +1073,13 @@ def wrap(
         if not raw:
             return
         written = Path(os.path.abspath(Path(raw).expanduser()))
+        # The deepest root wins: /home also holds the home folder, and in tests a fake /mnt.
+        deepest_first = sorted(roots.items(), key=lambda kv: len(kv[0].parts), reverse=True)
+        for root, resolved_root in deepest_first:
+            # A link below another mask (e.g. a home link under /mnt) disappears too.
+            if written.is_relative_to(root) and not any(_inside(root, h) for h in hidden_roots):
+                written = resolved_root / written.relative_to(root)
+                break
         target = _existing(raw)
         if target is None or written == target:
             return
@@ -1181,6 +1193,8 @@ def wrap(
     if cache_why:
         log.warning("Sandbox: not binding the cache folder %s: %s", cache, cache_why)
     bind(cache_target)
+    if cache_target is not None:
+        alias(cache)
     # The program being started may itself live in a hidden folder (umu-run or a wine build in
     # ~/.local/bin, or anything under the private /tmp): bind it back or bwrap cannot start it.
     programs = argv[:1]
@@ -1235,18 +1249,21 @@ def wrap(
         flags.extend(["--bind", str(link_pipe), str(real_home / linkrelay.PIPE_RELATIVE)])
 
     # X11 needs its authority file, which usually sits in the home or the runtime folder.
-    xauthority, xauthority_why = _bind_target(env.get("XAUTHORITY"), real_home, regular=True)
+    authority = env.get("XAUTHORITY")
+    if not authority and env.get("DISPLAY"):
+        authority = str(real_home / ".Xauthority")
+    xauthority, xauthority_why = _bind_target(authority, real_home, regular=True)
     if xauthority_why:
-        log.warning("Sandbox: not binding XAUTHORITY %s: %s", env.get("XAUTHORITY"), xauthority_why)
+        log.warning("Sandbox: not binding XAUTHORITY %s: %s", authority, xauthority_why)
     bind(xauthority, read_only=True)
     # XAUTHORITY is often a link in /tmp to a file in the runtime folder. The private /tmp
     # hides the link, and `bind` above only put the target back: bind it at the path the
     # game was told, too.
-    alias(env.get("XAUTHORITY"), read_only=True)
+    alias(authority, read_only=True)
 
-    # Files Nadare downloaded itself (the installer): visible inside the hidden home, never
+    # Downloaded installers and Steam overlay libraries are visible but never
     # writable by the program that runs them.
-    for path in read_only:
+    for path in (*read_only, *launchenv.steam_overlay_files(env)):
         target = _existing(path)
         if target is not None:
             flags.extend(["--ro-bind", str(target), str(target)])
@@ -1254,7 +1271,7 @@ def wrap(
             alias(path, read_only=True)
 
     # The game's own path tables (#1955), each entry checked; a refused one is left out.
-    checked_paths = sandboxpaths.check_all(list(user_paths), home=real_home, env=env)
+    checked_paths = sandboxpaths.check_all(list(user_paths), home=written_home, env=env)
     writable = [real_home, *(p for p in (resolved_prefix, resolved["game folder"]) if p)]
     writable += [c.place for c in checked_paths if c.ok and c.entry.kind in ("tmpfs", "bind")]
     for checked in checked_paths:
@@ -1443,6 +1460,8 @@ def wrap_flatpak(
 
     wrapped_env = {k: v for k, v in env.items() if k not in _HIDDEN_ENV}
     wrapped_env.pop("XDG_RUNTIME_DIR", None)
+    wrapped_env["TMPDIR"] = "/tmp"
+    read_only = (*read_only, *launchenv.steam_overlay_files(env))
 
     flags: list[str] = [
         "--sandbox",
@@ -1521,7 +1540,7 @@ def wrap_flatpak(
 
     # Flatpak exposes the target of a path reached through a symlink (~/Games -> another drive),
     # never the symlink path itself (measured), so the game is told the target paths.
-    moved = _moved_paths((prefix, install_dir, runner_dir, *read_only))
+    moved = _moved_paths((prefix, install_dir, runner_dir, cache, *read_only))
     argv = [_to_real(part, moved) for part in argv]
     wrapped_env = {key: _to_real(value, moved) for key, value in wrapped_env.items()}
 
