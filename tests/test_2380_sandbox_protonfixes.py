@@ -35,20 +35,18 @@ def test_a_direct_proton_run_becomes_waitforexitandrun():
     assert argv == [PROTON, "waitforexitandrun", "game.exe", "-x"]
 
 
-def test_no_game_id_keeps_proton_run():
-    """Without UMU_ID, protonfixes takes the last number in STEAM_COMPAT_DATA_PATH as the
-    game id: a prefix path with no digit stops Proton with an IndexError, one with a digit
-    picks some other game's fix. ``proton run`` skips protonfixes, as before #2380."""
-    env: dict[str, str] = {}
+def test_no_game_id_uses_default_even_with_digits_in_prefix():
+    env = {"STEAM_COMPAT_DATA_PATH": "/Games/Reverse 1999/prefix"}
     argv = protoncmd.as_game([PROTON, "run", "game.exe", "-x"], env)
-    assert argv == [PROTON, "run", "game.exe", "-x"]
-    assert "UMU_ID" not in env
+    assert argv == [PROTON, "waitforexitandrun", "game.exe", "-x"]
+    assert env["UMU_ID"] == "umu-default"
 
 
 @pytest.mark.parametrize("env", [{"GAMEID": ""}, {"UMU_ID": "  "}, {"GAMEID": " ", "UMU_ID": ""}])
 def test_a_blank_game_id_counts_as_none(env):
-    argv = protoncmd.as_game([PROTON, "run", "game.exe"], dict(env))
-    assert argv == [PROTON, "run", "game.exe"]
+    argv = protoncmd.as_game([PROTON, "run", "game.exe"], env)
+    assert argv == [PROTON, "waitforexitandrun", "game.exe"]
+    assert env["UMU_ID"] == "umu-default"
 
 
 def test_an_explicit_umu_id_alone_is_enough():
@@ -91,10 +89,10 @@ def test_an_explicit_umu_id_wins():
     assert env["UMU_ID"] == "umu-custom"
 
 
-def test_no_game_id_sends_no_umu_id():
+def test_no_game_id_defaults_umu_id():
     env: dict[str, str] = {}
     protoncmd.as_game([PROTON, "run", "game.exe"], env)
-    assert "UMU_ID" not in env
+    assert env["UMU_ID"] == "umu-default"
 
 
 def test_the_umu_path_gets_no_umu_id_from_here():
@@ -192,7 +190,7 @@ def test_stops_taskkill_runs_with_proton_run_not_the_games_verb(tmp_path, monkey
 # ---- a game with no game id (Mongil) ----------------------------------------------------------
 
 
-def test_sandboxed_play_of_a_game_without_an_id_keeps_proton_run(tmp_path, monkeypatch, flatpak):
+def test_sandboxed_mongil_uses_default_id(tmp_path, monkeypatch, flatpak):
     """Mongil has no umu id: its prefix path has no digit, so protonfixes would stop Proton."""
     from nadare.backends.direct import MongilBackend
 
@@ -206,5 +204,26 @@ def test_sandboxed_play_of_a_game_without_an_id_keeps_proton_run(tmp_path, monke
     argv, env = backend._prefix_command(["STARDIVE.exe"], sandboxed=True)
     argv = protoncmd.as_game(argv, env)
     at = argv.index(str(runner / "proton"))
-    assert argv[at + 1] == "run"
-    assert "UMU_ID" not in env
+    assert argv[at + 1] == "waitforexitandrun"
+    assert env["UMU_ID"] == "umu-default"
+
+
+@pytest.mark.parametrize("packaged", [False, True])
+@pytest.mark.parametrize("secure", [False, True])
+def test_genshin_game_env_2472(tmp_path, monkeypatch, flatpak, packaged, secure):
+    from nadare.backends.direct_games import GenshinBackend
+
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: packaged)
+    monkeypatch.setattr(protoncmd, "refuse_if_userns_blocked", lambda: None)
+    runner = tmp_path / "runner"
+    write_exe(runner / "proton")
+    backend = GenshinBackend(make_context(tmp_path, "direct-genshin"))
+    monkeypatch.setattr(backend, "resolve_runner", lambda: (runner, "proton"))
+    argv, env = backend._prefix_command(["GenshinImpact.exe"], sandboxed=secure)
+    argv = protoncmd.as_game(argv, env)
+    if packaged and secure:
+        assert argv[1] == "waitforexitandrun"
+        assert env["UMU_ID"] == "umu-default"
+    else:
+        assert argv[0] == "/managed/umu-run"
+        assert "UMU_ID" not in env

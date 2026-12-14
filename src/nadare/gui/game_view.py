@@ -1181,7 +1181,8 @@ class GameView(
         summary = page_summary(self._notice_kind)
         foldable = bool(summary) and summary != text.strip()
         status = getattr(self, "_status", None)
-        installed = status is not None and status.state != "not_installed"
+        interrupted = status is not None and (status.data or {}).get("update_interrupted")
+        installed = status is not None and (status.state != "not_installed" or interrupted)
         whole = not foldable or (
             self._notice_open if self._notice_open is not None else not installed
         )
@@ -1191,7 +1192,9 @@ class GameView(
         elif whole:
             body = f"{html.escape(text)} {self._notice_link('nadare:less', 'Show less')} · {link}"
         else:
-            more = self._notice_link("nadare:more", "How this game runs")
+            more = self._notice_link(
+                "nadare:more", i18n.tr("Show more") if interrupted else "How this game runs"
+            )
             body = f"{html.escape(summary)} {more} · {link}"
         self.notice_label.setText(body)
         self.notice_label.setVisible(True)

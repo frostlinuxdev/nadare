@@ -522,11 +522,15 @@ class CznBackend(
             return
         if not isinstance(latest, int) or latest <= 0:
             return
+        # STOVE probes can miss just the newer files when the network drops.
+        if cached and latest < cached[0]:
+            return
         path = self._published_cache_path()
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         try:
             tmp.write_text(json.dumps({"version": latest, "checked_at": time.time()}), "utf-8")
             os.replace(tmp, path)
+            self.ctx.published_at = time.time()
         except OSError as exc:
             with contextlib.suppress(OSError):
                 tmp.unlink()

@@ -133,6 +133,7 @@ def proton_argv(
             emit(Event("step", umu.prefix_hint(kept)))
         # Locales the runtime would compile on every launch, kept once (~2 s a Play).
         env.update(pvlocales.prepare(env, paths.cache_dir() / "sandbox-cache"))
+        flatpakgl.apply_pressure_vessel_arch(env)
         return umu.run_argv(umu_run, args)
     # Only inside the Flatpak (its Sandbox, or umu unavailable there): run the Proton tree
     # directly with the runtime's pinned libraries.
@@ -280,17 +281,13 @@ def as_game(argv: list[str], env: dict[str, str]) -> list[str]:
     needs winetricks may still fail under WoW64 (winetricks unsets WINEARCH); protonfixes
     logs that and the game starts anyway. Every other command comes back unchanged.
 
-    A game with no id keeps ``run``: protonfixes would then take the last number in
-    ``STEAM_COMPAT_DATA_PATH`` as the id, and stop Proton with an IndexError when the prefix
-    path has no digit (Mongil) or pick another game's fix when it has one.
+    Use umu's default for missing IDs (#2472) so protonfixes can match the executable
+    without trying to extract a Steam app ID from a prefix folder name.
     """
     if len(argv) < 2 or Path(argv[0]).name != "proton" or argv[1] != "run":
         return argv
     game_id = (env.get("UMU_ID") or "").strip() or (env.get("GAMEID") or "").strip()
-    if not game_id:
-        return argv
-    if not (env.get("UMU_ID") or "").strip():
-        env["UMU_ID"] = game_id
+    env["UMU_ID"] = game_id or "umu-default"
     return [argv[0], "waitforexitandrun", *argv[2:]]
 
 

@@ -216,3 +216,63 @@ def test_failed_launch_does_not_report_played(backend, monkeypatch):
     with pytest.raises(BackendError, match="executable not found"):
         winegame.WineGameBackend.launch(backend)
     assert not any(event.kind == "game_running" for event in events)
+
+
+@pytest.mark.parametrize("still_running", [False, True])
+def test_mongil_ends_only_its_leftover_helpers(tmp_path, monkeypatch, still_running):
+    from nadare.backends.direct_games import MongilBackend
+    from nadare.core import process
+
+    game = MongilBackend(make_context(tmp_path, MongilBackend.kind))
+    write_exe(game.direct_target())
+    now = [0]
+    events, signals = [], []
+    game.ctx.emit = events.append
+    prefix = str(game.prefix() / "pfx")
+    helpers = ["EpicWebHelper.exe", "UnrealCEFSubProcess.exe",
+               "CefSharp.BrowserSubprocess.exe", "QtWebEngineProcess.exe"]
+    records = [
+        process.ProcessRecord(i, [name], {"WINEPREFIX": prefix}, "42")
+        for i, name in enumerate([*helpers, "launcher.exe", "wineserver"], 100)
+    ]
+    records.extend([
+        process.ProcessRecord(200, [helpers[0]], {"WINEPREFIX": "/elsewhere"}, "42"),
+        process.ProcessRecord(201, [helpers[0]], {}, "42"),
+        process.ProcessRecord(202, ["launcher.exe", helpers[0]], {"WINEPREFIX": prefix}, "42"),
+    ])
+    monkeypatch.setattr(process.ProcessScanRound, "records", lambda self: tuple(records))
+    monkeypatch.setattr(process, "_pid_starttime", lambda pid: "42")
+    monkeypatch.setattr(launching.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(launching, "scan_pids",
+                        lambda q: [99] if still_running or now[0] == 1 else [])
+    monkeypatch.setattr(launching.wine.os, "kill", lambda pid, sig: signals.append((now[0], pid)))
+    monkeypatch.setattr(game, "stop", lambda: pytest.fail("prefix stop"))
+
+    class Done:
+        def wait(self, interval):
+            now[0] += 1
+            return now[0] > 6
+
+    game._watch_game_process(Done(), threading.Event())
+    assert signals == ([] if still_running else [(5, pid) for pid in range(100, 104)])
+    assert not game.ctx.cancel.cancelled
+    if not still_running:
+        assert all(any(name in e.message for e in events) for name in helpers)
+
+
+def test_cli_writes_game_launch_log(tmp_path, monkeypatch):
+    from nadare import app
+    from nadare.core import paths
+
+    monkeypatch.setattr(paths, "logs_dir", lambda: tmp_path)
+    monkeypatch.setattr(app, "_resolve_profile", lambda *a: "mongil")
+
+    def run(args, config, name, cancel, printer):
+        printer(Event("log", "Ended EpicWebHelper.exe"))
+        return 0
+
+    monkeypatch.setattr(app, "_run_backend_command", run)
+    assert app.run_cli(["launch", "-p", "mongil", "--quiet"]) == 0
+    log, = (tmp_path / "mongil").glob("*.log")
+    assert "Ended EpicWebHelper.exe" in log.read_text()
+    assert not log.stat().st_mode & 0o077

@@ -853,6 +853,25 @@ def _read_shortcuts_file(path: Path) -> list[dict[str, Any]]:
         ) from exc
 
 
+def _write_shortcuts(path: Path, entries: list[dict[str, Any]]) -> None:
+    if path.exists():
+        original = _read_vdf(path)
+        first = path.with_name(path.name + ".nadare-bak")
+        if not first.exists():
+            _atomic_write_bytes(first, original, 0o644)
+        _atomic_write_bytes(path.with_name(path.name + ".nadare-prev"), original, 0o644)
+    _atomic_write_bytes(path, vdf_dumps(entries), 0o644)
+
+
+def _steam_target(argv: list[str]) -> tuple[str, str]:
+    program = str(argv[0])
+    if program == "flatpak":
+        if _host_exists("/usr/bin/flatpak"):
+            program = "/usr/bin/flatpak"
+        return _steam_quote(program), _steam_quote(str(_host_home()))
+    return _steam_quote(program), os.path.dirname(program) or "."
+
+
 def add_steam_shortcut(
     shortcuts_vdf: str | os.PathLike[str],
     profile: str,
@@ -878,8 +897,7 @@ def add_steam_shortcut(
     with config_lock(path):
         existing = _read_shortcuts_file(path)
         launch_options = _steam_launch_options(profile, argv)
-        exe = _steam_quote(str(argv[0]))
-        start_dir = os.path.dirname(str(argv[0])) or "."
+        exe, start_dir = _steam_target(argv)
         plain_title = _plain_vdf_text(profile_display(profile, {"title": title}, profiles))
         for entry in existing:
             # The profile in LaunchOptions plus Nadare's tag is the identity, not the title:
@@ -905,10 +923,7 @@ def add_steam_shortcut(
             entry["Exe"], entry["StartDir"] = exe, start_dir
             if icon:
                 entry["icon"] = icon
-            backup = path.with_name(path.name + ".nadare-bak")
-            if not backup.exists():
-                _atomic_write_bytes(backup, path.read_bytes(), 0o644)
-            _atomic_write_bytes(path, vdf_dumps(existing), 0o644)
+            _write_shortcuts(path, existing)
             _write_grid_art(path, profile, appid, profiles)
             return True
         appid = steamgrid.shortcut_appid(exe, plain_title)
@@ -931,10 +946,7 @@ def add_steam_shortcut(
             "tags": {"0": STEAM_TAG},
         }
         existing.append(record)
-        backup = path.with_name(path.name + ".nadare-bak")
-        if path.exists() and not backup.exists():
-            _atomic_write_bytes(backup, path.read_bytes(), 0o644)
-        _atomic_write_bytes(path, vdf_dumps(existing), 0o644)
+        _write_shortcuts(path, existing)
         _write_grid_art(path, profile, appid, profiles)
         return True
 
@@ -957,10 +969,7 @@ def remove_steam_shortcut(shortcuts_vdf: str | os.PathLike[str], profile: str) -
                 f"Steam is running, so the Steam shortcut in {path} was not removed: close Steam "
                 "and remove it again."
             )
-        backup = path.with_name(path.name + ".nadare-bak")
-        if not backup.exists():
-            _atomic_write_bytes(backup, path.read_bytes(), 0o644)
-        _atomic_write_bytes(path, vdf_dumps(kept), 0o644)
+        _write_shortcuts(path, kept)
         for entry in removed:
             steamgrid.remove_grid(path, _grid_appid(entry))
         return True
@@ -1029,7 +1038,8 @@ def refresh_steam_shortcuts(
     With ``argv`` (how Nadare starts now), a shortcut of Nadare's that still points at an older
     path is repaired too. ``orphans_only`` (the automatic run at start) only drops entries whose
     game is gone and changes nothing else (#1031). With ``repair_stale`` and ``argv`` it also
-    points a shortcut whose program no longer exists at ``argv`` (#1876); a working one stays.
+    points a shortcut whose program no longer exists at ``argv`` (#1876) and upgrades
+    legacy Flatpak entries when running in Flatpak.
 
     Files that cannot be read or written are reported in ``warnings`` and left
     untouched, as is every file while Steam is running.
@@ -1042,7 +1052,9 @@ def refresh_steam_shortcuts(
     warnings: list[str] = []
     # Never swap one broken path for another; asked once, as in the Flatpak it is a host call.
     can_repair = bool(repair_stale and argv and not _program_missing(str(argv[0])))
-    for path in find_steam_shortcut_files():
+    files = find_steam_shortcut_files()
+    target = _steam_target(argv) if files and argv and (can_repair or not orphans_only) else None
+    for path in files:
         with config_lock(path):
             try:
                 existing = vdf_loads(_read_vdf(path), strict=True)
@@ -1065,8 +1077,13 @@ def refresh_steam_shortcuts(
                     continue
                 old_ids.append((_pin_appid(entry), entry, profile))
                 if orphans_only:
-                    if can_repair and _program_missing(_steam_exe(entry)):
-                        _point_at(entry, profile, argv)
+                    program = _steam_exe(entry)
+                    old_flatpak = (
+                        argv and argv[0] == program == "flatpak"
+                        and (entry.get("Exe"), entry.get("StartDir")) != target
+                    )
+                    if can_repair and target and (old_flatpak or _program_missing(program)):
+                        _point_at(entry, profile, argv, target)
                         changed = True
                     kept.append(entry)
                     continue
@@ -1076,15 +1093,11 @@ def refresh_steam_shortcuts(
                 if entry.get("AppName") != title:
                     entry["AppName"] = title
                     changed = True
-                if argv:
-                    exe, start_dir = (
-                        _steam_quote(str(argv[0])),
-                        os.path.dirname(str(argv[0])) or ".",
-                    )
-                    if entry.get("Exe") != exe or entry.get("StartDir") != start_dir:
+                if argv and target:
+                    if (entry.get("Exe"), entry.get("StartDir")) != target:
                         # The options carry argv[1:] ("-m nadare", "run <app id>"): a new
                         # program with the old options would not start Nadare (#1876).
-                        _point_at(entry, profile, argv)
+                        _point_at(entry, profile, argv, target)
                         changed = True
                 kept.append(entry)
             if not changed:
@@ -1092,12 +1105,9 @@ def refresh_steam_shortcuts(
             if steam_running():
                 warnings.append(f"Steam is running; close it to refresh {path}")
                 continue
-            backup = path.with_name(path.name + ".nadare-bak")
             try:
-                if not backup.exists():
-                    _atomic_write_bytes(backup, path.read_bytes(), 0o644)
-                _atomic_write_bytes(path, vdf_dumps(kept), 0o644)
-            except OSError as exc:
+                _write_shortcuts(path, kept)
+            except (OSError, ShortcutError) as exc:
                 warnings.append(f"could not refresh {path}: {exc}")
                 continue
             updated.append(path)
@@ -1150,10 +1160,11 @@ def _steam_exe(entry: Mapping[str, Any]) -> str | None:
     return exe or None
 
 
-def _point_at(entry: dict[str, Any], profile: str, argv: list[str]) -> None:
+def _point_at(
+    entry: dict[str, Any], profile: str, argv: list[str], target: tuple[str, str]
+) -> None:
     """Make a Steam entry start ``profile`` with ``argv`` (program, folder and options)."""
-    entry["Exe"] = _steam_quote(str(argv[0]))
-    entry["StartDir"] = os.path.dirname(str(argv[0])) or "."
+    entry["Exe"], entry["StartDir"] = target
     entry["LaunchOptions"] = _steam_launch_options(profile, argv)
 
 
@@ -1184,7 +1195,12 @@ def find_steam_shortcut_files() -> list[Path]:
         except OSError:
             # One unreadable account folder must not hide the readable ones.
             continue
+        has_account = any(
+            d.name.isdecimal() and d.name != "0" and os.path.isdir(d) for d in userdirs
+        )
         for userdir in userdirs:
+            if userdir.name == "0" and has_account:
+                continue
             try:
                 candidate = userdir / "config" / "shortcuts.vdf"
                 if not candidate.parent.is_dir():

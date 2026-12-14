@@ -59,7 +59,8 @@ class AutoUpdateMixin:
 
     def _auto_playing(self) -> bool:
         return bool(
-            getattr(self, "_launch_sheet", None)
+            getattr(self, "_checking_play", False)
+            or getattr(self, "_launch_sheet", None)
             or self.controller.launching_profiles()
             or "launch" in getattr(self, "_busy", {}).values()
             or any(
@@ -72,12 +73,13 @@ class AutoUpdateMixin:
         """Reuse the tray timer and the shared process scan for shortcut launches (#2375)."""
         if self._auto_exiting():
             return
-        profiles = self.config.profiles_copy()
+        profiles = self.config.profiles
         active = self._auto_updating() | self._auto_predownloading()
-        if not active and not self._auto_predownload_paused() and not any(
-            autoupdate.enabled(data) for data in profiles.values()
+        if not active and not self._auto_predownload_paused() and not self.config.data.get(
+            "check_updates", True
         ):
             return
+        self._poll_versions()
         if active or self._auto_predownload_paused() or self._auto_playing():
             self._auto_update_resume_after_play()
             for name in profiles:
@@ -86,18 +88,20 @@ class AutoUpdateMixin:
                 if name not in self._probe_active and name not in self._probe_queue:
                     self._probe_queue.append(name)
             self._pump_probes()
+
+    def _poll_versions(self) -> None:
+        """Start at most one eligible game per timer tick, including while hidden."""
+        if (self._auto_exiting() or time.time() < self._next_version_check
+                or not self.config.data.get("check_updates", True)
+                or self._checking_play or self._auto_playing()):
             return
-        if not self.config.data.get("check_updates", True):
-            return
-        for name, data in profiles.items():
-            if (
-                autoupdate.enabled(data)
-                and not self.controller.is_busy(name)
-                and not self.controller.paused_operation(name)
-                and not self.predownloads.is_busy(name)
-                and time.monotonic() >= self._auto_update_held_until().get(name, 0)
-            ):
-                self._maybe_start_check_update(name)
+        for name in list(self.config.profiles):
+            status = self._snapshots.get(name, {}).get("status")
+            if (name not in self._auto_updating() and status
+                    and status.state in ("installed", "update_available")
+                    and not gamefacts.InstallFacts.from_status(status).offers_resume()
+                    and self._maybe_start_check_update(name)):
+                return
 
     def _maybe_auto_update(self, profile: str) -> bool:
         """Start ``profile``'s update on its own when its switch is on and nothing holds it."""

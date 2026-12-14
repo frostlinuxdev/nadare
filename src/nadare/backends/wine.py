@@ -665,6 +665,38 @@ def scan_pids(
     return remember_start(hits)
 
 
+_BROWSER_HELPERS = (
+    "EpicWebHelper.exe", "UnrealCEFSubProcess.exe",
+    "CefSharp.BrowserSubprocess.exe", "QtWebEngineProcess.exe",
+)
+
+
+def end_browser_helpers(query: ProcessQuery) -> list[str]:
+    """End only named helpers with positive prefix and process identity (#2474)."""
+    if not query.prefix or not query.names:
+        return []
+    records = process.ProcessScanRound().records()
+    if any(_query_matches(query, r.argv, r.environ) for r in records):
+        return []  # the game restarted during the grace period
+    ended = []
+    names = {name.lower(): name for name in _BROWSER_HELPERS}
+    for record in records:
+        name = names.get(_executable_path(record.argv).replace("\\", "/").rsplit("/", 1)[-1])
+        if not name or record.started is None:
+            continue
+        prefix = record.environ.get("WINEPREFIX") or record.environ.get("STEAM_COMPAT_DATA_PATH")
+        if not prefix or not _is_prefix(prefix, query.prefix):
+            continue
+        if process._pid_starttime(record.pid) != record.started:
+            continue
+        try:
+            os.kill(record.pid, _SIGNAL_TERM)
+        except OSError:
+            continue
+        ended.append(f"{name} (PID {record.pid})")
+    return ended
+
+
 def stop_pids(pids: Iterable[int], signal_: int = _SIGNAL_TERM) -> None:
     """Signal ``pids`` that are still the processes a scan saw.
 

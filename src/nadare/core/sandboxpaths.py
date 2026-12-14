@@ -277,6 +277,9 @@ def check(entry: Entry, *, home: str | os.PathLike[str], env: Mapping[str, str])
     written, why = _written(entry.path)
     if written is None:
         return Checked(entry, None, why)
+    # Normalize only the home link. The final link is the place to create, not its target.
+    if entry.kind == "symlink" and written.is_relative_to(home):
+        written = real_home / written.relative_to(home)
     why = _refused(written, **rules)
     if why:
         return Checked(entry, None, why)

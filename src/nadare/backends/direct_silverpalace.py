@@ -124,8 +124,9 @@ class SilverPalaceBackend(GraphicsApiMixin, PublisherLauncherGuard, DirectBacken
             DIRECT_OPTION,
             "Start without the launcher",
             "bool",
-            "Play starts the game directly instead of opening the official launcher. "
-            "Turned off by itself if the game refuses it; then Play opens the launcher.",
+            "Most players should leave this on so Play starts the game directly. "
+            "Turn it off to open the publisher's launcher each time you press Play. "
+            "If the game refuses to start directly, Nadare turns this off automatically.",
             default=True,
         ),
         Option(
@@ -275,8 +276,9 @@ class SilverPalaceBackend(GraphicsApiMixin, PublisherLauncherGuard, DirectBacken
             return None
 
     def _refresh_published_version(self) -> None:
-        # Record a launcher update first, or the page keeps offering it as an update.
-        self._adopt_after_launcher_exit()
+        # A timed Play probe may outlive its caller. Only the page adopts local files.
+        if not self.ctx.version_only:
+            self._adopt_after_launcher_exit()
         super()._refresh_published_version()
 
     def _installed_version(self) -> str | None:

@@ -239,3 +239,47 @@ def test_failed_operation_keeps_the_primary_action(qapp, monkeypatch):
     finally:
         view.deleteLater()
         qapp.processEvents()
+
+
+@pytest.mark.parametrize("probe", [False, True])
+def test_first_step_install_failure_releases_cancel(tmp_path, qapp, qtbot, monkeypatch, probe):
+    from nadare.backends.direct_silverpalace import SilverPalaceBackend
+    from nadare.core import operation_policy
+    from nadare.core.backends import BackendError
+    from nadare.core.events import Event
+    from nadare.gui.workers import BackendController
+
+    def fail(self):
+        self.ctx.emit(Event("step", "Preparing the prefix"))
+        raise BackendError("Steam Runtime check failed")
+
+    monkeypatch.setattr(SilverPalaceBackend, "install", fail)
+    monkeypatch.setattr(SilverPalaceBackend, "status", lambda self: Status("not_installed"))
+    monkeypatch.setattr(operation_policy, "reserve_install_space", lambda *a: None)
+    config = Config.load(tmp_path / "config.json")
+    config.data.update(check_updates=False, check_notices=False, notify_when_done=False)
+    config.add_profile("sp", backend="direct-silverpalace", title="Silver Palace")
+    with monkeypatch.context() as patch:
+        patch.setattr(BackendController, "start", lambda *a, **kw: False)
+        window = MainWindow(config, profile="sp")
+    qtbot.addWidget(window)
+    monkeypatch.setattr(window, "_after_status", lambda profile: None)
+    failures = []
+    monkeypatch.setattr(
+        window.game, "_failure_choice", lambda title, message, retry: failures.append(message)
+    )
+    assert window._start("sp", "install")
+    assert window.game.primary.text() == "CANCEL"
+    assert window.controller.worker("sp").wait(5000)
+    if probe:
+        # A queued startup probe gets a slot before Qt delivers the install failure.
+        window._probe_queue.append("sp")
+        window._pump_probes()
+    qtbot.waitUntil(lambda: window.controller.worker("sp") is None)
+    assert not window._download_rows()
+    if window.game.primary.text() == "CANCEL":
+        window.game._primary_grace_until = 0
+        window.game.primary.click()
+    assert window.game.primary.text() != "CANCEL"
+    assert failures == ["Steam Runtime check failed"]
+    assert "sp" not in window._busy

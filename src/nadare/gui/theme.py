@@ -476,8 +476,9 @@ BADGE_STATES = {
     "translating": ("info", "TRANSLATING"),
     "restoring": ("info", "RESTORING"),
     "not_installed": ("muted", "NOT INSTALLED"),
+    "update_interrupted": ("warn", "UPDATE INTERRUPTED"),
     "checking": ("muted", "CHECKING…"),
-    "storage_missing": ("warn", "DRIVE MISSING"),
+    "storage_missing": ("warn", "FOLDER MISSING"),
     "error": ("bad", "ERROR"),
 }
 
