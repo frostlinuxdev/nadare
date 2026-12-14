@@ -57,11 +57,22 @@ def test_the_game_folder_manifest_is_written_durably(tmp_path, writes):
     assert [(p, kw.get("sync_dir")) for p, kw in writes] == [(target, True)]
 
 
-def test_the_steam_shortcuts_backup_is_written_atomically():
+def test_the_steam_shortcuts_backup_is_written_atomically(tmp_path, monkeypatch):
     # A plain write_bytes could leave a truncated backup that is then never rewritten.
-    source = Path(shortcuts.__file__).read_text(encoding="utf-8")
-    assert "backup.write_bytes(" not in source
-    assert source.count("_atomic_write_bytes(backup, path.read_bytes(), 0o644)") == 4
+    vdf = tmp_path / "shortcuts.vdf"
+    original = shortcuts.vdf_dumps([])
+    vdf.write_bytes(original)
+    writes = []
+    monkeypatch.setattr(shortcuts, "steam_running", lambda: False)
+    monkeypatch.setattr(
+        shortcuts, "_atomic_write_bytes", lambda path, data, mode: writes.append((path, data))
+    )
+    shortcuts.add_steam_shortcut(vdf, "one", "Game", ["nadare"], icon="icon")
+    assert writes[:2] == [
+        (tmp_path / "shortcuts.vdf.nadare-bak", original),
+        (tmp_path / "shortcuts.vdf.nadare-prev", original),
+    ]
+    assert writes[2][0] == vdf
 
 
 def test_removal_keeps_going_past_a_file_it_cannot_delete(tmp_path, monkeypatch):

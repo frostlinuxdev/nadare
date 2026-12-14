@@ -186,3 +186,16 @@ def test_the_fix_for_a_portal_path_names_the_real_folder_not_the_portal(flatpak)
     reason = flatpakfs.unreachable_reason("/run/user/1000/doc/1a2b3c4d/Games")
     assert "--filesystem=/run/user" not in reason
     assert "<the real folder>" in reason
+
+
+def test_atomic_drive_grant_allows_both_names_but_no_escape(flatpak, tmp_path):
+    drive = tmp_path / "mnt"
+    real = tmp_path / "var/mnt"
+    real.mkdir(parents=True)
+    drive.symlink_to("var/mnt")
+    flatpak(f"{drive};")
+    assert flatpakfs.unreachable_reason(drive / "Games") is None
+    assert flatpakfs.unreachable_reason(real / "Games") is None
+    (drive / "escape").symlink_to(tmp_path)
+    assert flatpakfs.unreachable_reason(drive / "escape/private")
+    assert "--filesystem='/data/My Games'" in flatpakfs.unreachable_reason("/data/My Games")

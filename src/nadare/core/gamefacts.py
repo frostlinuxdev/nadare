@@ -152,6 +152,8 @@ def display_state(status: Status | None) -> str:
     if facts.state == "error" and facts.extensions.get("storage_missing") is True:
         return "storage_missing"
     if facts.state != "error" and facts.install.offers_resume():
+        if facts.extensions.get("update_interrupted") is True:
+            return "update_interrupted"
         return "not_installed"
     return facts.state
 

@@ -47,6 +47,10 @@ def test_a_failed_version_check_is_retried_instead_of_waiting_six_hours(
         assert "check_update" in started
         window._on_failed("p", "check_update", "offline")
         started.clear()
+        assert not window._maybe_start_check_update("p")
+        import time
+        now = time.time()
+        monkeypatch.setattr(time, "time", lambda: now + 61)
         assert window._maybe_start_check_update("p") is True, (
             "a failed check must be retried, not throttled for six hours"
         )

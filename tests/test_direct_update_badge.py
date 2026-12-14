@@ -330,6 +330,7 @@ class TestGuiWiring:
             config.data["check_updates"] = True
             window._current_profile = "sample"
             window._update_checked.clear()
+            monkeypatch.setattr(window.controller, "is_busy", lambda p: False)
             seen: list[str] = []
             self._record_start(monkeypatch, window, seen)
             # conftest switches the automatic check off; _start records here, nothing runs.
@@ -338,10 +339,10 @@ class TestGuiWiring:
                 type(window)._real_maybe_start_check_update,
             )
             window._after_status("sample")
-            window._update_checked["sample"] = time.monotonic() - 890
+            window._update_checked["sample"] = time.time() - 890
             window._after_status("sample")
             assert seen.count("check_update") == 1
-            window._update_checked["sample"] = time.monotonic() - 901
+            window._update_checked["sample"] = time.time() - 901
             window._after_status("sample")
             assert seen.count("check_update") == 2
         finally:
@@ -360,3 +361,61 @@ def qapp():
     if app is None:
         app = QApplication([])
     yield app
+
+
+def test_shared_index_check_uses_mirror_first_and_no_full_manifest(tmp_path, monkeypatch):
+    from nadare.core import indexfetch
+    from nadare.core.backends import create
+
+    monkeypatch.delenv("NADARE_INDEX_BASE", raising=False)
+    urls = []
+
+    def read(url, **kwargs):
+        urls.append(url)
+        return b'{"Arknights_EN":{"version":"2"},"hbr-yostar":{"version":"3"}}'
+
+    monkeypatch.setattr(indexfetch, "open_bytes", read)
+    config = Config.load(tmp_path / "config.json")
+    for kind, version in [("arknights-yostar", "2"), ("hbr-yostar", "3")]:
+        config.add_profile(kind, backend=kind)
+        backend = create(kind, config)
+        backend.ctx.game_page = True
+        monkeypatch.setattr(backend, "_load_manifest", lambda: pytest.fail("full manifest"))
+        backend.check_update()
+        assert backend._read_latest()["version"] == version
+    assert urls == ["https://index.nadare.app/yostar/index.json"]
+
+
+def test_silver_palace_bad_mirror_uses_fallback_without_replacing_offline(tmp_path, monkeypatch):
+    from nadare.core import indexfetch
+    from nadare.core.backends import create
+
+    monkeypatch.delenv("NADARE_INDEX_BASE", raising=False)
+    monkeypatch.delenv("SILVERPALACE_MANIFEST_INDEX", raising=False)
+    monkeypatch.setattr(indexfetch, "_version_docs", {})
+    urls = []
+
+    def read(url, **kw):
+        urls.append(url)
+        if len(urls) == 1:
+            return b'{"error":"unavailable"}'
+        if len(urls) == 2:
+            return b'{"silverpalace":{"version":"1.0.1.0"}}'
+        raise OSError("offline")
+
+    monkeypatch.setattr(indexfetch, "open_bytes", read)
+    config = Config.load(tmp_path / "config.json")
+    config.add_profile("palace", backend="direct-silverpalace")
+    backend = create("palace", config)
+    backend.ctx.game_page = backend.ctx.version_only = True
+    backend.check_update()
+    assert backend._read_latest()["version"] == "1.0.1.0"
+    assert urls[0] == "https://index.nadare.app/silverpalace/index.json"
+    assert "raw.githubusercontent.com" in urls[1]
+    then = time.time() + 901
+    monkeypatch.setattr(time, "time", lambda: then)
+    backend = create("palace", config)
+    backend.ctx.game_page = backend.ctx.version_only = True
+    backend.check_update()
+    assert backend.ctx.published_at is None
+    assert backend._read_latest()["version"] == "1.0.1.0"

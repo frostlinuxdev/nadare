@@ -25,7 +25,7 @@ def _tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mountinfo: str = ""
     fstab.write_text("", encoding="utf-8")
     info = tmp_path / "mountinfo"
     info.write_text("22 1 0:20 / / rw,relatime - ext4 /dev/sda1 rw\n" + mountinfo, "utf-8")
-    monkeypatch.setattr(storage, "FSTAB", fstab)
+    monkeypatch.setattr(storage, "FSTAB", fstab, raising=False)
     monkeypatch.setattr(storage, "MOUNTINFO", info)
     storage.clear_cache()
     return home
@@ -64,7 +64,8 @@ def test_an_empty_mount_point_outside_home_with_no_drive_is_still_missing(tmp_pa
 
     _tables(tmp_path, monkeypatch)
     (tmp_path / "hdd").mkdir()
-    problem = storage.check_profile_storage(PLAYED, install_dir=tmp_path / "hdd" / "Foo")
+    profile = {"installed_paths": {"install_dir": str(tmp_path / "hdd" / "Foo")}}
+    problem = storage.check_profile_storage(profile, install_dir=tmp_path / "hdd" / "Foo")
     assert problem is not None and problem.reason == "missing_folder"
 
 
@@ -77,7 +78,8 @@ def test_an_empty_leftover_folder_on_a_runtime_tmpfs_is_still_missing(tmp_path, 
     (media / "HDD").mkdir(parents=True)
     _tables(tmp_path, monkeypatch, f"30 22 0:25 / {run} rw,nosuid - tmpfs tmpfs rw\n")
     monkeypatch.setattr(storage, "_SYSTEM_MOUNTS", frozenset({str(run)}))
-    problem = storage.check_profile_storage(PLAYED, install_dir=media / "HDD" / "Foo")
+    profile = {"installed_paths": {"install_dir": str(media / "HDD" / "Foo")}}
+    problem = storage.check_profile_storage(profile, install_dir=media / "HDD" / "Foo")
     assert problem is not None and problem.reason == "missing_folder"
 
 
@@ -93,7 +95,8 @@ def test_a_library_linked_to_an_unplugged_drive_is_missing(tmp_path, monkeypatch
     (home / "Games").symlink_to(media / "HDD" / "Games")
     real_root = storage._is_drive_root
     monkeypatch.setattr(storage, "_is_drive_root", lambda p: p == media or real_root(p))
-    problem = storage.check_profile_storage(PLAYED, install_dir=home / "Games" / "Foo")
+    profile = {"installed_paths": {"install_dir": str(home / "Games" / "Foo")}}
+    problem = storage.check_profile_storage(profile, install_dir=home / "Games" / "Foo")
     assert problem is not None and problem.reason == "missing_folder"
 
 
@@ -104,7 +107,8 @@ def test_a_prefix_linked_to_an_empty_mount_point_is_missing(tmp_path, monkeypatc
     (tmp_path / "hdd").mkdir()
     (home / "Prefixes").mkdir()
     (home / "Prefixes" / "X").symlink_to(tmp_path / "hdd" / "X")
-    problem = storage.check_profile_storage(PLAYED, prefix=home / "Prefixes" / "X")
+    profile = {"installed_paths": {"prefix": str(home / "Prefixes" / "X")}}
+    problem = storage.check_profile_storage(profile, prefix=home / "Prefixes" / "X")
     assert problem is not None and problem.reason == "missing_folder"
     assert problem.kind == "prefix"
 
@@ -117,7 +121,8 @@ def test_a_profiles_prefix_linked_to_an_unplugged_drive_is_missing(tmp_path, mon
     root = paths.profiles_dir()
     root.mkdir(parents=True, exist_ok=True)
     (root / "pfx").symlink_to(tmp_path / "hdd" / "pfx")
-    problem = storage.check_profile_storage(PLAYED, prefix=root / "pfx")
+    profile = {"installed_paths": {"prefix": str(root / "pfx")}}
+    problem = storage.check_profile_storage(profile, prefix=root / "pfx")
     assert problem is not None and problem.reason == "missing_folder"
 
 

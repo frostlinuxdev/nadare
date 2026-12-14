@@ -779,6 +779,9 @@ def test_rangefile_error_scrubs_url_secrets_in_text_cause_and_log():
         def open(self, target, **kwargs):
             return Short()
 
+        def close(self):
+            pass
+
     reader = rangefile.RangeReader(
         [(SECRET_URL, 10)], block_size=1024, retries=0, backoff=0
     )

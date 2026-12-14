@@ -75,6 +75,8 @@ class BackendContext:
     emit: Emitter = emitter(None)
     cancel: Cancel = field(default_factory=Cancel)
     game_page: bool = False
+    version_only: bool = False
+    published_at: float | None = None
 
     def published_version_fresh(self, checked_at: Any) -> bool:
         """Only a check requested by the open game page uses the shorter interval."""
@@ -83,7 +85,10 @@ class BackendContext:
         except (TypeError, ValueError, OverflowError):
             return False
         interval = PAGE_UPDATE_CHECK_INTERVAL if self.game_page else UPDATE_CHECK_INTERVAL
-        return 0 <= age < interval
+        if 0 <= age < interval:
+            self.published_at = float(checked_at)
+            return True
+        return False
 
     def data_path(self) -> Path:
         """The profile folder's path, without creating it (#1465: queries must not write)."""

@@ -29,6 +29,7 @@ from typing import Any
 
 from . import atomicfile, backends, flatpakfs, fstype, location, paths, prefixguard, relocate
 from .config import MAX_PROFILE_NAME, valid_profile_name
+from .directkinds import HELD_BACK_KINDS
 from .paths import inside as _inside
 from .paths import real as _real
 from .profilenames import short_name
@@ -722,6 +723,8 @@ def scan(config, root: str | os.PathLike[str]) -> tuple[list[Candidate], list[st
             manifest = _read(game_dir)
         except ValueError as exc:
             notes.append(f"{game_dir}: skipped, {exc}")
+            continue
+        if manifest.kind in HELD_BACK_KINDS:
             continue
         folders = [p for p in (manifest.install_dir, manifest.prefix) if p is not None]
         if any(p in used for p in folders):

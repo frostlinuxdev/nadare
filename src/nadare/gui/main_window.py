@@ -45,8 +45,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtWidgets import QDialog as QDialog  # noqa: E402
 
 from .. import __version__
-from ..core import backends as core_backends  # noqa: E402, F401
 from ..core import (
+    autoupdate,
     channel,
     gamefacts,
     gamesandbox,
@@ -56,6 +56,7 @@ from ..core import (
     steamstore,
     storage,
 )
+from ..core import backends as core_backends  # noqa: E402, F401
 from ..core import libraries as core_libraries
 from ..core import runners as core_runners
 from ..core import secrets as secrets  # noqa: E402
@@ -305,6 +306,9 @@ class MainWindow(
         self._remember_notice: dict[str, str] = {}
         #: Monotonic time each profile last asked for its published version.
         self._update_checked: dict[str, float] = {}
+        self._update_retry: dict[str, tuple[int, float]] = {}
+        self._next_version_check = 0.0
+        self._checking_play = False
         #: Profiles whose Remember-me change arrived while a worker owned them.
         self._remember_pending: set[str] = set()
         #: Backend kinds whose patch index is currently being refreshed in the background.
@@ -394,6 +398,11 @@ class MainWindow(
         self._status_timer.setInterval(STATUS_REFRESH_INTERVAL_MS)
         self._status_timer.timeout.connect(self._on_status_timer)
         self._init_tray()  # #2256
+        if self._tray is None:
+            self._version_timer = QTimer(self)
+            self._version_timer.setInterval(3000)
+            self._version_timer.timeout.connect(self._poll_versions)
+            self._version_timer.start()
 
     # ---- window activation -------------------------------------------------
     def changeEvent(self, event: QEvent) -> None:
@@ -1661,19 +1670,39 @@ class MainWindow(
         self._maybe_start_media(profile)
 
     def _maybe_start_check_update(self, profile: str) -> bool:
-        """Throttle published version checks for the open page."""
-        if not self.config.data.get("check_updates", True):
+        """Wall time includes suspend and matches the published cache's timestamps."""
+        now = time.time()
+        if (not self._version_due(profile, now) or self._auto_exiting()
+                or self._auto_playing() or self._checking_play
+                or self.controller.is_busy(profile) or self.controller.paused_operation(profile)
+                or self.predownloads.is_busy(profile)):
             return False
-        if not self._has_direct_manifest(profile):
-            return False
-        now = time.monotonic()
-        last = self._update_checked.get(profile)
-        if last is not None and (now - last) < PAGE_UPDATE_CHECK_INTERVAL:
-            return False
-        if not self._start(profile, "check_update", payload="game_page", silent=True):
+        # Opted-in games still need the predownload discovery done by the full check.
+        full = profile == self._current_profile or autoupdate.enabled(self.config.profiles[profile])
+        mode = "game_page" if full else "library"
+        if not self._start(profile, "check_update", payload=mode, silent=True):
             return False
         self._update_checked[profile] = now
+        self._next_version_check = now + 2
         return True
+
+    def _version_due(self, profile: str, now: float) -> bool:
+        status = self._snapshots.get(profile, {}).get("status")
+        if status and (status.data or {}).get("steam_managed"):
+            return False
+        last = self._update_checked.get(profile)
+        return bool(
+            self.config.data.get("check_updates", True)
+            and (last is None or not 0 <= now - last < PAGE_UPDATE_CHECK_INTERVAL)
+            and now >= self._update_retry.get(profile, (0, 0))[1]
+            and self._has_direct_manifest(profile)
+        )
+
+    def _version_failed(self, profile: str) -> None:
+        self._update_checked.pop(profile, None)
+        attempts = min(6, self._update_retry.get(profile, (0, 0))[0] + 1)
+        delay = min(PAGE_UPDATE_CHECK_INTERVAL, 30 * 2 ** (attempts - 1))
+        self._update_retry[profile] = (attempts, time.time() + delay)
 
     def _has_direct_manifest(self, profile: str) -> bool:
         """Whether this profile's game has a background update check."""
@@ -1743,6 +1772,7 @@ class MainWindow(
             self.controller.reopen()
         QApplication.setQuitOnLastWindowClosed(True)
         self._status_timer.start()
+        self._poll_versions()
         super().showEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming

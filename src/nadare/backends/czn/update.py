@@ -268,17 +268,22 @@ def indexed_version() -> int | None:
     if not url.startswith("https://"):
         return None
     try:  # no STOVE headers: this isn't STOVE
-        if _SESS is not None:
-            r = _SESS.get(url, timeout=10)
-            body = r.content if r.status_code == 200 else b""
+        if url == hosting.czn_index_url():
+            from nadare.core import indexfetch
+
+            d = indexfetch.version_document("czn/latest.json")
         else:
-            with (
-                tls.urlopen(url, timeout=10, context=tls.ssl_context())
-                if tls is not None
-                else urllib.request.urlopen(url, timeout=10)
-            ) as resp:  # noqa: S310
-                body = resp.read(MAX_TEXT_BYTES + 1)[:MAX_TEXT_BYTES]
-        d = json.loads(body)
+            if _SESS is not None:
+                r = _SESS.get(url, timeout=10)
+                body = r.content if r.status_code == 200 else b""
+            else:
+                with (
+                    tls.urlopen(url, timeout=10, context=tls.ssl_context())
+                    if tls is not None
+                    else urllib.request.urlopen(url, timeout=10)
+                ) as resp:  # noqa: S310
+                    body = resp.read(MAX_TEXT_BYTES + 1)[:MAX_TEXT_BYTES]
+            d = json.loads(body)
         n = d.get("latest")
         if d.get("service") == SERVICE and isinstance(n, int) and n > 0:
             return n

@@ -787,6 +787,7 @@ class NikkeBackend(LauncherBackend):
             return
         try:
             self._fetch_client_latest()
+            self.ctx.published_at = time.time()
         except (railrepo.RailError, OSError, ValueError) as exc:
             log.debug("NIKKE: update check failed: %s", exc)
         if self._launcher_dir() is not None:

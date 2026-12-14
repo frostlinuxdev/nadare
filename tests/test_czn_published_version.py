@@ -208,3 +208,29 @@ def test_a_nonsense_cached_version_is_ignored_even_against_a_zero_install(
     status = backend.status()
     assert not status.data.get("update_available")
     assert "latest_version" not in status.data
+
+
+def test_partial_probe_cannot_erase_newer_answer(make_backend_context, tmp_path, probes):
+    backend = _backend(make_backend_context, tmp_path)
+    backend.check_update()
+    backend._published_cache_path().write_text('{"version":42200,"checked_at":0}')
+    probes.latest = 42100
+    backend.check_update()
+    assert backend.status().data["latest_version"] == "v42200"
+
+
+def test_shared_czn_pointer_uses_preferred_mirror(monkeypatch):
+    from nadare.core import indexfetch
+
+    monkeypatch.delenv("NADARE_INDEX_BASE", raising=False)
+    urls = []
+
+    def read(url, **kwargs):
+        urls.append(url)
+        return json.dumps({"service": czn_update.SERVICE, "latest": 42500}).encode()
+
+    monkeypatch.setattr(indexfetch, "open_bytes", read)
+    monkeypatch.setattr(czn_update, "_SESS", None)
+    monkeypatch.setattr(czn_update.tls, "urlopen", lambda *a, **k: pytest.fail("unshared fetch"))
+    assert czn_update.indexed_version() == czn_update.indexed_version() == 42500
+    assert urls == ["https://index.nadare.app/czn/latest.json"]

@@ -9,7 +9,6 @@ Never imports Qt or backends; safe to run off the GUI thread.
 
 from __future__ import annotations
 
-import dataclasses
 import os
 import threading
 import time
@@ -18,37 +17,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from . import flatpakfs, paths, playtime
+from . import flatpakfs, paths
 from .backends import BackendError, Status
 
-Reason = Literal["missing_folder", "unmounted_drive", "flatpak_permission"]
+Reason = Literal["missing_folder", "flatpak_permission"]
 PathKind = Literal["install_dir", "prefix", "path"]
 
 #: Kernel mount table (monkeypatched in tests).
 MOUNTINFO = Path("/proc/self/mountinfo")
-#: Configured filesystem table (monkeypatched in tests; often hidden inside Flatpak).
-FSTAB = Path("/etc/fstab")
 #: Short TTL for procfs mountinfo reads so rapid status probes stay cheap.
 CACHE_TTL = 2.0
 
-#: System mount points ignored when scanning ``/etc/fstab`` for game drives.
-_VIRTUAL_MOUNTS = frozenset({"/", "/proc", "/sys", "/dev", "/run", "/tmp", "/boot", "/boot/efi"})
-_VIRTUAL_FSTYPES = frozenset(
-    {"swap", "proc", "sysfs", "devpts", "devtmpfs", "cgroup", "cgroup2"}
-)
-#: Profile-data files written only after an install or sync (outside the game folder).
-_INSTALL_RECORD_FILES = ("predownload.json", "leftovers.json")
 # Profile key a finished direct install writes: {"install_dir": ..., "prefix": ...} (#2331).
 INSTALLED_PATHS_KEY = "installed_paths"
 #: Profile key: folders the user said they removed when an empty folder could also be a drive
 #: that is not connected (#2368). The check does not guess for these paths.
 REMOVED_HERE_KEY = "storage_removed_here"
-#: Manifest written by Add Game when creating a new library game folder.
-# = libraries.MANIFEST_NAME (not imported: libraries imports backends); a test keeps them
-# equal (#2358).
-_GAME_MANIFEST = "nadare-game.json"
-
-
 @dataclass(frozen=True)
 class StorageProblem:
     """Why a configured game folder or Wine prefix is not available right now."""
@@ -65,18 +49,16 @@ _MOUNTINFO_CACHE: (
     tuple[str, tuple[int, int] | float, frozenset[str] | None, frozenset[str], frozenset[str]]
     | None
 ) = None
-_FSTAB_CACHE: tuple[str, tuple[int, int] | float, frozenset[str]] | None = None
 
 
 def clear_cache(*, wakes: bool = True) -> None:
-    """Drop cached ``mountinfo`` and ``fstab`` parses (used by tests and after remounts).
+    """Drop cached ``mountinfo`` parses (used by tests and after remounts).
 
     ``wakes`` also forgets which automounts recently failed to wake.
     """
-    global _MOUNTINFO_CACHE, _FSTAB_CACHE
+    global _MOUNTINFO_CACHE
     with _CACHE_LOCK:
         _MOUNTINFO_CACHE = None
-        _FSTAB_CACHE = None
         if wakes:
             _WAKE_FAILED.clear()
             for key in [k for k, t in _WAKE_THREADS.items() if not t.is_alive()]:
@@ -84,7 +66,7 @@ def clear_cache(*, wakes: bool = True) -> None:
 
 
 def _unescape(field: str) -> str:
-    """Decode octal escapes (``\\040`` etc.) used in ``mountinfo`` and ``fstab``."""
+    """Decode octal escapes (``\\040`` etc.) used in ``mountinfo``."""
     out: list[str] = []
     i = 0
     while i < len(field):
@@ -160,27 +142,6 @@ def _parse_mountinfo_full(text: str) -> tuple[frozenset[str], frozenset[str], fr
     return frozenset(mounted), frozenset(autofs - mounted), frozenset(binds)
 
 
-def _parse_fstab(text: str) -> frozenset[str]:
-    """Return normalized mount points from ``/etc/fstab`` text, skipping virtual mounts."""
-    points: set[str] = set()
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        parts = stripped.split()
-        if len(parts) < 3:
-            continue
-        point = _unescape(parts[1])
-        fstype = parts[2]
-        if not point.startswith("/") or fstype in _VIRTUAL_FSTYPES:
-            continue
-        norm = os.path.normpath(point)
-        if norm in _VIRTUAL_MOUNTS:
-            continue
-        points.add(norm)
-    return frozenset(points)
-
-
 def _file_stamp(path: Path) -> tuple[int, int] | None:
     """``(mtime_ns, size)`` for a regular non-empty file, or ``None`` for procfs/unreadable."""
     try:
@@ -222,39 +183,6 @@ def _read_mountinfo_full() -> tuple[frozenset[str] | None, frozenset[str], froze
     return mounted, autofs_only, binds
 
 
-def _read_fstab() -> frozenset[str]:
-    """Read and cache configured mount points from ``/etc/fstab``."""
-    global _FSTAB_CACHE
-    key_path = os.fspath(FSTAB)
-    stamp = _file_stamp(FSTAB)
-    now = time.monotonic()
-    with _CACHE_LOCK:
-        cached = _FSTAB_CACHE
-        if cached is not None and cached[0] == key_path:
-            if stamp is not None and cached[1] == stamp:
-                return cached[2]
-            if stamp is None and isinstance(cached[1], float) and now - cached[1] < CACHE_TTL:
-                return cached[2]
-    try:
-        text = FSTAB.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return frozenset()
-    points = _parse_fstab(text)
-    token: tuple[int, int] | float = stamp if stamp is not None else now
-    with _CACHE_LOCK:
-        _FSTAB_CACHE = (key_path, token, points)
-    return points
-
-
-def _is_mounted(point: Path, mounted_points: frozenset[str] | None) -> bool:
-    if mounted_points is not None:
-        return str(point) in mounted_points
-    try:
-        return os.path.ismount(point)
-    except OSError:
-        return False
-
-
 def _is_empty_dir(path: Path) -> bool:
     """True when ``path`` is a directory with zero entries (reads at most one entry)."""
     try:
@@ -280,43 +208,14 @@ def _is_missing_or_empty(path: Path) -> bool:
     return _is_empty_dir(path)
 
 
-def _label(kind: PathKind) -> str:
-    if kind == "prefix":
-        return "Wine prefix"
-    if kind == "install_dir":
-        return "Game folder"
-    return "Folder"
-
-
-def _unmounted_message(path: Path, kind: PathKind) -> str:
-    return (
-        f"{_label(kind)} is not available ({path}): its drive is not mounted. "
-        "Mount the drive, then press Refresh."
-    )
-
-
-def _missing_message(path: Path, kind: PathKind) -> str:
-    return (
-        f"{_label(kind)} is not available ({path}): the folder is missing or empty. If it is on "
-        "a drive that is not connected, connect the drive, then press Refresh. If you removed "
-        "the game, press Refresh and choose Install again."
-    )
-
-
-def _removed_here(profile: Mapping[str, Any], target: Path) -> bool:
-    marks = profile.get(REMOVED_HERE_KEY)
-    if not isinstance(marks, list):
-        return False
-    return any(isinstance(m, str) and m.strip() and _normalize(m) == target for m in marks)
-
-
 def mark_removed_here(profile: dict[str, Any], path: str | os.PathLike[str]) -> None:
-    """Record that the user removed ``path``: an empty folder there is not a lost drive (#2368).
-
-    Only the guessed case (``missing_folder``) honours it; a drive named in fstab or autofs is
-    still refused.
-    """
+    """Allow a fresh install here without exempting future installs (#2482)."""
     text = str(_normalize(path))
+    installed = profile.get(INSTALLED_PATHS_KEY)
+    if isinstance(installed, dict) and _is_missing_or_empty(Path(text)):
+        for key, value in list(installed.items()):
+            if isinstance(value, str) and value.strip() and str(_normalize(value)) == text:
+                del installed[key]
     marks = profile.get(REMOVED_HERE_KEY)
     marks = [m for m in marks if isinstance(m, str)] if isinstance(marks, list) else []
     if text not in marks:
@@ -390,32 +289,10 @@ def _wake_automount(point: Path, target: Path) -> None:
         _WAKE_FAILED[key] = now
 
 
-def _unmounted_fstab_ancestor(
-    target: Path, fstab_points: frozenset[str], mounted_points: frozenset[str] | None
-) -> Path | None:
-    """Return the deepest ``fstab`` ancestor of ``target`` that is not mounted right now."""
-    if not fstab_points:
-        return None
-    for candidate in (target, *target.parents):
-        text = str(candidate)
-        if text == "/":
-            break
-        if text in fstab_points and not _is_mounted(candidate, mounted_points):
-            # Bazzite lists /home in fstab but mounts its link target /var/home (#2479).
-            if _is_mounted(Path(os.path.realpath(candidate)), mounted_points):
-                continue
-            return candidate
-    return None
-
-
 def check_path(
     path: str | os.PathLike[str], *, kind: PathKind = "path", for_removal: bool = False
 ) -> StorageProblem | None:
-    """Check one path for Flatpak permission denial or an unmounted mount point.
-
-    Never calls ``os.scandir`` (or ``stat``) on an unmounted ``autofs`` mount point.
-    A brand-new empty folder on a mounted drive returns ``None``.
-    """
+    """A bare path has no installation history. Only check sandbox access."""
     target = _normalize(path)
     # 1. Inside Flatpak, check sandbox permissions first so an ungranted path is never
     #    misreported as an unmounted drive.
@@ -424,10 +301,11 @@ def check_path(
         return StorageProblem(
             reason="flatpak_permission", path=target, kind=kind, message=reason
         )
-    # Nadare creates its cache and data on demand. Keep deletion checks strict (#2479).
-    if not for_removal and (_under(target, paths.cache_dir()) or _under(target, paths.data_dir())):
-        return None
-    # 2. Check unmounted autofs mount points BEFORE touching the filesystem at all.
+    return None
+
+
+def _unavailable(target: Path) -> bool:
+    """Bound the wait for an idle network share before inspecting a recorded folder."""
     mounted_points, autofs_only = _read_mountinfo()
     autofs_mp = _autofs_ancestor(target, autofs_only, mounted_points)
     if autofs_mp is not None:
@@ -439,131 +317,7 @@ def check_path(
         if autofs_mp is None:
             with _CACHE_LOCK:
                 _WAKE_FAILED.pop(str(asleep), None)
-    if autofs_mp is not None:
-        return StorageProblem(
-            reason="unmounted_drive",
-            path=target,
-            kind=kind,
-            mount_point=autofs_mp,
-            message=_unmounted_message(target, kind),
-        )
-    # 3. Only a missing or empty folder can be an unmounted fstab drive.
-    if not _is_missing_or_empty(target):
-        return None
-    fstab_points = _read_fstab()
-    fstab_mp = _unmounted_fstab_ancestor(target, fstab_points, mounted_points)
-    if fstab_mp is not None:
-        return StorageProblem(
-            reason="unmounted_drive",
-            path=target,
-            kind=kind,
-            mount_point=fstab_mp,
-            message=_unmounted_message(target, kind),
-        )
-    return None
-
-
-def is_unmounted_mountpoint(path: str | os.PathLike[str]) -> bool:
-    """True when ``path`` is at or under an unmounted ``fstab`` or ``autofs`` mount point."""
-    problem = check_path(path, for_removal=True)
-    return problem is not None and problem.reason == "unmounted_drive"
-
-
-def _has_playtime(profile_name: str | None) -> bool:
-    if not profile_name:
-        return False
-    try:
-        return playtime.total(profile_name) > 0
-    except Exception:  # noqa: BLE001 - playtime is advisory evidence only
-        return False
-
-
-def _has_external_record(data_dir: Path | None) -> bool:
-    if data_dir is None:
-        return False
-    for name in _INSTALL_RECORD_FILES:
-        try:
-            if (data_dir / name).is_file():
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def _has_prior_evidence(
-    profile: Mapping[str, Any],
-    target: Path,
-    kind: PathKind,
-    *,
-    profile_name: str | None = None,
-    data_dir: Path | None = None,
-) -> bool:
-    """Whether there is evidence Nadare previously installed or set up ``target``."""
-    # Not installed_prefix: install() records it before the prefix exists or any file is
-    # fetched, so a refused or failed first install would read as a lost drive.
-    installed = profile.get(INSTALLED_PATHS_KEY)
-    if isinstance(installed, Mapping):
-        recorded = installed.get(kind)
-        if isinstance(recorded, str) and recorded.strip() and _normalize(recorded) == target:
-            return True
-    if str(profile.get("last_played") or "").strip():
-        return True
-    if _has_playtime(profile_name):
-        return True
-    if data_dir is None and profile_name:
-        try:
-            data_dir = paths.profiles_dir() / profile_name
-        except Exception:  # noqa: BLE001
-            data_dir = None
-    if _has_external_record(data_dir):
-        return True
-
-    # Ownership records (work inside Flatpak where /etc/fstab is hidden).
-    # Add Game writes ``.nadare-game.json`` inside ``owned_dirs`` before first install:
-    # if the wrapper folder is present and non-empty, the drive is mounted and the user
-    # simply has not installed yet. If the wrapper itself vanished or is empty, the drive
-    # or folder is gone.
-    owned_dirs = profile.get("owned_dirs")
-    if isinstance(owned_dirs, list):
-        for entry in owned_dirs:
-            if not isinstance(entry, str) or not entry.strip():
-                continue
-            wrapper = _normalize(entry)
-            if target == wrapper or wrapper in target.parents:
-                if not _is_missing_or_empty(wrapper):
-                    return False
-                # The wrapper's library folder still holds things: the drive is there and the
-                # game was moved or deleted, which Find copies can repair (#1293).
-                return wrapper.exists() or _is_missing_or_empty(wrapper.parent)
-
-    owned_paths = profile.get("owned_paths")
-    if isinstance(owned_paths, Mapping):
-        keys = ("prefix", "wineprefix") if kind == "prefix" else (kind,)
-        for key in keys:
-            recorded = owned_paths.get(key)
-            if not isinstance(recorded, str) or not recorded.strip():
-                continue
-            if _normalize(recorded) != target:
-                continue
-            # owned_paths is written when the game is added, before the folder exists, so it
-            # proves nothing was installed (#2358). The drive is gone only when the library
-            # folder holding the game folder is gone or empty too.
-            parent = target.parent
-            try:
-                if (parent / _GAME_MANIFEST).is_file():
-                    return False  # freshly added profile waiting for first install
-            except OSError:
-                pass
-            if not _is_missing_or_empty(parent):
-                return False  # the game folder is there: this part is just not made yet
-            try:
-                profiles_root = _normalize(paths.profiles_dir())
-                if parent == profiles_root or profiles_root in parent.parents:
-                    return False  # Nadare's own data folder: never an unplugged drive
-            except Exception:  # noqa: BLE001
-                pass
-            return _is_missing_or_empty(parent.parent)
-    return False
+    return autofs_mp is not None or _is_missing_or_empty(target)
 
 
 def _is_drive_root(path: Path) -> bool:
@@ -688,24 +442,16 @@ def check_profile_storage(
         problem = check_path(target, kind=kind, for_removal=for_removal)
         if problem is not None:
             return problem
-        if not _is_missing_or_empty(target):
+        installed = profile.get(INSTALLED_PATHS_KEY)
+        recorded = installed.get(kind) if isinstance(installed, Mapping) else None
+        if not isinstance(recorded, str) or not recorded.strip() or _normalize(recorded) != target:
             continue
-        real = Path(os.path.realpath(target))
-        if real != target:
-            # Linked to another place: an unmounted drive there counts too (#2362).
-            problem = check_path(real, kind=kind, for_removal=for_removal)
-            if problem is not None:
-                return dataclasses.replace(problem, path=target)
-        if _removed_here(profile, target):
-            continue
-        if _has_prior_evidence(
-            profile, target, kind, profile_name=profile_name, data_dir=data_dir
-        ) and _drive_looks_gone(target):
+        if _unavailable(target):
             return StorageProblem(
                 reason="missing_folder",
                 path=target,
                 kind=kind,
-                message=_missing_message(target, kind),
+                message=f"Folder missing: connect the drive, or Reinstall ({target}).",
             )
     return None
 
@@ -792,7 +538,6 @@ __all__ = [
     "INSTALLED_PATHS_KEY",
     "REMOVED_HERE_KEY",
     "CACHE_TTL",
-    "FSTAB",
     "MOUNTINFO",
     "PathKind",
     "Reason",
@@ -803,7 +548,6 @@ __all__ = [
     "clear_cache",
     "guard_install",
     "guard_launch",
-    "is_unmounted_mountpoint",
     "mark_removed_here",
     "missing_status",
     "require_backend",
