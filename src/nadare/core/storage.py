@@ -401,12 +401,15 @@ def _unmounted_fstab_ancestor(
         if text == "/":
             break
         if text in fstab_points and not _is_mounted(candidate, mounted_points):
+            # Bazzite lists /home in fstab but mounts its link target /var/home (#2479).
+            if _is_mounted(Path(os.path.realpath(candidate)), mounted_points):
+                continue
             return candidate
     return None
 
 
 def check_path(
-    path: str | os.PathLike[str], *, kind: PathKind = "path"
+    path: str | os.PathLike[str], *, kind: PathKind = "path", for_removal: bool = False
 ) -> StorageProblem | None:
     """Check one path for Flatpak permission denial or an unmounted mount point.
 
@@ -421,6 +424,9 @@ def check_path(
         return StorageProblem(
             reason="flatpak_permission", path=target, kind=kind, message=reason
         )
+    # Nadare creates its cache and data on demand. Keep deletion checks strict (#2479).
+    if not for_removal and (_under(target, paths.cache_dir()) or _under(target, paths.data_dir())):
+        return None
     # 2. Check unmounted autofs mount points BEFORE touching the filesystem at all.
     mounted_points, autofs_only = _read_mountinfo()
     autofs_mp = _autofs_ancestor(target, autofs_only, mounted_points)
@@ -459,7 +465,7 @@ def check_path(
 
 def is_unmounted_mountpoint(path: str | os.PathLike[str]) -> bool:
     """True when ``path`` is at or under an unmounted ``fstab`` or ``autofs`` mount point."""
-    problem = check_path(path)
+    problem = check_path(path, for_removal=True)
     return problem is not None and problem.reason == "unmounted_drive"
 
 
@@ -664,6 +670,7 @@ def check_profile_storage(
     prefix: str | os.PathLike[str] | None = None,
     profile_name: str | None = None,
     data_dir: Path | None = None,
+    for_removal: bool = False,
 ) -> StorageProblem | None:
     """Check a profile's game folder and Wine prefix for missing/unmounted storage."""
     checks: list[tuple[PathKind, str | os.PathLike[str]]] = []
@@ -678,7 +685,7 @@ def check_profile_storage(
         if target in seen:
             continue
         seen.add(target)
-        problem = check_path(target, kind=kind)
+        problem = check_path(target, kind=kind, for_removal=for_removal)
         if problem is not None:
             return problem
         if not _is_missing_or_empty(target):
@@ -686,7 +693,7 @@ def check_profile_storage(
         real = Path(os.path.realpath(target))
         if real != target:
             # Linked to another place: an unmounted drive there counts too (#2362).
-            problem = check_path(real, kind=kind)
+            problem = check_path(real, kind=kind, for_removal=for_removal)
             if problem is not None:
                 return dataclasses.replace(problem, path=target)
         if _removed_here(profile, target):

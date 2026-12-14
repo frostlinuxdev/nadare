@@ -1,0 +1,2 @@
+47 1 0:35 / / ro,relatime shared:1 - overlay composefs ro,seclabel,lowerdir+=/run/ostree/.private/cfsroot-lower,datadir+=/sysroot/ostree/repo/objects,redirect_dir=on,metacopy=on
+81 47 253:3 /ostree/deploy/default/var /var rw,relatime shared:214 master:4 - xfs /dev/vda3 rw,seclabel,inode64,logbufs=8,logbsize=32k,noquota

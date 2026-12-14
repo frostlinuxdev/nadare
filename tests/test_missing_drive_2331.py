@@ -49,6 +49,67 @@ def _make_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Config:
 # ---- 1-5: core/storage.py --------------------------------------------------
 
 
+@pytest.mark.parametrize("folder", [".cache/nadare/runners", "Games/NIKKE", "Games/prefix"])
+def test_atomic_home_allows_first_install(tmp_path, monkeypatch, folder):
+    """#2479: Bazzite mounts the home subvolume at the target of the /home link."""
+    from nadare.core import diskspace, storage
+
+    root = tmp_path / "root"
+    (root / "var/home/player").mkdir(parents=True)
+    (root / "home").symlink_to("var/home")
+    home = root / "home/player"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
+    _write_mount_tables(
+        tmp_path,
+        monkeypatch,
+        fstab=(
+            f"UUID=abc {root}/home btrfs subvol=home 0 0\n"
+            f"UUID=abc {root}/var btrfs subvol=var 0 0\n"
+        ),
+        mountinfo=(
+            "22 1 0:20 /root / ro - btrfs /dev/sda1 ro,subvol=/root\n"
+            f"30 22 0:21 /var {root}/var rw - btrfs /dev/sda1 rw,subvol=/var\n"
+            f"40 30 0:22 /home {root}/var/home rw - btrfs /dev/sda1 rw,subvol=/home\n"
+        ),
+    )
+    target = home / folder
+    if folder.endswith("runners"):
+        diskspace.check_space(target, 1)
+        target.mkdir(parents=True)
+        diskspace.check_space(target, 1)
+    elif folder.endswith("prefix"):
+        storage.require_path(target, kind="prefix")
+    else:
+        storage.guard_install(SimpleNamespace(install_dir=lambda: target))
+        assert not storage.is_unmounted_mountpoint(target)
+
+
+@pytest.mark.parametrize("mount_type", ["fstab", "autofs"])
+def test_own_folders_need_no_game_drive_but_removal_still_checks(tmp_path, monkeypatch, mount_type):
+    """#2479: cache and data are created on demand, even with incomplete mount tables."""
+    from nadare.core import diskspace, paths, removal, storage
+
+    _make_config(tmp_path, monkeypatch)
+    drive = tmp_path / "disk"
+    drive.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(drive))
+    monkeypatch.setenv("XDG_DATA_HOME", str(drive / "share"))
+    if mount_type == "fstab":
+        _write_mount_tables(tmp_path, monkeypatch, fstab=f"UUID=abc {drive} ext4 defaults 0 2\n")
+    else:
+        _write_mount_tables(
+            tmp_path, monkeypatch, mountinfo=f"55 22 0:42 / {drive} rw - autofs systemd-1 rw\n"
+        )
+    diskspace.check_space(paths.cache_dir() / "runners", 1)
+    diskspace.check_files(paths.runners_dir(), 1)
+    prefix = paths.profiles_dir() / "nikke/prefix"
+    storage.require_path(prefix, kind="prefix")
+    assert not removal.tree_safety({}, "nikke", prefix)[0]
+    with pytest.raises(BackendError, match="drive is not mounted"):
+        diskspace.free_bytes(drive / "nadare-games" / "Game")
+
+
 def test_storage_missing_dir_with_owned_record_returns_missing(tmp_path, monkeypatch):
     from nadare.core import storage
 
@@ -833,3 +894,49 @@ def test_a_moved_wrapper_on_a_mounted_drive_is_not_a_missing_drive(tmp_path):
         data_dir=tmp_path / "data",
     )
     assert problem is None
+
+
+@pytest.mark.parametrize(
+    "layout", ["bazzite-installer", "bazzite-image", "debian13", "ubuntu2604", "nixos2605-live"]
+)
+def test_home_on_sampled_mounts_2479(tmp_path, monkeypatch, layout):
+    """Keep real mount roots/options and relocate just the mount points to a test tree."""
+    from nadare.core import storage
+
+    samples = Path(__file__).parent / "fixtures" / "mounts"
+    root = tmp_path / "root"
+
+    def table(suffix, column):
+        rows = []
+        for line in (samples / f"{layout}.{suffix}").read_text().splitlines():
+            if not line or line.startswith("#"):
+                continue
+            fields = line.split()
+            if fields[column] != "/":
+                fields[column] = str(root / fields[column].lstrip("/"))
+            rows.append(" ".join(fields))
+        return "\n".join(rows)
+
+    fstab = table("fstab", 1)
+    mounts = table("mountinfo", 4)
+    _write_mount_tables(tmp_path, monkeypatch, fstab=fstab, mountinfo=mounts)
+    if layout.startswith("bazzite"):
+        (root / "var/home").mkdir(parents=True)
+        (root / "home").symlink_to("var/home")
+    home = root / "home/user"
+    (home / "empty").mkdir(parents=True)
+    (home / "filled").mkdir()
+    (home / "filled/file").touch()
+    monkeypatch.setenv("HOME", str(home))
+    for parent in (home, home.resolve()):
+        for folder in ("missing", "empty", "filled"):
+            assert storage.check_path(parent / folder, kind="install_dir") is None
+
+    if layout == "debian13":
+        drive = root / "mnt/data"
+        drive.mkdir(parents=True)
+        assert storage.check_path(drive) is None
+        # Simulate unplugging just the data drive, leaving its empty mount point.
+        unplugged = "\n".join(line for line in mounts.splitlines() if str(drive) not in line)
+        _write_mount_tables(tmp_path, monkeypatch, fstab=fstab, mountinfo=unplugged)
+        assert storage.check_path(drive).reason == "unmounted_drive"

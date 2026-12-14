@@ -239,7 +239,11 @@ def apply_extra_env(
             if env.get(key) != value:
                 log.warning("ignoring %s from extra env: the launch pins it", key)
             continue
-        env[key] = value
+        # The Vulkan loader checks presence, so "0" must remove the switch entirely.
+        if key == "DISABLE_LSFGVK" and value in ("0", ""):
+            env.pop(key, None)
+        else:
+            env[key] = value
     return env
 
 
@@ -297,6 +301,8 @@ def build_env(
         # are often the only words on why a game stopped (2026-11-26). A host or profile value wins.
         env.setdefault("WINEDEBUG", WINEDEBUG_DEFAULT)
 
+    # The Flatpak lsfg-vk extension can crash games when its profile lacks the DLL.
+    env.setdefault("DISABLE_LSFGVK", "1")
     configured = profile_value(profile or {}, "extra_env")
     apply_extra_env(env, configured if isinstance(configured, dict) else None, reserved=reserved)
     apply_extra_env(env, extra, reserved=reserved)

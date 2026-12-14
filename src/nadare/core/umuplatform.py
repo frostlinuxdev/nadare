@@ -240,7 +240,8 @@ def problems(runtime: Path, *, sandboxed: bool) -> list[str]:
 
 
 def check_runtimes(
-    runtimes: Iterable[Path], *, sandboxed: bool, on_check: Callable[[], None] | None = None
+    runtimes: Iterable[Path], *, sandboxed: bool, on_check: Callable[[], None] | None = None,
+    failed: set[Path] | None = None,
 ) -> list[str]:
     """Check all platforms in one pass, announcing the first slow verification only."""
     state = _load_state()
@@ -267,6 +268,8 @@ def check_runtimes(
         bad = verify(platform, runtime)
         if bad:
             found.extend(bad)
+            if failed is not None:
+                failed.add(runtime)
             state[key] = {"unchecked": True}
         else:
             state[key] = {"snapshot": snapshot}

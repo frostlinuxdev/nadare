@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 import pytest
+from _appimage_fixture import appimage_env, make_appimage
 
 from nadare.core import selfupdate
 from nadare.core.updatecheck import UpdateInfo
@@ -17,11 +18,7 @@ GH = UpdateInfo(
 
 
 def _appimage(folder: Path) -> Path:
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "Nadare-0.1.0b22-x86_64.AppImage"
-    path.write_bytes(b"old")
-    path.chmod(0o755)
-    return path
+    return make_appimage(folder / "Nadare-0.1.0b22-x86_64.AppImage")
 
 
 # ---- the reason, in core --------------------------------------------------------------------
@@ -29,20 +26,20 @@ def _appimage(folder: Path) -> Path:
 
 def test_a_replaceable_appimage_has_no_reason(tmp_path):
     path = _appimage(tmp_path / "apps")
-    assert selfupdate.why_not_replaceable({"APPIMAGE": str(path)}) == ""
-    assert selfupdate.appimage_target({"APPIMAGE": str(path)}) == path
+    assert selfupdate.why_not_replaceable(appimage_env(path)) == ""
+    assert selfupdate.appimage_target(appimage_env(path)) == path
 
 
 def test_not_running_as_an_appimage_is_named(tmp_path):
     assert selfupdate.why_not_replaceable({}) == selfupdate.NOT_APPIMAGE
     plain = tmp_path / "nadare"
     plain.write_bytes(b"x")
-    assert selfupdate.why_not_replaceable({"APPIMAGE": str(plain)}) == selfupdate.NOT_APPIMAGE
+    assert selfupdate.why_not_replaceable(appimage_env(plain)) == selfupdate.NOT_APPIMAGE
 
 
 def test_a_package_managed_build_is_named(tmp_path):
     path = _appimage(tmp_path / "apps")
-    env = {"APPIMAGE": str(path), "NADARE_MANAGED_UPDATES": "1"}
+    env = appimage_env(path, NADARE_MANAGED_UPDATES="1")
     assert selfupdate.why_not_replaceable(env) == selfupdate.MANAGED
     assert selfupdate.appimage_target(env) is None
 
@@ -54,7 +51,7 @@ def test_a_folder_the_user_cannot_write_is_named(tmp_path):
     path = _appimage(folder)
     folder.chmod(0o555)
     try:
-        env = {"APPIMAGE": str(path)}
+        env = appimage_env(path)
         assert selfupdate.why_not_replaceable(env) == selfupdate.NOT_WRITABLE
         assert selfupdate.appimage_target(env) is None
     finally:
@@ -66,7 +63,7 @@ def test_a_folder_others_can_change_is_named(tmp_path):
     path = _appimage(folder)
     folder.chmod(0o777)  # world-writable without the sticky bit
     try:
-        env = {"APPIMAGE": str(path)}
+        env = appimage_env(path)
         assert selfupdate.why_not_replaceable(env) == selfupdate.SHARED_FOLDER
         assert selfupdate.appimage_target(env) is None
     finally:

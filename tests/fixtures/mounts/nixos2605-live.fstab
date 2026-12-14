@@ -1,0 +1,1 @@
+tmpfs / tmpfs x-initrd.mount,mode=0755 0 0

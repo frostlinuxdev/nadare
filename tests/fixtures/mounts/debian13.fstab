@@ -1,0 +1,2 @@
+UUID=00000000-0000-0000-0000-000000000000 / ext4 errors=remount-ro 0 1
+UUID=00000000-0000-0000-0000-000000000001 /mnt/data ext4 defaults,nofail,noatime 0 2

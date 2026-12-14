@@ -1,0 +1,3 @@
+# #2479 installer layout, reduced to the two relevant subvolumes.
+UUID=00000000-0000-0000-0000-000000000000 /home btrfs subvol=home 0 0
+UUID=00000000-0000-0000-0000-000000000000 /var btrfs subvol=var 0 0

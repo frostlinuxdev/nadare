@@ -34,7 +34,7 @@ def _on_a_drive_that_is_away(link: Path) -> bool:
     if len(real.parts) < 2 or not os.path.lexists(Path(real.parts[0], real.parts[1])):
         return False  # a path from another machine (``/gone/...``): not a drive here
     try:
-        if storage.check_path(real) is not None:
+        if storage.check_path(real, for_removal=True) is not None:
             return True
         return storage._drive_looks_gone(real)
     except Exception:  # noqa: BLE001 - unsure: keep the link, umu reports the problem

@@ -264,7 +264,7 @@ def build_report(
     ]
     from nadare import __version__
 
-    from . import channel, sandbox
+    from . import channel, graphics, sandbox
 
     flatpak = sandbox.in_flatpak()
     lines += [
@@ -287,6 +287,7 @@ def build_report(
         f"{_display_kind()} / "
         f"{os.environ.get('XDG_CURRENT_DESKTOP', 'unknown')}",
         f"GPU: {_graphics_cards(_command(run_command, ['lspci']))}",
+        graphics.implicit_layer_summary(process.build_env(profile)),
         # The language helps with text problems in games; the timezone only says where someone is.
         f"Language: {os.environ.get('LANG', 'unknown')}",
         f"umu-run: {_command(run_command, ['umu-run', '--version'])}",

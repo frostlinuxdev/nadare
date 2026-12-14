@@ -119,6 +119,7 @@ def test_the_probe_runs_in_its_own_process_with_a_timeout(monkeypatch):
 
     def fake_run(argv, **kw):
         seen["argv"], seen["timeout"] = argv, kw.get("timeout")
+        assert kw["env"]["VK_LOADER_LAYERS_DISABLE"] == "~implicit~"
         return subprocess.CompletedProcess(argv, 0, json.dumps({"devices": [NVIDIA]}), "")
 
     monkeypatch.setattr(graphics.subprocess, "run", fake_run)

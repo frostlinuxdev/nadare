@@ -143,19 +143,15 @@ FETCH_NOTE = "Downloading the Steam Runtime for the Sandbox (one time, about 700
 def fetch_runtime(
     *, emit=None, cancel=None, run: Callable[..., subprocess.CompletedProcess] | None = None
 ) -> Path | None:
-    """The steamrt4 folder, copied or downloaded first when missing (#2399); ``None`` if not.
+    """The steamrt4 folder, downloaded first when missing (#2399); ``None`` if not.
 
-    The shared runtime is copied as on the umu path. Otherwise Nadare's umu downloads it with
+    Nadare's umu downloads it with
     ``UMU_NO_PROTON=1 RUNTIMEPATH=steamrt4``: umu fetches and checks the runtime and starts only
     ``/bin/true`` in it, no Proton and no game. This runs in Nadare, outside the game's Sandbox.
     Stop (``Cancelled``) is passed on; any other failure gives ``None``.
     """
     from . import umu
 
-    found = runtime_dir()
-    if found is not None:
-        return found
-    umu._migrate_runtime(emit)
     found = runtime_dir()
     if found is not None:
         return found

@@ -33,7 +33,7 @@ from ..core import (
 )
 from ..core.backends import BackendError
 from ..core.diskspace import human_size
-from ..core.events import Cancel, Event
+from ..core.events import Cancel, Emitter, Event
 from .steam_setup import SteamSetupDialog
 
 
@@ -83,6 +83,7 @@ def install_webview2(
     root: Path,
     run_env: Mapping[str, str] | None = None,
     cancel: Cancel | None = None,
+    emit: Emitter | None = None,
 ) -> steamrun.ActionResult:
     """Install WebView2 into one Steam game's prefix with the Proton that game uses.
 
@@ -139,6 +140,7 @@ def install_webview2(
             client_path=root,
             args=args,
             base_env=env_in,
+            emit=emit,
         )
         return subprocess.run(argv, env=env, cwd=prefix.parent, check=False).returncode  # noqa: S603
 
@@ -307,7 +309,7 @@ def build_dialog(
             if install_prefix_fn is not None:
                 return install_prefix_fn(game, key)
             if key == "webview2":
-                return install_webview2(game, root=steam_root, cancel=token)
+                return install_webview2(game, root=steam_root, cancel=token, emit=progress)
             return steamrun.ActionResult(False, "This fix is not available yet.")
 
         do_action = steamglue.make_actions(

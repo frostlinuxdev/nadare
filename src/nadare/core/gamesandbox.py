@@ -63,7 +63,7 @@ _RUNTIME_KEEP = ("pulse", "pipewire-0", "pipewire-0-manager")
 
 #: Variables that point at sockets Sandbox hides; left set, the game's own container
 #: (pressure-vessel) would try to bind them and stop.
-_HIDDEN_ENV = ("DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "GPG_AGENT_INFO")
+_HIDDEN_ENV = ("DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "SSH_AUTH_SOCK", "GPG_AGENT_INFO")
 
 
 def _is_loader_env(name: str) -> bool:
@@ -1006,6 +1006,9 @@ def wrap(
         flags += ["--tmpfs", "/tmp"]
         if Path("/tmp/.X11-unix").is_dir():
             flags += ["--ro-bind", "/tmp/.X11-unix", "/tmp/.X11-unix"]
+        # Without an address GIO can rediscover the host bus via X11 (dbus-launch).
+        # pressure-vessel would then require a missing /tmp/dbus-* socket (#2480).
+        flags += ["--setenv", "DBUS_SESSION_BUS_ADDRESS", "disabled:"]
     hidden: list[str] = []
     for mount in _HIDDEN_MOUNTS:
         # bwrap cannot mount on a symlink (/mnt -> var/mnt on Bazzite): use the target.

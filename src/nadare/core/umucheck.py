@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Nadare contributors
-"""Refuse a umu runtime folder that something other than umu changed (#2094).
+"""Replace or refuse a umu runtime folder that something other than umu changed (#2094).
 
 In the Sandbox the umu root is read-only, but each runtime folder (``steamrt4`` ...) stays
 writable: pressure-vessel writes ``var`` and the platform folder. Its other top-level entries
@@ -16,7 +16,9 @@ ones umu adds after unpacking. Every umu launch checks that first.
 
 from __future__ import annotations
 
+import contextlib
 import gzip
+import logging
 import os
 import zlib
 from collections.abc import Mapping
@@ -25,6 +27,8 @@ from pathlib import Path
 from . import umu, umuplatform
 from .backends import BackendError
 from .events import Emitter, Event, emitter
+
+log = logging.getLogger(__name__)
 
 ENTRY_POINT = "_v2-entry-point"
 #: Names umu itself adds beside the unpacked archive (a failed marker rename leaves the
@@ -69,32 +73,29 @@ def _link_problem(runtime: Path) -> str | None:
 
 
 def problems(root: Path) -> list[str]:
-    """One line per runtime folder under the umu ``root`` that umu did not leave as it is."""
-    try:
-        children = sorted(root.iterdir())
-    except OSError:
-        return []
+    """One line per problem under the umu root."""
+    return [line for runtime in _runtimes(root) for line in _problems(runtime)]
+
+
+def _problems(runtime: Path) -> list[str]:
     found: list[str] = []
-    for runtime in children:
-        if runtime.name.startswith(".") or runtime.is_symlink() or not runtime.is_dir():
-            continue  # umu's install scratch, its lock and its shim
-        link = _link_problem(runtime)
-        if link:
-            found.append(link)
-        listed = listed_names(runtime)
-        if listed is None:
-            continue  # older runtimes have no mtree: the link check above still holds
-        try:
-            present = {entry.name for entry in os.scandir(runtime)}
-        except OSError:
-            continue
-        for name in sorted(MARKERS & present):  # writable in the Sandbox: plain files only
-            entry = runtime / name
-            if entry.is_symlink() or not entry.is_file():
-                found.append(f"{runtime}: {name} is not a plain file")
-        extra = sorted(present - listed - UMU_ADDED)
-        if extra:
-            found.append(f"{runtime}: unexpected {', '.join(extra)}")
+    link = _link_problem(runtime)
+    if link:
+        found.append(link)
+    listed = listed_names(runtime)
+    if listed is None:
+        return found  # older runtimes have no mtree: the link check above still holds
+    try:
+        present = {entry.name for entry in os.scandir(runtime)}
+    except OSError:
+        return found
+    for name in sorted(MARKERS & present):  # writable in the Sandbox: plain files only
+        entry = runtime / name
+        if entry.is_symlink() or not entry.is_file():
+            found.append(f"{runtime}: {name} is not a plain file")
+    extra = sorted(present - listed - UMU_ADDED)
+    if extra:
+        found.append(f"{runtime}: unexpected {', '.join(extra)}")
     return found
 
 
@@ -113,29 +114,50 @@ def _runtimes(root: Path) -> list[Path]:
 def refuse_if_changed(
     env: Mapping[str, str], *, sandboxed: bool = False, emit: Emitter | None = None
 ) -> None:
-    """Raise :class:`BackendError` when the runtime folder this launch uses was changed.
+    """Let umu replace a changed owned runtime once. Refuse anything we cannot repair.
 
     A launch outside the Sandbox also verifies the platform files when a sandboxed launch ran
     since the last check (#2099); a sandboxed one only marks them unchecked.
     """
     base = env.get("UMU_FOLDERS_PATH", "")
     roots = [Path(base) / "umu"] if os.path.isabs(base) else umu.shared_runtime_roots()
-    found = [line for root in roots for line in problems(root)]
+    owned = os.path.isabs(base) and Path(base) == umu.runtime_base()
+    runtimes = [rt for root in roots for rt in _runtimes(root)]
+    failed: set[Path] = set()
+    found = []
+    for rt in runtimes:
+        if issues := _problems(rt):
+            failed.add(rt)
+            found.extend(issues)
 
     def announce() -> None:
         emitter(emit)(
             Event("step", "Checking the Steam Runtime files (a few seconds, only after a change)")
         )
 
-    if not found:
-        runtimes = (rt for root in roots for rt in _runtimes(root))
-        found = umuplatform.check_runtimes(runtimes, sandboxed=sandboxed, on_check=announce)
+    if not found or owned:
+        # Even if we replace one variant, the others must still pass before launch.
+        found.extend(umuplatform.check_runtimes(
+            (rt for rt in runtimes if rt not in failed),
+            sandboxed=sandboxed, on_check=announce, failed=failed,
+        ))
     if found:
+        log.warning("Steam Runtime check failed: %s", "; ".join(found))
+        if owned and umu.remove_runtime(Path(base), repair=failed):
+            emitter(emit)(Event("step", "Downloading the Steam Runtime again…"))
+            return
         raise BackendError(
             "The Steam Runtime folder was changed by something other than umu, so Nadare "
             "will not run it (" + "; ".join(found) + "). Remove it in Settings > Disk space "
             "(umu runtimes); Nadare downloads it again on the next Play."
         )
+
+    if owned and not sandboxed and not Path(base).is_symlink():
+        # A missing folder or an unchecked platform is not a verified replacement.
+        for rt in runtimes:
+            if (rt / "mtree.txt.gz").is_file():
+                with contextlib.suppress(OSError):
+                    (Path(base) / f".repair-{rt.name}").unlink(missing_ok=True)
 
 
 __all__ = ["ENTRY_POINT", "UMU_ADDED", "listed_names", "problems", "refuse_if_changed"]

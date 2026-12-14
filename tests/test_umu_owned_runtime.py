@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Owned runtime routing and b24/b25 upgrade regression tests (#1443)."""
 
-import fcntl
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -66,7 +64,7 @@ def test_launch_routes_only_managed_runtime(kind, monkeypatch, tmp_path):
 
 
 def test_managed_first_download_is_announced(monkeypatch):
-    """A managed launch with no runtime (fresh install, or a failed copy) says so first."""
+    """A managed launch with no runtime says so first."""
     monkeypatch.setattr(userns, "restricted", lambda: False)
     steps: list[str] = []
     routed = umu.prepare_runtime(
@@ -96,75 +94,28 @@ def test_system_umu_keeps_default_folder(monkeypatch, tmp_path):
     assert umu.FIRST_RUNTIME_NOTE in steps
 
 
-def test_migration_copies_once_and_keeps_shared(monkeypatch):
+@pytest.mark.parametrize("legacy_files", [False, True])
+def test_managed_launch_leaves_shared_runtime_alone(monkeypatch, legacy_files):
     monkeypatch.setattr(userns, "restricted", lambda: False)
     original = runtime(shared())
-    umu.prepare_runtime(str(umu.managed_path()), {})
-    copied = paths.data_dir() / "umu-runtime/umu" / original.relative_to(shared())
-    assert copied.read_text() == "runtime"
+    shim = shared() / "steamrt3/umu-shim"
+    shim.write_text("other launcher")
+    before = set(shared().rglob("*"))
+    base = umu.runtime_base()
+    base.mkdir(parents=True)
+    if legacy_files:
+        for name in (".migration-attempted", ".migration.lock"):
+            (base / name).write_text("old")
+    existing = set(base.iterdir())
+    events = []
+    env = {}
+    umu.prepare_runtime(str(umu.managed_path()), env, emit=events.append)
+    assert env["UMU_FOLDERS_PATH"] == str(base)
+    assert set(base.iterdir()) == existing
+    assert [event.message for event in events] == [umu.FIRST_RUNTIME_NOTE]
+    assert set(shared().rglob("*")) == before
     assert original.read_text() == "runtime"
-    copied.write_text("ours")
-    umu.prepare_runtime(str(umu.managed_path()), {})
-    assert copied.read_text() == "ours"
-
-
-@pytest.mark.parametrize("failure", ["copy", "space", "source-lock"])
-def test_migration_falls_back_to_download(failure, monkeypatch):
-    monkeypatch.setattr(userns, "restricted", lambda: False)
-    original = runtime(shared())
-    lock = None
-    if failure == "copy":
-
-        def fail_after_copy(argv, **kw):
-            runtime(Path(argv[-1]))
-            return SimpleNamespace(returncode=1)
-
-        monkeypatch.setattr(umu.subprocess, "run", fail_after_copy)
-    elif failure == "space":
-        monkeypatch.setattr(umu.shutil, "disk_usage", lambda p: SimpleNamespace(free=0))
-    else:
-        lock = (shared() / "umu.lock").open("w")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    try:
-        env = {}
-        umu.prepare_runtime(str(umu.managed_path()), env)
-        assert env["UMU_FOLDERS_PATH"] == str(paths.data_dir() / "umu-runtime")
-        assert not list((paths.data_dir() / "umu-runtime/umu").glob("*/pressure-vessel"))
-        assert original.read_text() == "runtime"
-        assert not list((paths.data_dir() / "umu-runtime").glob(".copy-*"))
-    finally:
-        if lock:
-            lock.close()
-
-
-def test_migration_serializes_launches(monkeypatch):
-    import threading
-    from concurrent.futures import ThreadPoolExecutor
-
-    monkeypatch.setattr(userns, "restricted", lambda: False)
-    runtime(shared())
-    real_run = umu.subprocess.run
-    entered, release = threading.Event(), threading.Event()
-    calls = []
-
-    def copy(*args, **kwargs):
-        with (paths.data_dir() / "umu-runtime/.migration.lock").open("r+") as lock:
-            with pytest.raises(BlockingIOError):
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        calls.append(args)
-        entered.set()
-        assert release.wait(5)
-        return real_run(*args, **kwargs)
-
-    monkeypatch.setattr(umu.subprocess, "run", copy)
-    with ThreadPoolExecutor(2) as pool:
-        one = pool.submit(umu.prepare_runtime, str(umu.managed_path()), {})
-        assert entered.wait(5)
-        two = pool.submit(umu.prepare_runtime, str(umu.managed_path()), {})
-        release.set()
-        one.result(timeout=5)
-        two.result(timeout=5)
-    assert len(calls) == 1
+    assert shim.read_text() == "other launcher"
 
 
 def test_old_profile_keeps_shared_and_offers_fix(monkeypatch, tmp_path):
@@ -200,7 +151,7 @@ def test_all_runtime_consumers_include_owned_root():
     assert umu.runtime_downloaded(str(umu.managed_path()))
 
 
-def test_managed_first_note_ignores_unmigrated_shared_runtime(monkeypatch):
+def test_managed_first_note_ignores_shared_runtime(monkeypatch):
     monkeypatch.setattr(userns, "restricted", lambda: False)
     runtime(shared())
     assert not umu.runtime_downloaded(str(umu.managed_path()))
@@ -269,22 +220,6 @@ def test_old_profile_does_not_probe_or_select_blocked_owned_bwrap(monkeypatch):
     assert not userns.blocks_runtime()
 
 
-def test_migration_does_not_retry_failed_copy(monkeypatch):
-    monkeypatch.setattr(userns, "restricted", lambda: False)
-    runtime(shared())
-    calls = []
-
-    def fail(*args, **kw):
-        calls.append(args[0])
-        return SimpleNamespace(returncode=1)
-
-    monkeypatch.setattr(umu.subprocess, "run", fail)
-    umu.prepare_runtime(str(umu.managed_path()), {})
-    umu.prepare_runtime(str(umu.managed_path()), {})
-    assert len(calls) == 1
-    assert "--reflink=auto" in calls[0]
-
-
 def test_steam_installer_uses_owned_runtime(monkeypatch, tmp_path):
     from nadare.core import steamrun
 
@@ -298,26 +233,6 @@ def test_steam_installer_uses_owned_runtime(monkeypatch, tmp_path):
         base_env={},
     )
     assert env["UMU_FOLDERS_PATH"] == str(paths.data_dir() / "umu-runtime")
-
-
-def test_killed_migration_is_swept_only_when_old_and_unlocked():
-    import time
-
-    base = paths.data_dir() / "umu-runtime"
-    old = base / ".copy-abcdefgh"
-    new = base / ".copy-fresh123"
-    for folder in (old, new):
-        folder.mkdir(parents=True)
-        (folder / "partial").write_text("copy")
-    before = time.time() - 2 * leftovers.MIN_AGE
-    os.utime(old, (before, before))
-    with (base / ".migration.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        leftovers.sweep()
-        assert old.exists()
-    leftovers.sweep()
-    assert not old.exists()
-    assert new.exists()
 
 
 def test_failed_profile_load_retains_shared_location(monkeypatch, tmp_path):
@@ -351,21 +266,3 @@ def test_existing_owned_runtime_is_kept_without_migration_marker(monkeypatch):
     assert not (paths.data_dir() / "umu-runtime/.migration-attempted").exists()
 
 
-def test_migration_tells_the_user_before_copying(monkeypatch):
-    """The one-time copy can take a while on a disk without reflinks: say so first."""
-    monkeypatch.setattr(userns, "restricted", lambda: False)
-    runtime(shared())
-    seen = []
-    real_run = umu.subprocess.run
-
-    def run(argv, **kw):
-        seen.append(("cp", list(steps)))
-        return real_run(argv, **kw)
-
-    steps: list[str] = []
-    monkeypatch.setattr(umu.subprocess, "run", run)
-    umu.prepare_runtime(str(umu.managed_path()), {}, emit=lambda e: steps.append(e.message))
-    assert seen and any("Copying" in s for s in seen[0][1])
-    steps.clear()
-    umu.prepare_runtime(str(umu.managed_path()), {}, emit=lambda e: steps.append(e.message))
-    assert steps == []

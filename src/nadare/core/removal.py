@@ -1086,6 +1086,7 @@ def _storage_problem(config, name: str) -> str | None:
         install_dir=install_dir,
         prefix=prefix,
         profile_name=name,
+        for_removal=True,
     )
     if problem is None:
         return None

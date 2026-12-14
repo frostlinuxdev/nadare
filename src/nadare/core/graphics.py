@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import process, vkprobe
+from . import mangohud, process, vkprobe
 from .config import profile_value
 
 #: Renderer profile values, in Settings order.
@@ -348,13 +348,59 @@ def _hardware_icd_present(dirs: tuple[str, ...] | None = None) -> bool:
     return False
 
 
+def implicit_layer_summary(env: Mapping[str, str]) -> str:
+    """Estimate enabled layers from manifest switches without opening their libraries."""
+    override = env.get("VK_IMPLICIT_LAYER_PATH")
+    paths = override or env.get("VK_ADD_IMPLICIT_LAYER_PATH", "")
+    roots = [Path(p) for p in paths.split(":") if p.startswith("/")]
+    if not override:
+        roots.extend(mangohud.default_layer_roots(env))
+        for base in env.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":"):
+            if base.startswith("/"):
+                roots.append(Path(base) / "vulkan/implicit_layer.d")
+    found = []
+    disabled = env.get("VK_LOADER_LAYERS_DISABLE", "").split(",")
+    if {"~all~", "~implicit~"}.intersection(disabled):
+        return "Vulkan implicit layers disabled by VK_LOADER_LAYERS_DISABLE"
+    for folder in dict.fromkeys(roots):
+        try:
+            files = sorted(folder.glob("*.json"))
+        except (OSError, ValueError):
+            continue
+        for path in files:
+            try:
+                if not path.is_file() or path.stat().st_size > 1024 * 1024:
+                    continue
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            layers = data.get("layers", [data.get("layer")])
+            for layer in layers if isinstance(layers, list) else []:
+                if not isinstance(layer, dict):
+                    continue
+                name = layer.get("name")
+                on = layer.get("enable_environment", {})
+                off = layer.get("disable_environment", {})
+                if not isinstance(name, str) or not name.isprintable() or name in disabled:
+                    continue
+                if not isinstance(on, dict) or not isinstance(off, dict):
+                    continue
+                if any(env.get(k) != v for k, v in on.items()) or any(k in env for k in off):
+                    continue
+                if str(path).isprintable():
+                    found.append(f"{name} ({path})")
+    return "Vulkan implicit layers (manifests): " + (", ".join(found) or "none detected")
+
+
 def _query_vulkan() -> VulkanInfo:
     exe = _vulkaninfo_path()
     if exe:
         try:
             proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
                 [exe, "--summary"],
-                env=process.child_environ(),
+                env={**process.child_environ(), "VK_LOADER_LAYERS_DISABLE": "~implicit~"},
                 capture_output=True,
                 text=True,
                 timeout=20,
@@ -401,7 +447,7 @@ def _run_vkprobe() -> dict | None:
     try:
         proc = subprocess.run(  # noqa: S603 - our own executable, fixed argv
             vkprobe.command(),
-            env=process.child_environ(),
+            env={**process.child_environ(), "VK_LOADER_LAYERS_DISABLE": "~implicit~"},
             capture_output=True,
             text=True,
             timeout=_VKPROBE_TIMEOUT,

@@ -3,7 +3,7 @@
 
 Option A (#2395) used only a steamrt4 that an earlier umu launch had left in Nadare's data, so
 on a fresh install it always fell back to the plain direct path. Now, when the runtime is
-missing, Nadare first copies the shared one (as the umu path does), and otherwise has its own
+missing, Nadare has its own
 umu download it: ``UMU_NO_PROTON=1 RUNTIMEPATH=steamrt4 umu-run /bin/true`` fetches and checks
 the runtime and starts nothing but ``true`` in it. This runs outside the game's Sandbox, in
 Nadare itself, before the game is started.
@@ -35,7 +35,6 @@ def _runtime(base: Path) -> Path:
 def base(tmp_path, monkeypatch):
     b = tmp_path / "umu-runtime"
     monkeypatch.setattr(umu, "runtime_base", lambda: b)
-    monkeypatch.setattr(umu, "_migrate_runtime", lambda emit=None: None)
     monkeypatch.setattr(umu, "resolve", lambda *a, **k: tmp_path / "umu-run")
     monkeypatch.setattr(umu, "run_argv", lambda exe, args: [str(exe), *args])
     return b
@@ -52,12 +51,22 @@ def test_a_present_runtime_downloads_nothing(base, monkeypatch):
     assert steamrtbox.fetch_runtime(run=lambda *a, **k: pytest.fail("ran umu")) == rt
 
 
-def test_the_shared_runtime_is_copied_first(base, monkeypatch):
-    found = []
-    monkeypatch.setattr(steamrtbox, "runtime_dir", lambda: found[0] if found else None)
-    monkeypatch.setattr(umu, "_migrate_runtime", lambda emit=None: found.append(base / "rt"))
-    got = steamrtbox.fetch_runtime(run=lambda *a, **k: pytest.fail("ran umu"))
-    assert got == base / "rt"
+def test_a_shared_runtime_is_left_alone(base, monkeypatch, tmp_path):
+    shared = _runtime(tmp_path / "shared")
+    bwrap = shared / "pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap"
+    bwrap.parent.mkdir(parents=True)
+    bwrap.write_text("shared")
+    monkeypatch.setattr(umu, "shared_runtime_roots", lambda: [shared.parent])
+
+    def run(argv, **k):
+        assert not (base / "umu").exists()
+        _runtime(base)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    assert steamrtbox.fetch_runtime(run=run) == base / "umu/steamrt4"
+    assert not (base / "umu/steamrt4" / bwrap.relative_to(shared)).exists()
+    assert bwrap.read_text() == "shared"
+    assert list(shared.parent.iterdir()) == [shared]
 
 
 def test_umu_downloads_it_with_no_proton_and_no_game(base, monkeypatch, tmp_path):

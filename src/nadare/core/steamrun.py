@@ -20,7 +20,7 @@ from typing import Any
 
 from . import flatpakgl, process, steamfix, steamtools, steamwayland, umu, umucheck
 from .backends import BackendError
-from .events import Cancelled
+from .events import Cancelled, Emitter
 from .steamtools import CompatEntry
 
 log = logging.getLogger(__name__)
@@ -402,6 +402,7 @@ def umu_run_command(
     client_path: Path,
     args: Iterable[str],
     base_env: dict[str, str],
+    emit: Emitter | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """The ``umu-run`` invocation and environment for a command inside one Steam prefix.
 
@@ -417,7 +418,7 @@ def umu_run_command(
     env["PROTONPATH"] = str(Path(proton).parent)
     env["GAMEID"] = "umu-0"
     umu.prepare_runtime(str(umu_run), env)
-    umucheck.refuse_if_changed(env)  # never run a runtime a sandboxed game changed (#2094)
+    umucheck.refuse_if_changed(env, emit=emit)
     env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = str(client_path)
     log.info("WebView2 installer: running through umu %s", umu_run)
     return argv, process.sanitize_game_env(env)
@@ -431,6 +432,7 @@ def installer_command(
     client_path: Path,
     args: Iterable[str],
     base_env: dict[str, str],
+    emit: Emitter | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """The command that runs an installer in one Steam game's prefix.
 
@@ -446,6 +448,7 @@ def installer_command(
             client_path=client_path,
             args=args,
             base_env=base_env,
+            emit=emit,
         )
     return proton_run_command(
         proton=proton,

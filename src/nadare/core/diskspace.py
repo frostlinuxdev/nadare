@@ -228,25 +228,35 @@ def install_space(
     one; what is already on disk (a resumed install) counts as written. Returns
     ``(size, folder)`` for the caller's wording, or ``None`` when either is unknown.
     """
-    from . import backends as core_backends
     from . import execmount
 
     storage.guard_install(backend)
     execmount.guard_install(backend)  # games cannot run from a noexec drive (#1861)
-    kind = str(getattr(backend, "kind", "") or "")
     folder = getattr(backend, "install_dir", None)
+    size = install_estimate(backend)
+    if not size or not callable(folder):
+        return None
+    path = Path(folder())
+    needed = max(0, size - tree_bytes(path))
+    check_space(path, needed, margin=margin)
+    return size, path
+
+
+def install_estimate(backend: object) -> int:
+    """Use the same quality and peak size for the space check and reservation (#2479)."""
+    from . import backends as core_backends
+
+    kind = str(getattr(backend, "kind", "") or "")
     # The peak: a fresh install may keep its archive while the tree unpacks (#1809).
     peak = getattr(backend, "install_space_hint", None)
     size = peak or getattr(backend, "install_size_hint", None)
-    if not size or not callable(folder):
-        return None
     # What the background check last saw the resolved plan weigh beats the offline constant
     # (#1967); the plan already reflects the profile's install choice. A declared peak (an
     # archive kept alongside the tree) still wins when it is larger.
     live = live_install_size(backend)
     if live > 0:
         size = max(live, int(peak or 0))
-    else:
+    elif size:
         asked = core_backends.install_choice(kind) if kind else None
         if asked is not None:
             option, sizes = asked
@@ -265,10 +275,7 @@ def install_space(
                 )
                 if choice_size:
                     size = choice_size
-    path = Path(folder())
-    needed = max(0, int(size) - tree_bytes(path))
-    check_space(path, needed, margin=margin)
-    return int(size), path
+    return int(size or 0)
 
 
 def _device(path: str | os.PathLike[str]) -> int:
@@ -613,6 +620,7 @@ __all__ = [
     "free_needed",
     "Reservation",
     "check_space",
+    "install_estimate",
     "live_install_size",
     "reserve",
     "tree_bytes",

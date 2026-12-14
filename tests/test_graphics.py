@@ -136,11 +136,12 @@ def _clear_caches() -> None:
 
 def test_vulkan_info_uses_vulkaninfo(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(graphics.shutil, "which", lambda name, path=None: "/usr/bin/vulkaninfo")
-    monkeypatch.setattr(
-        graphics.subprocess,
-        "run",
-        lambda *a, **k: types.SimpleNamespace(stdout=_SUMMARY, stderr="", returncode=0),
-    )
+
+    def summary(*args, **kwargs):
+        assert kwargs["env"]["VK_LOADER_LAYERS_DISABLE"] == "~implicit~"
+        return types.SimpleNamespace(stdout=_SUMMARY, stderr="", returncode=0)
+
+    monkeypatch.setattr(graphics.subprocess, "run", summary)
     info = graphics.vulkan_info()
     assert info.available
     assert info.device == "NVIDIA GeForce RTX 3060"

@@ -216,13 +216,7 @@ def operation_lock(operation: str, name: str):
 def reserve_install_space(backend: object, name: str) -> diskspace.Reservation | None:
     """Promise the missing install bytes; an unknown folder retains the old best effort rule."""
     execmount.guard_install(backend)  # games cannot run from a noexec drive (#1861)
-    size = getattr(backend, "install_space_hint", None) or getattr(
-        backend, "install_size_hint", None
-    )
-    # The plan the background check resolved, when one is cached (#1967).
-    live = diskspace.live_install_size(backend)
-    if live > 0:
-        size = max(live, int(getattr(backend, "install_space_hint", None) or 0))
+    size = diskspace.install_estimate(backend)
     folder = getattr(backend, "install_dir", None)
     if not size or not callable(folder):
         return None
@@ -230,7 +224,7 @@ def reserve_install_space(backend: object, name: str) -> diskspace.Reservation |
         path = Path(folder())
     except Exception:  # noqa: BLE001 - a failed size estimate must not block an install
         return None
-    needed = max(0, int(size) - diskspace.tree_bytes(path))
+    needed = max(0, size - diskspace.tree_bytes(path))
     return diskspace.reserve(path, needed, owner=name)
 
 

@@ -23,7 +23,7 @@ import signal
 from pathlib import Path
 from typing import Any
 
-from ..core import process, shadercache, storage
+from ..core import graphics, process, shadercache, storage
 from ..core.backends import BackendError, GameBackend, Option, Status, wine_prefix
 from ..core.events import Event, mask
 from .wine import (
@@ -226,6 +226,7 @@ class ScriptBackend(GamePidsMixin, GameBackend):
         host = dict(os.environ)
         shadercache.prepare(self.ctx.name, host, self.info)
         env = process.build_env(self.ctx.profile, base=host)
+        self.info(graphics.implicit_layer_summary(env))
         shadercache.log_caches(self.ctx.name, self.ctx.data_path() / "prefix", env, self.info)
         return stream(
             argv,

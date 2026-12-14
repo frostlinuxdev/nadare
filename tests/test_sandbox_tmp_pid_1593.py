@@ -11,6 +11,7 @@ profile flag exempts one game without turning the isolation off everywhere.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -360,3 +361,45 @@ def test_real_appimage_mount_in_tmp_stays_whole(prefix, real_bwrap, monkeypatch)
         assert flags[index - 1] == "--ro-bind"
     finally:
         shutil.rmtree(appdir)
+
+
+def test_private_tmp_blocks_session_bus_autolaunch_2480(prefix):
+    env = {
+        "DISPLAY": ":0",
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/dbus-session",
+        "AT_SPI_BUS_ADDRESS": "unix:path=/tmp/dbus-accessibility",
+    }
+    argv, child = gamesandbox.wrap(["true"], env, prefix=prefix)
+    assert "/tmp/dbus-" not in repr((argv, child))
+    # With DISPLAY and no explicit address, GIO can find the host bus via dbus-launch.
+    flags = _flags(argv)
+    i = flags.index("DBUS_SESSION_BUS_ADDRESS")
+    assert flags[i - 1 : i + 2] == ["--setenv", "DBUS_SESSION_BUS_ADDRESS", "disabled:"]
+
+
+@pytest.mark.parametrize("session", ["plasma", "gnome", "gamescope"])
+def test_session_sockets_in_private_tmp(session, prefix, tmp_path):
+    from nadare.core import process
+
+    sample = Path(__file__).parent / "fixtures" / "sessions" / f"{session}.env"
+    host = dict(line.split("=", 1) for line in sample.read_text().splitlines() if line[:1] != "#")
+    env = process.build_env(base=host)
+    argv, child = gamesandbox.wrap(["true"], env, prefix=prefix)
+    flags = _flags(argv)
+    bound = set()
+    for i, flag in enumerate(flags):
+        if flag == "--setenv":
+            child[flags[i + 1]] = flags[i + 2]
+        if flag in ("--bind", "--ro-bind"):
+            bound.add(flags[i + 2])
+    assert child["DBUS_SESSION_BUS_ADDRESS"] == "disabled:"  # block X11 autolaunch too
+    env_dir = tmp_path / "env"
+    env_dir.mkdir()
+    gamesandbox.wrap_flatpak(["true"], env, prefix=prefix, env_dir=env_dir)
+    entries = next(env_dir.iterdir()).read_text().split("\0")
+    flatpak = dict(entry.split("=", 1) for entry in entries if entry)
+    for game, mounts in ((child, bound), (flatpak, set())):
+        assert game["DISPLAY"] == host["DISPLAY"]
+        for name, value in game.items():
+            for path in re.findall(r"/tmp/[^,:; ]+", value.replace(str(tmp_path), "/fixture")):
+                assert path.startswith("/tmp/.X11-unix/") or path in mounts, name

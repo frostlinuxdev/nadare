@@ -180,3 +180,42 @@ def test_czn_takes_its_default_runner_family_from_core(tmp_path, monkeypatch):
     backend.resolve_runner()
     assert asked == [("stove-czn", False)]
     assert wanted == ["ge"]
+
+
+@pytest.mark.parametrize("setting", [None, "0", ""])
+def test_implicit_layers_in_game_and_report(tmp_path, monkeypatch, setting):
+    from nadare.core import mangohud, report
+
+    manifests = tmp_path / "implicit_layer.d"
+    manifests.mkdir()
+    path = manifests / "lsfg.json"
+    path.write_text(
+        '{"layer":{"name":"VK_LAYER_LSFG","library_path":"absent.so",'
+        '"disable_environment":{"DISABLE_LSFGVK":""}}}'
+    )
+    (manifests / "broken.json").write_text("{")
+    (manifests / "other.json").write_text(
+        '{"layers":[null, {"name":"VK_LAYER_ON","enable_environment":{"FEATURE":"1"}},'
+        '{"name":"VK_LAYER_OFF","enable_environment":{"FEATURE":"2"}}]}'
+    )
+    monkeypatch.setattr(mangohud, "default_layer_roots", lambda environ: (manifests,))
+    extra = {"FEATURE": "1"}
+    if setting is not None:
+        extra["DISABLE_LSFGVK"] = setting
+    backend = _winegame(tmp_path, extra_env=extra)
+    lines = []
+    backend.info = lines.append
+    _, env = backend._prefix_command(["game.exe"])
+    if setting is None:
+        assert env["DISABLE_LSFGVK"] == "1"
+    else:
+        assert "DISABLE_LSFGVK" not in env
+    text = report.build_report(
+        {"profiles": {"game": backend.ctx.profile}}, profile_name="game",
+        run_command=lambda *a, **kw: "unavailable", logs_path=tmp_path / "logs",
+    )
+    for output in ("\n".join(lines), text):
+        assert "VK_LAYER_ON" in output and "other.json" in output
+        assert "VK_LAYER_OFF" not in output
+        assert ("VK_LAYER_LSFG" in output) == (setting is not None)
+        assert ("lsfg.json" in output) == (setting is not None)

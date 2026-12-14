@@ -107,6 +107,49 @@ SHARED_FOLDER = "shared-folder"
 NO_ASSET = "no-asset"
 
 
+def _code_path() -> Path:
+    """Location of this module on disk (injectable for tests)."""
+    return Path(os.path.realpath(__file__))
+
+
+def _running_inside_appdir(env: Mapping[str, str]) -> bool:
+    """True when ``$APPDIR`` is an absolute path containing the running Nadare code (#2478)."""
+    raw = env.get("APPDIR")
+    if not raw:
+        return False
+    appdir = Path(raw)
+    if not appdir.is_absolute():
+        return False
+    try:
+        resolved = Path(os.path.realpath(appdir))
+        return _code_path().is_relative_to(resolved)
+    except OSError:
+        return False
+
+
+def _resolve_appimage_path(raw: str) -> Path | None:
+    """Resolve an absolute ``$APPIMAGE`` path to its real file, or ``None`` (#2478)."""
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        return None
+    try:
+        return candidate.resolve(strict=True)
+    except OSError:
+        return None
+
+
+def _is_type2_appimage(path: Path) -> bool:
+    """True when ``path`` is a regular ELF file with AppImage type-2 magic ``AI\\x02`` (#2478)."""
+    try:
+        if not path.is_file():
+            return False
+        with path.open("rb") as handle:
+            header = handle.read(11)
+    except OSError:
+        return False
+    return len(header) >= 11 and header[:4] == b"\x7fELF" and header[8:11] == b"AI\x02"
+
+
 def why_not_replaceable(env: Mapping[str, str] | None = None) -> str:
     """Why the running AppImage cannot be replaced by Nadare ("" when it can)."""
     env = os.environ if env is None else env
@@ -115,10 +158,10 @@ def why_not_replaceable(env: Mapping[str, str] | None = None) -> str:
     if platform.machine() != "x86_64":
         return NOT_APPIMAGE
     raw = env.get("APPIMAGE")
-    if not raw:
+    if not raw or not _running_inside_appdir(env):
         return NOT_APPIMAGE
-    path = Path(raw)
-    if not path.name.endswith(".AppImage") or not path.is_file():
+    path = _resolve_appimage_path(raw)
+    if path is None or not _is_type2_appimage(path):
         return NOT_APPIMAGE
     if not os.access(path.parent, os.W_OK | os.X_OK):
         return NOT_WRITABLE
@@ -132,7 +175,7 @@ def appimage_target(env: Mapping[str, str] | None = None) -> Path | None:
     env = os.environ if env is None else env
     if why_not_replaceable(env):
         return None
-    return Path(env["APPIMAGE"])
+    return _resolve_appimage_path(env["APPIMAGE"])
 
 
 _MOVE_OR_TOOL = (
@@ -382,6 +425,13 @@ def verify_signature(urls: AssetUrls, path: Path) -> None:
         ) from exc
 
 
+def _install_name(target: Path, filename: str) -> str:
+    """File name to write the update to: keep renamed non-.AppImage files in place (#2478)."""
+    if target.name.endswith(".AppImage"):
+        return filename
+    return target.name
+
+
 def install_update(new: Path, target: Path, filename: str, *, sha256: str | None = None) -> Path:
     """Put ``new`` next to ``target`` under ``filename``; keep the old file as ``*.previous``.
 
@@ -391,8 +441,10 @@ def install_update(new: Path, target: Path, filename: str, *, sha256: str | None
     A desktop or Steam shortcut made earlier holds the old file's exact path, so that path (and
     any older link left by a former update) becomes a relative link to the new file: the
     shortcut keeps starting Nadare (#869). A folder that refuses links just loses that nicety.
+    Files whose name does not end in ``.AppImage`` (such as Gear Lever's ``nadare.appimage``)
+    are replaced in place under their current name (#2478).
     """
-    dest = target.with_name(filename)
+    dest = target.with_name(_install_name(target, filename))
     backup = target.with_name(target.name + BACKUP_SUFFIX)
     if sha256 is not None and _sha256_file(new) != sha256.lower():
         # Checked again just before the swap: the file may have changed since the download
@@ -452,7 +504,7 @@ def _leave_links(old: Path, dest: Path) -> None:
     """Make ``old``, and every link in its folder that led to it, point at ``dest``."""
     stale = [old]
     try:
-        for entry in old.parent.glob("*.AppImage"):
+        for entry in old.parent.iterdir():
             if entry != old and entry.is_symlink() and entry.name != dest.name:
                 if os.path.normpath(os.readlink(entry)) in (old.name, str(old)):
                     stale.append(entry)

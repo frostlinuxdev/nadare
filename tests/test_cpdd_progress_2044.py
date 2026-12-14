@@ -14,12 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from nadare.core import download, externalops, externalpatch
+from nadare.core import download, externalops, externalpatch, umu
 from nadare.core.backends import BackendError
 from nadare.core.events import Event
 
 TOOL = externalpatch.CPDD_EN
-RUNTIME_STEP = "Copying the shared Steam Runtime for Nadare (one time)…"
+RUNTIME_STEP = umu.FIRST_RUNTIME_NOTE
 OPEN_STEP = (
     "CPDD is open in its own window. Choose your language and apply it, then close CPDD "
     "to come back to Nadare."

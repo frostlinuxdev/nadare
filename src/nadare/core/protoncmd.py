@@ -118,7 +118,7 @@ def proton_argv(
     if umu_run:
         owned = False
         if configured in ("", "umu-run") and hasattr(umu, "prepare_runtime"):
-            # Nadare's own umu: the runtime goes in its own folder (migration included).
+            # Nadare's own umu: the runtime goes in its own folder.
             owned = umu.prepare_runtime(str(umu_run), env, emit)
         if not owned:
             # A system or profile-named umu keeps umu's default location.
@@ -255,6 +255,7 @@ def finish_game_env(
     play_speedups(env, prefix, proton=kind == "proton", info=info)
     if kind == "proton":
         hoyo_timeout_fix(env, kind=backend_kind, runner=runner, info=info)
+    (log_line or info)(graphics.implicit_layer_summary(env))
     shadercache.log_caches(ctx.name, prefix, env, log_line or info, sandboxed=sandboxed)
     return process.sanitize_game_env(
         env, preserve=process.launchenv.explicit_names(ctx.profile, extra_env)

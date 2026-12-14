@@ -1,0 +1,2 @@
+30 22 0:21 /var /var rw - btrfs /dev/sda1 rw,subvol=/var
+40 30 0:22 /home /var/home rw - btrfs /dev/sda1 rw,subvol=/home

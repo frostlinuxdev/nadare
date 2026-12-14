@@ -6,18 +6,19 @@ Inside the Sandbox each umu runtime folder stays writable (pressure-vessel needs
 the platform folder), so a game could swap ``<rt>/umu`` (which umu runs instead of
 ``_v2-entry-point``) or add a newer ``*_platform_*`` folder (umu takes the highest). umu
 itself replaces a runtime folder whole on install and update, so a real one holds exactly the
-names in its ``mtree.txt.gz`` plus the three umu adds; anything else stops the launch.
+names in its ``mtree.txt.gz`` plus the three umu adds; anything else must be removed before launch.
 """
 
 from __future__ import annotations
 
+import fcntl
 import gzip
 import os
 from pathlib import Path
 
 import pytest
 
-from nadare.core import protoncmd, steamrun, umu, umucheck
+from nadare.core import protoncmd, steamrun, umu, umucheck, uninstall_all
 from nadare.core.backends import BackendError
 
 NAMES = (
@@ -198,3 +199,87 @@ def test_umus_marker_names_must_be_plain_files(tmp_path, name, kind):
         (rt / name).mkdir()
     found = umucheck.problems(tmp_path)
     assert found and name in found[0]
+
+
+def _changed_runtime(root):
+    rt = _runtime(root).rename(root / "steamrt3")
+    (rt / "umu-shim").write_text("old")
+    return rt
+
+
+def test_owned_shim_triggers_one_download_even_across_launches(caplog):
+    base = umu.runtime_base()
+    root = base / "umu"
+    rt = _changed_runtime(root)
+    other = _runtime(root)
+    events = []
+    env = {"UMU_FOLDERS_PATH": str(base)}
+    umucheck.refuse_if_changed(env, emit=events.append)
+    assert not rt.exists()
+    assert other.is_dir()
+    assert "unexpected umu-shim" in caplog.text
+    assert any(e.kind == "step" and "Downloading the Steam Runtime again" in e.message
+               for e in events)
+
+    umucheck.refuse_if_changed(env)  # another command before umu has downloaded it
+    other.rename(root / "saved")
+    _changed_runtime(root)
+    with pytest.raises(BackendError, match="umu-shim"):
+        umucheck.refuse_if_changed(env)
+    assert rt.is_dir()
+
+    (rt / "umu-shim").unlink()
+    umucheck.refuse_if_changed(env)  # a clean replacement allows a later, independent repair
+    (rt / "umu-shim").touch()
+    umucheck.refuse_if_changed(env)
+    assert not rt.exists()
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_shared_shim_is_refused_and_preserved(linked):
+    shared = umu.shared_runtime_roots()[0]
+    rt = _changed_runtime(shared)
+    env = {}
+    if linked:
+        base = umu.runtime_base()
+        base.mkdir(parents=True)
+        (base / "umu").symlink_to(shared)
+        env["UMU_FOLDERS_PATH"] = str(base)
+    with pytest.raises(BackendError, match="umu-shim") as err:
+        umucheck.refuse_if_changed(env)
+    assert str(rt if not linked else base / "umu/steamrt3") in str(err.value)
+    assert (rt / "umu-shim").read_text() == "old"
+
+
+def test_repair_refuses_a_running_game_or_locked_update(monkeypatch):
+    base = umu.runtime_base()
+    rt = _changed_runtime(base / "umu")
+    env = {"UMU_FOLDERS_PATH": str(base)}
+    with monkeypatch.context() as patch:
+        patch.setattr(uninstall_all, "_running_from", lambda root: ["game"])
+        with pytest.raises(BackendError):
+            umucheck.refuse_if_changed(env)
+    with (rt.parent / "umu.lock").open("r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(BackendError):
+            umucheck.refuse_if_changed(env)
+    assert rt.is_dir()
+    umucheck.refuse_if_changed(env)
+    assert not rt.exists()
+
+
+def test_steam_installer_reports_a_runtime_repair(tmp_path, monkeypatch):
+    monkeypatch.setattr(umu, "uses_owned_runtime", lambda exe: True)
+    rt = _changed_runtime(umu.runtime_base() / "umu")
+    events = []
+    steamrun.installer_command(
+        umu_run=str(umu.managed_path()),
+        proton=tmp_path / "proton",
+        compat_data=tmp_path,
+        client_path=tmp_path,
+        args=["installer.exe"],
+        base_env={},
+        emit=events.append,
+    )
+    assert not rt.exists()
+    assert any("Downloading the Steam Runtime again" in e.message for e in events)

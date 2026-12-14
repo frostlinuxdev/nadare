@@ -193,63 +193,6 @@ def _has_runtime(root: Path) -> bool:
     return any(root.glob("*/pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap"))
 
 
-def _migrate_runtime(emit: Emitter | None = None) -> None:
-    """Copy once while holding destination and source locks. Never remove shared data.
-
-    Called on launch workers, never a status poll. A failed attempt leaves umu to download.
-    The marker and lock live outside umu's tree so its updates cannot replace them.
-    """
-    from . import diskspace
-
-    base = runtime_base()
-    temporary = None
-    try:
-        base.mkdir(parents=True, exist_ok=True)
-        fd = os.open(base / ".migration.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            destination = base / "umu"
-            marker = base / ".migration-attempted"
-            if _has_runtime(destination) or marker.exists():
-                return
-            marker.touch()
-            for source in shared_runtime_roots():
-                if source.is_symlink() or not _has_runtime(source):
-                    continue
-                source_fd = os.open(
-                    source / "umu.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
-                )
-                try:
-                    fcntl.flock(source_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    needed = diskspace.tree_bytes(source)
-                    if shutil.disk_usage(base).free < needed * 1.05:
-                        return
-                    emitter(emit)(Event(
-                        "step", "Copying the shared Steam Runtime for Nadare (one time)…"
-                    ))
-                    temporary = Path(tempfile.mkdtemp(prefix=".copy-", dir=base))
-                    result = subprocess.run(
-                        ["cp", "-a", "--reflink=auto", "--", str(source) + "/.", str(temporary)],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL, check=False, env=process.child_environ(),
-                    )
-                    if result.returncode != 0 or not _has_runtime(temporary):
-                        return
-                    # An empty destination is harmless; a nonempty one is never overwritten.
-                    os.replace(temporary, destination)
-                    temporary = None
-                    return
-                finally:
-                    os.close(source_fd)
-        finally:
-            os.close(fd)
-    except OSError:
-        log.info("Could not copy the shared umu runtime; umu will download it", exc_info=True)
-    finally:
-        if temporary is not None:
-            shutil.rmtree(temporary, ignore_errors=True)
-
-
 def prepare_runtime(
     executable: str, env: dict[str, str], emit: Emitter | None = None
 ) -> bool:
@@ -259,7 +202,6 @@ def prepare_runtime(
     """
     if not uses_owned_runtime(executable):
         return False
-    _migrate_runtime(emit)
     env["UMU_FOLDERS_PATH"] = str(runtime_base())
     if not runtime_downloaded(executable):
         emitter(emit)(Event("step", FIRST_RUNTIME_NOTE))
@@ -712,39 +654,52 @@ def runtime_storage() -> list[tuple[Path, int]]:
             if root.is_dir() and not root.is_symlink()]
 
 
-def remove_runtime(root: Path) -> bool:
-    """Ask-first storage removal: recheck the path, processes and update locks."""
+def remove_runtime(root: Path, *, repair: set[Path] | None = None) -> bool:
+    """Remove a selected storage folder, or only the failed variants in our own folder."""
     from . import uninstall_all
 
     if root not in [runtime_base(), *shared_runtime_roots()] or root.is_symlink():
         return False
-    if not root.is_dir() or uninstall_all._running_from(root):
+    if repair is not None:
+        allowed = {runtime_base() / "umu" / name for name in _RUNTIME_FOLDERS.values()}
+        if root != runtime_base() or not repair or not repair <= allowed:
+            return False
+    if not root.is_dir():
         return False
-    lock_paths = ([root / ".migration.lock", root / "umu/umu.lock"]
-                  if root == runtime_base() else [root / "umu.lock"])
+    lock = root / "umu/umu.lock" if root == runtime_base() else root / "umu.lock"
     descriptors = []
     try:
         # Open the runtime folder and every folder below it without following links, then
-        # open each lock relative to them: O_NOFOLLOW on a lock alone cannot protect its
+        # open the lock relative to them: O_NOFOLLOW on a lock alone cannot protect its
         # parents. Folders above the runtime may be links (/home -> /var/home, a data
         # folder moved to another disk); only a link from the runtime on is refused.
         directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         root_fd = os.open(root, directory_flags)
         descriptors.append(root_fd)
-        for lock in lock_paths:
-            parent_fd = root_fd
-            for part in lock.relative_to(root).parts[:-1]:
-                try:
-                    parent_fd = os.open(part, directory_flags, dir_fd=parent_fd)
-                except FileNotFoundError:
-                    break
-                descriptors.append(parent_fd)
-            else:
-                fd = os.open(lock.name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
-                             0o600, dir_fd=parent_fd)
-                descriptors.append(fd)
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        shutil.rmtree(root)
+        parent_fd = root_fd
+        for part in lock.relative_to(root).parts[:-1]:
+            try:
+                parent_fd = os.open(part, directory_flags, dir_fd=parent_fd)
+            except FileNotFoundError:
+                if repair is not None:
+                    return False
+                break
+            descriptors.append(parent_fd)
+        else:
+            fd = os.open(lock.name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+                         0o600, dir_fd=parent_fd)
+            descriptors.append(fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if uninstall_all._running_from(root):
+            return False
+        if repair is None:
+            shutil.rmtree(root)
+        else:
+            # Keep umu.lock in place. A failed replacement must stop even after a restart.
+            for rt in repair:
+                marker = f".repair-{rt.name}"
+                os.close(os.open(marker, os.O_CREAT | os.O_EXCL, 0o600, dir_fd=root_fd))
+                shutil.rmtree(rt.name, dir_fd=parent_fd)
         return True
     except OSError:
         return False

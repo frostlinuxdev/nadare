@@ -1,0 +1,2 @@
+31 2 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw,errors=remount-ro
+201 31 8:17 / /mnt/data rw,noatime shared:160 - ext4 /dev/sdb1 rw

@@ -266,3 +266,19 @@ def test_one_runtime_check_per_play_with_three_installed_runtimes(tmp_path, stat
     (_platform(runtimes[-1]) / "files" / "unexpected").write_text("x")
     with pytest.raises(BackendError, match="unexpected"):
         play()
+
+
+def test_owned_platform_damage_triggers_one_download(state):
+    base = umu.runtime_base()
+    env = {"UMU_FOLDERS_PATH": str(base)}
+    rt = _runtime(base / "umu")
+    (_platform(rt) / "files" / "extra").touch()
+    steps = []
+    umucheck.refuse_if_changed(env, emit=steps.append)
+    assert not rt.exists()
+    assert "Downloading the Steam Runtime again" in steps[-1].message
+    rt = _runtime(base / "umu")
+    (_platform(rt) / "files" / "extra").touch()
+    with pytest.raises(BackendError, match="extra"):
+        umucheck.refuse_if_changed(env)
+    assert rt.is_dir()

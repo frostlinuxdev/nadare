@@ -248,31 +248,6 @@ def _sweep_umu_temps(folder: Path, now: float, min_age: float, result: Result) -
         os.close(fd)  # closing drops the lock
 
 
-def _sweep_runtime_copies(now: float, min_age: float, result: Result) -> None:
-    """A killed migration leaves a private copy; never touch a copy still in progress."""
-    from . import umu
-
-    base = umu.runtime_base()
-    candidates = []
-    for entry in _entries(base):
-        st = _lstat(entry)
-        if (re.fullmatch(r"\.copy-[a-z0-9_]{8}", entry.name) and st is not None
-                and stat.S_ISDIR(st.st_mode) and _old(st, now, min_age)):
-            candidates.append((entry, st))
-    if not candidates:
-        return
-    fd = os.open(base / ".migration.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return
-        for entry, st in candidates:
-            _remove(entry, st, result)
-    finally:
-        os.close(fd)
-
-
 def _system_temp() -> Path:
     """Where :mod:`tempfile` puts the Sandbox's link relay folders (tests point it elsewhere)."""
     return Path(tempfile.gettempdir())
@@ -285,7 +260,6 @@ def sweep(
     result = Result()
     when = time.time() if now is None else now
     steps = (
-        lambda: _sweep_runtime_copies(when, min_age, result),
         lambda: _sweep_cache(paths.cache_dir(), when, min_age, result),
         lambda: _sweep_unpacks(paths.runners_dir(), when, min_age, result),
         lambda: _sweep_link_relays(

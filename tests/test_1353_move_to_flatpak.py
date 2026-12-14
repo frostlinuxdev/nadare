@@ -379,8 +379,9 @@ def test_no_flatpak_folders_at_all_still_moves(home):
 
 @pytest.mark.parametrize("rel", [".local/share/Steam/steamapps/common/BA",
                                  ".steam/debian-installation/steamapps/common/BA"])
-def test_a_game_in_native_steam_is_visible_to_the_flatpak(home, rel):
+def test_a_game_in_native_steam_is_visible_to_the_flatpak(rel):
     """#1594: the Flatpak sees native Steam's folders, so their games are not flagged."""
+    home = Path("/home/user")  # A tmp_path under /mnt would grant the whole home.
     data = {"profiles": {"ba": {"title": "Blue Archive", "install_dir": str(home / rel)}}}
     assert flatpakmove._unreachable(data, home) == []  # noqa: SLF001
     data["profiles"]["ba"]["install_dir"] = str(home / "Elsewhere/BA")

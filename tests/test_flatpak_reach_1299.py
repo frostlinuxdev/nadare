@@ -59,6 +59,7 @@ def test_folders_the_flatpak_can_use_are_not_found(flatpak):
 
 def test_a_folder_that_is_visible_after_all_is_not_found(flatpak, tmp_path, monkeypatch):
     """The grants are parsed by us; a folder the Flatpak can see is never called out of reach."""
+    monkeypatch.setattr(flatpakfs, "_grants", lambda: ["home"])  # tmp_path may be under /mnt.
     there = tmp_path / "srv" / "Games"
     there.mkdir(parents=True)
     assert flatpakfs.unreachable_reason(there) is not None, "outside the grants as parsed"

@@ -9,6 +9,7 @@ import stat
 from pathlib import Path
 
 import pytest
+from _appimage_fixture import appimage_env, make_appimage
 from _httpserver import Server
 
 from nadare.core import selfupdate
@@ -80,32 +81,32 @@ def _appimage(tmp_path: Path, name: str = "Nadare-0.1.0b19-x86_64.AppImage") -> 
 
 
 def test_the_running_appimage_is_the_target(tmp_path):
-    path = _appimage(tmp_path)
-    assert selfupdate.appimage_target({"APPIMAGE": str(path)}) == path
+    path = make_appimage(tmp_path / "Nadare-0.1.0b19-x86_64.AppImage")
+    assert selfupdate.appimage_target(appimage_env(path)) == path
 
 
 def test_no_target_without_an_appimage(tmp_path):
     assert selfupdate.appimage_target({}) is None
-    assert selfupdate.appimage_target({"APPIMAGE": str(tmp_path / "missing.AppImage")}) is None
+    assert selfupdate.appimage_target(appimage_env(tmp_path / "missing.AppImage")) is None
     plain = tmp_path / "nadare"
     plain.write_bytes(b"x")
-    assert selfupdate.appimage_target({"APPIMAGE": str(plain)}) is None
+    assert selfupdate.appimage_target(appimage_env(plain)) is None
 
 
 def test_no_target_in_a_folder_that_cannot_be_written(tmp_path):
     if os.geteuid() == 0:
         pytest.skip("root can write anywhere")
-    path = _appimage(tmp_path)
+    path = make_appimage(tmp_path / "Nadare-0.1.0b19-x86_64.AppImage")
     tmp_path.chmod(0o555)
     try:
-        assert selfupdate.appimage_target({"APPIMAGE": str(path)}) is None
+        assert selfupdate.appimage_target(appimage_env(path)) is None
     finally:
         tmp_path.chmod(0o755)
 
 
 def test_package_managed_builds_never_update_themselves(tmp_path):
-    path = _appimage(tmp_path)
-    env = {"APPIMAGE": str(path), "NADARE_MANAGED_UPDATES": "1"}
+    path = make_appimage(tmp_path / "Nadare-0.1.0b19-x86_64.AppImage")
+    env = appimage_env(path, NADARE_MANAGED_UPDATES="1")
     assert selfupdate.appimage_target(env) is None
 
 

@@ -31,6 +31,7 @@ from ..core import (
     atomicfile,
     diskspace,
     download,
+    graphics,
     launchenv,
     process,
     sandbox,
@@ -300,11 +301,12 @@ class OsuBackend(GamePidsMixin, GameBackend):
         path = self._require_appimage()
         env = process.drop_secret_env(launchenv.inherit(os.environ, self.ctx.profile))
         configured = profile_value(self.ctx.profile, "extra_env")
-        extra_overrides: dict[str, str] = {}
+        extra_overrides = {"DISABLE_LSFGVK": "1"}
         process.apply_extra_env(
             extra_overrides, configured if isinstance(configured, dict) else None
         )
         env.update(extra_overrides)
+        self.info(graphics.implicit_layer_summary(env))
         in_flatpak = sandbox.in_flatpak()
         if "APPIMAGE_EXTRACT_AND_RUN" not in env and not in_flatpak and not _FUSE_DEVICE.exists():
             env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
