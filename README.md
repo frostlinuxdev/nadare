@@ -116,8 +116,9 @@ Running from source: [docs/SOURCE-INSTALL.md](docs/SOURCE-INSTALL.md).
 
 [Tester guide](docs/TESTERS.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) ·
 [Source install](docs/SOURCE-INSTALL.md) · [Catalog](docs/CATALOG.md) ·
-[Adding a backend](docs/BACKENDS.md) · [Coming soon](docs/UPCOMING.md) · [Architecture](docs/ARCHITECTURE.md) ·
-[Contributing](.github/CONTRIBUTING.md) · [How the code was made](docs/AI.md)
+[Adding a backend](docs/BACKENDS.md) · [Coming-soon feed](docs/UPCOMING.md) ·
+[Architecture](docs/ARCHITECTURE.md) · [Contributing](.github/CONTRIBUTING.md) ·
+[How the code was made](docs/AI.md)
 </details>
 
 ## License
