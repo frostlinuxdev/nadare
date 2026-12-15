@@ -7,6 +7,24 @@ from the **Store** inside Nadare.
 Screenshots are from a fresh Linux Mint 22.3 Cinnamon install. GNOME (Ubuntu, Fedora) and KDE
 look different, but the steps are the same.
 
+## What you need
+
+A Linux x86_64 desktop (Wayland or X11) and a working Vulkan driver (NVIDIA, or Mesa for AMD/Intel)
+**including its 32-bit Vulkan support**. The AppImage also needs `glibc` 2.35 or newer (Ubuntu 22.04+,
+Debian 12+, Fedora 36+, current Arch); the Flatpak brings its own runtime. There are no `.deb` or RPM
+packages.
+
+Nothing else is needed on most systems: Nadare downloads its own Proton runner and runs every game in
+the Steam Runtime, which brings the other 32-bit libraries with it. The first game you start
+downloads that runtime once (a few hundred MB). On Ubuntu 24.04 and newer, Nadare asks once for a
+permission the runtime needs (one password prompt). A Secret Service keyring (GNOME Keyring or
+KWallet) is optional and only used for *Remember me*. If a banner says a 32-bit graphics package or
+system libraries are missing, press **Install** on it.
+
+Tested on NVIDIA + CachyOS and on AMD (RX 7900 XTX, Mesa, Debian 13); the AppImage starts on
+Ubuntu 22.04 and 24.04, Debian 12, Fedora 44, Arch and Mint 22.1. Real game runs on Intel GPUs are
+not verified yet.
+
 ## Flatpak (including Bazzite / Bazaar)
 
 The Flatpak comes from our own signed repository at `https://flatpak.nadare.app/`, not from
