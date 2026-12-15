@@ -53,7 +53,7 @@ returns `44010`, stop and explain instead of retrying.
 
 - README + first-run screen: unofficial, may be against the game's terms,
   ban risk exists, do not use an account you cannot afford to lose.
-- `SECURITY.md`: what to do if an account may be compromised (CZN: log in
+- `.github/SECURITY.md`: what to do if an account may be compromised (CZN: log in
   again to invalidate the old session chain and change your password).
 
 ### Netmarble (Mongil: Star Dive)

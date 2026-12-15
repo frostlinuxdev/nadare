@@ -1,7 +1,7 @@
 # Adding a game backend
 
 This is the contributor guide for teaching Nadare a new game or runtime. It
-assumes you have read [ARCHITECTURE.md](../ARCHITECTURE.md) and the contract in
+assumes you have read [ARCHITECTURE.md](ARCHITECTURE.md) and the contract in
 `src/nadare/core/backends.py`.
 
 A backend is the **only** thing that knows how one game is installed, updated,
@@ -419,4 +419,4 @@ Run the suite with `./scripts/dev.sh test` (or `pytest -q`).
 - [ ] Registered in `_BUILTINS` (hand-written) or `core/directkinds.py`
       (`direct-*`/`launcher-*` catalog games), or via `register(...)` for a plugin.
 - [ ] Tests added; `ruff check`, `ruff format --check` and `pytest` pass.
-- [ ] README "Supported games" table and [PLAN.md](../PLAN.md) updated.
+- [ ] README "Supported games" table updated.

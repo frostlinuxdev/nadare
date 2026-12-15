@@ -20,7 +20,7 @@
 #               compromised eMudhra root.
 #   keyring, secretstorage
 #               tokens live in the system keyring (Secret Service / KWallet);
-#               "Remember me" needs them in the bundled build. See PRIVACY.md.
+#               "Remember me" needs them in the bundled build. See docs/PRIVACY.md.
 #   zstandard   HoYo's Sophon chunk manifests and game chunks are zstd frames.
 #
 certifi==2026.11.20 \

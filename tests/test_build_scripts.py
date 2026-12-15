@@ -368,7 +368,7 @@ class TestReleaseNaming:
         assert "SHA256SUMS" in script
 
     def test_contributing_documents_the_naming_rule(self):
-        contributing = _text("CONTRIBUTING.md")
+        contributing = _text(".github/CONTRIBUTING.md")
         assert "Nadare-<version>-x86_64.AppImage" in contributing
         assert "0.1.0-beta.1" in contributing  # named only as the form to avoid
 
@@ -451,7 +451,7 @@ class TestDocsMatchReality:
         assert "Nadare-0.1.0b1-x86_64.AppImage" in testing
 
     def test_contributing_does_not_call_the_recipe_current(self):
-        contributing = _text("CONTRIBUTING.md")
+        contributing = _text(".github/CONTRIBUTING.md")
         assert "AppImageBuilder" not in contributing
 
 
@@ -516,7 +516,7 @@ def test_one_flatpak_build_path():
     """#104: the old flatpak-builder script (SDK pulled live from Flathub) is gone; the Flatpak
     is staged from the AppImage's files and nothing names the old script any more."""
     assert not (_REPO_ROOT / "scripts" / "build_flatpak.sh").exists()
-    for rel in ("docs/PACKAGING.md", "ARCHITECTURE.md"):
+    for rel in ("docs/PACKAGING.md", "docs/ARCHITECTURE.md"):
         assert "build_flatpak.sh" not in _text(rel), rel
     assert "build_flatpak.sh" not in _text("packaging/flatpak/io.github.frostlinuxdev.Nadare.yml")
 

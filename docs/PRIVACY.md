@@ -60,7 +60,7 @@ Nadare does not read other launchers' cookies or saved logins.
 - The window needs a web engine; where the system has none (Steam Deck, the Flatpak), Nadare offers to download one once from the project's GitHub release, pinned and checksummed.
 - CZN's sign-in shows a QR code you scan with the STOVE mobile app.
 - **Remember me** keeps a per-profile token in the system keyring (`nadare-launcher`, `token:<profile>`) when `keyring` and a backend exist. There is no plaintext fallback: without a usable keyring the token stays in memory for the session, and `NADARE_NO_KEYRING=1` turns remembering off.
-- CZN's refresh token is keyring-only; `czn_auth.json` holds non-secret state, and `session.json` is `0600`, next to the stub, and removed when the game exits. See [docs/ACCOUNT-SAFETY.md](docs/ACCOUNT-SAFETY.md).
+- CZN's refresh token is keyring-only; `czn_auth.json` holds non-secret state, and `session.json` is `0600`, next to the stub, and removed when the game exits. See [docs/ACCOUNT-SAFETY.md](ACCOUNT-SAFETY.md).
 - Tokens never reach the log — `core/events.py` masks them before the log file, the CLI or the GUI — and are never written to `config.json`.
 
 ## Sandbox
@@ -95,8 +95,8 @@ rm -rf ~/.local/share/nadare ~/.config/nadare ~/.local/state/nadare ~/.cache/nad
 
 Clear keyring tokens with `secret-tool clear service nadare-launcher token:<profile>`, or remove the `nadare-launcher` service in your credential manager. Current versions never read or write `~/.config/nadare/secrets.json`; a leftover copy from an older beta can be deleted.
 
-Game files installed by a tool (such as the CZN game tree) belong to that tool; see Uninstall in [README.md](README.md).
+Game files installed by a tool (such as the CZN game tree) belong to that tool; see Uninstall in [README.md](../README.md).
 
 ## Reporting
 
-Never attach tokens, QR codes, `secrets.json`, `session.json`, raw sign-in traffic or full logs to an issue. Read [SECURITY.md](SECURITY.md) first.
+Never attach tokens, QR codes, `secrets.json`, `session.json`, raw sign-in traffic or full logs to an issue. Read [SECURITY.md](../.github/SECURITY.md) first.

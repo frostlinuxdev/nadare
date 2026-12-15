@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PRIVACY = (ROOT / "PRIVACY.md").read_text(encoding="utf-8")
+PRIVACY = (ROOT / "docs" / "PRIVACY.md").read_text(encoding="utf-8")
 
 #: Strings that look like hosts but are never contacted: XML namespaces in SVG/HTML parsing
 #: and licence texts shipped with fonts and 7-Zip.

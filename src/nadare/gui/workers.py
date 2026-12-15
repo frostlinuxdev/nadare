@@ -6,7 +6,7 @@ The GUI never calls a backend from the main thread. :class:`BackendWorker` is a
 ``QThread`` that builds the backend through ``core.backends.create`` and runs one
 operation, forwarding :class:`~nadare.core.events.Event` objects to Qt signals.
 :class:`BackendController` owns at most one worker per profile, which is exactly
-the "one mutating operation per profile" rule from ARCHITECTURE.md.
+the "one mutating operation per profile" rule from docs/ARCHITECTURE.md.
 """
 
 from __future__ import annotations

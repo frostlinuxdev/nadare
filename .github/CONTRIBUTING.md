@@ -8,7 +8,7 @@ By participating you agree your contributions are licensed under
 `GPL-3.0-or-later` at the file level; the combined work is `GPL-3.0-only`.
 `src/nadare/backends/czn/auth.py` is `GPL-3.0-only` and must stay that way (see
 [License](#license)). If AI assisted your change, say so in the PR description;
-see [docs/AI.md](docs/AI.md).
+see [docs/AI.md](../docs/AI.md).
 
 ## Development setup
 
@@ -91,7 +91,7 @@ docs/                 # AI.md, BACKENDS.md, ARTWORK.md, NEWS-SOURCES.md,
 ## Writing a backend
 
 The full guide, with a worked skeleton, is in
-[docs/BACKENDS.md](docs/BACKENDS.md). The short version:
+[docs/BACKENDS.md](../docs/BACKENDS.md). The short version:
 
 1. Subclass `nadare.core.backends.GameBackend`.
 2. Set `kind` (a registry key such as `"mygame"`).
@@ -189,7 +189,7 @@ cut from the development branch, so pull requests are not merged here directly. 
 is accepted, your commits are applied to the development branch as they are, under your
 name, usually with tests added. It then ships in the next release, which credits you on
 the release commit (`Co-authored-by`, so it counts on your GitHub profile), in the release
-notes and in [CONTRIBUTORS.md](CONTRIBUTORS.md). The pull request is closed with a link to
+notes and in [CONTRIBUTORS.md](../docs/CONTRIBUTORS.md). The pull request is closed with a link to
 that release. Fixes posted in an issue are credited the same way.
 
 ## Release artifacts and versioning

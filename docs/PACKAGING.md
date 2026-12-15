@@ -3,7 +3,7 @@
 One version string, everywhere: `0.1.0bN` from `pyproject.toml` (mirrored in
 `src/nadare/__init__.py`). Git tag `v<version>`, AppImage
 `Nadare-<version>-x86_64.AppImage`, checksums in `SHA256SUMS` next to it. See
-[CONTRIBUTING.md](../CONTRIBUTING.md#release-artifacts-and-versioning).
+[CONTRIBUTING.md](../.github/CONTRIBUTING.md#release-artifacts-and-versioning).
 
 ## Channels
 

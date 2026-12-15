@@ -82,7 +82,7 @@ def test_the_defaults_table_itself_is_never_mutated(tmp_path):
 
 
 def test_the_privacy_notes_describe_keyring_only_storage():
-    privacy = (ROOT / "PRIVACY.md").read_text(encoding="utf-8")
+    privacy = (ROOT / "docs" / "PRIVACY.md").read_text(encoding="utf-8")
     assert "falls back to `~/.config/nadare/secrets.json`" not in privacy
     assert "Only if the keyring is unavailable" not in privacy
     assert "no plaintext fallback" in privacy.lower()

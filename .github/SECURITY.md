@@ -52,7 +52,7 @@ Review logs yourself before sharing.
 ## How launch holds are issued
 
 A hold is an entry in `holds.json` that makes Nadare ask before a game starts; see
-[The notices feed](docs/NOTICES.md#holds). It is not a remote kill switch: it cannot remove
+[The notices feed](../docs/NOTICES.md#holds). It is not a remote kill switch: it cannot remove
 files, stop a running game, or turn off install, update or stop.
 
 - The list is signed with the release key whose public half ships in Nadare

@@ -16,7 +16,7 @@ re-reads the journal and rolls back (phase ``applying``) or finalises
 can never be tricked into writing outside the game root.
 
 Status: experimental. The module is complete and tested, but no backend calls it
-yet (the CZN and Yostar updaters manage their own writes); see PLAN.md.
+yet (the CZN and Yostar updaters manage their own writes).
 """
 
 from __future__ import annotations

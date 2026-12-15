@@ -28,8 +28,8 @@ human-maintained, even where the model produced a first draft:
 - the security decisions: secret handling, keyring rules, log masking, the
   refusal to fall back to plaintext for account credentials, and the journal
   recovery logic;
-- the ToS and account-safety analysis in `docs/ACCOUNT-SAFETY.md`, `PRIVACY.md`
-  and `SECURITY.md`, and the decision to state plainly that this software may
+- the ToS and account-safety analysis in `docs/ACCOUNT-SAFETY.md`, `docs/PRIVACY.md`
+  and `.github/SECURITY.md`, and the decision to state plainly that this software may
   put an account at risk;
 - the packaging, release process, checksum/signature verification and the
   per-distro testing matrix;
@@ -127,7 +127,7 @@ planned.
 - No game assets, credentials or provider secrets are shipped in this
   repository. Only the launcher code, its own icon and its own docs.
 - Nadare is not affiliated with any game publisher; see `README.md` and
-  `PRIVACY.md`.
+  `docs/PRIVACY.md`.
 - If your project's policy requires disclosure of AI-generated contributions,
   this file is that disclosure. Link it rather than paraphrasing it.
 

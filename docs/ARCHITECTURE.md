@@ -24,7 +24,7 @@ The `direct-*` kinds are `direct-r1999`, `direct-bpsr`, `direct-bd2`, `direct-ae
 `direct-zzz`. The only `launcher-*` kind is `launcher-nikke` (its sign-in needs the
 publisher's launcher); `launcher-nte` and `launcher-gfl2-haoplay` were retired for their direct
 kinds (2026-11-10). `launcher-tower-of-fantasy` is also retired in favor of `direct-tof`. Catalogue rows live in
-`core/directkinds.py`; see [docs/CATALOG.md](docs/CATALOG.md) for how they work
+`core/directkinds.py`; see [docs/CATALOG.md](CATALOG.md) for how they work
 and how to add one.
 
 `stellasora-yostar` subclasses `arknights-yostar` (`backends/arknights.py`) so the
@@ -107,7 +107,7 @@ include `supports_login`, `supports_remember_me`, `account_notice`,
 3. **State lives under `core.paths`** — never a hard-coded `~`.
 4. **Derived code keeps its licence header.** `backends/czn/auth.py` is GPL-3.0-only
    (from yporoc via czn-linux); every other file is offered as GPL-3.0-or-later, but
-   the combined work is GPL-3.0-only (see [docs/AI.md](docs/AI.md)).
+   the combined work is GPL-3.0-only (see [docs/AI.md](AI.md)).
 5. **Nadare drives external installers.** For STOVE games it uses `czn_auth.py`. For Yostar it uses
    Yostar's own launcher or a signed manifest. If the tool grows a `--json` mode,
    use it; otherwise parse its documented text output in one place.
@@ -131,7 +131,7 @@ and imports it lazily. Hand-written backends are listed there directly; the
 catalog's `direct-*` and `launcher-*` kinds come from `CATALOG_BACKENDS` in
 `core/directkinds.py`, which is merged into `_BUILTINS`. Add a hand-written
 backend to `_BUILTINS`; add a catalog game to `core/directkinds.py` (see
-[docs/CATALOG.md](docs/CATALOG.md)). `load_builtins()` resolves them,
+[docs/CATALOG.md](CATALOG.md)). `load_builtins()` resolves them,
 `is_available(kind)` reports whether one loaded, and `unavailable()` lists
 built-ins whose import failed — for example a backend left out of a bundle.
 Unknown or unavailable kinds degrade gracefully rather than crashing the app.

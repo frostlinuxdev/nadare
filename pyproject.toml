@@ -65,3 +65,14 @@ markers = [
 
 [tool.setuptools.package-data]
 nadare = ["assets/*", "assets/fonts/*", "assets/icons/*", "assets/licenses/*", "assets/locales/*.json", "backends/**/*.c", "core/shim_src/*.c"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W"]
+ignore = [
+    # Whitespace before ':' conflicts with ruff-format slice formatting.
+    "E203",
+]

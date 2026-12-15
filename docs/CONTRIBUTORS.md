@@ -11,4 +11,4 @@ who sent code, diagnoses and fixes:
 
 Releases reach this repository as one commit each, so contributors are credited on that commit
 (`Co-authored-by`) and in the release notes rather than as merged pull requests; see
-[CONTRIBUTING.md](CONTRIBUTING.md#how-pull-requests-land).
+[CONTRIBUTING.md](../.github/CONTRIBUTING.md#how-pull-requests-land).
