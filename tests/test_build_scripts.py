@@ -348,9 +348,10 @@ class TestBundledXcbPlatform:
             assert lib in script, f"{lib} must be checked inside the AppImage"
 
     def test_readme_no_longer_says_the_xcb_libraries_are_not_bundled(self):
-        readme = _text("README.md")
-        assert "does **not** bundle" not in readme
-        assert "bundles the GL loader" in readme
+        # The requirements moved from the README to docs/INSTALL.md.
+        readme, install = _text("README.md"), _text("docs/INSTALL.md")
+        assert "does **not** bundle" not in readme + install
+        assert "bundles the GL loader" in install
 
 
 

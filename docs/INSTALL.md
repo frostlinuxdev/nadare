@@ -17,9 +17,10 @@ packages.
 Nothing else is needed on most systems: Nadare downloads its own Proton runner and runs every game in
 the Steam Runtime, which brings the other 32-bit libraries with it. The first game you start
 downloads that runtime once (a few hundred MB). On Ubuntu 24.04 and newer, Nadare asks once for a
-permission the runtime needs (one password prompt). A Secret Service keyring (GNOME Keyring or
-KWallet) is optional and only used for *Remember me*. If a banner says a 32-bit graphics package or
-system libraries are missing, press **Install** on it.
+permission the runtime needs (one password prompt). The AppImage bundles the GL loader and the Qt
+X11 platform libraries it needs. A Secret Service keyring (GNOME Keyring or KWallet) is optional and
+only used for *Remember me*. If a banner says a 32-bit graphics package or system libraries are
+missing, press **Install** on it.
 
 Tested on NVIDIA + CachyOS and on AMD (RX 7900 XTX, Mesa, Debian 13); the AppImage starts on
 Ubuntu 22.04 and 24.04, Debian 12, Fedora 44, Arch and Mint 22.1. Real game runs on Intel GPUs are
