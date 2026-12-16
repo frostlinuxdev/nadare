@@ -395,5 +395,10 @@
   "Remove the game with its Wine prefix, then add it again: the game files can stay where they are, and the Wine prefix goes in the Default library.": "Remove the game with its Wine prefix, then add it again: the game files can stay where they are, and the Wine prefix goes in the Default library.",
   "Remove the game, then add it again on a Linux drive.": "Remove the game, then add it again on a Linux drive.",
   "This game's Wine prefix is on a Windows (NTFS) drive, where it can break when Windows uses the drive.": "This game's Wine prefix is on a Windows (NTFS) drive, where it can break when Windows uses the drive.",
-  "Uninstall or remove…": "Uninstall or remove…"
+  "Uninstall or remove…": "Uninstall or remove…",
+  "Click, then press the key (for example Print or Ctrl+F12). Empty turns it off.": "Click, then press the key (for example Print or Ctrl+F12). Empty turns it off.",
+  "choose where screenshots go": "choose where screenshots go",
+  "Choose…": "Choose…",
+  "JPEG (smaller files)": "JPEG (smaller files)",
+  "PNG (lossless, about 6× larger)": "PNG (lossless, about 6× larger)"
 }

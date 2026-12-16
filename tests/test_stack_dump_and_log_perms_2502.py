@@ -22,6 +22,7 @@ def test_gui_run_registers_sigusr1_stack_dump(tmp_path: Path, monkeypatch: pytes
     """gui.run() installs the SIGUSR1 stack dump handler without needing run_cli (#2502)."""
     from nadare import gui
     from nadare.core import imagecodec
+    from nadare.gui import screenshots as screenshot_keys
     from nadare.gui import workers
 
     if not hasattr(signal, "SIGUSR1"):
@@ -53,6 +54,9 @@ def test_gui_run_registers_sigusr1_stack_dump(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setattr(gui, "open_window", lambda *a, **k: _FakeWindow())
     monkeypatch.setattr(gui, "_install_signal_handlers", lambda _w: {})
     monkeypatch.setattr(gui, "_restore_signal_handlers", lambda _p: None)
+    monkeypatch.setattr(
+        screenshot_keys, "install", lambda _parent: SimpleNamespace(shutdown=lambda: None)
+    )
     monkeypatch.setattr(workers, "wait_detached", lambda _ms: True)
     monkeypatch.setattr(imagecodec, "close", lambda: True)
     monkeypatch.setattr(paths, "logs_dir", lambda: tmp_path / "logs")

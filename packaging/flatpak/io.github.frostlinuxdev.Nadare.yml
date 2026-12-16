@@ -63,6 +63,8 @@ finish-args:
   - --talk-name=org.kde.kwalletd6
   - --talk-name=org.kde.kwalletd5
   - --talk-name=org.freedesktop.Notifications
+  # A game's screenshot key on KDE is a kglobalaccel shortcut, set while the game runs.
+  - --talk-name=org.kde.kglobalaccel
   # The tray icon (#2256).
   - --talk-name=org.kde.StatusNotifierWatcher
   # Gamescope runs on the host.

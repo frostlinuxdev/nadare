@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QKeySequenceEdit,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -42,6 +43,7 @@ from ..core import app_uninstall as app_uninstall  # noqa: E402, F401
 from ..core import community as community  # noqa: E402, F401
 from ..core import flatpakmove, gamefolders, importmove, sandbox, steamdeck
 from ..core import libraries as core_libraries
+from ..core import screenshots as core_screenshots
 from ..core.backends import Option
 from ..core.config import Config
 from . import i18n
@@ -106,6 +108,23 @@ REMEMBER_HINT = (
 
 #: Plain names of the folder settings, for the "points outside the game folder" note.
 _FOLDER_KEY_NAMES = {"install_dir": "Game folder", "prefix": "Wine prefix"}
+
+
+def screenshot_desktop_note(desktop: str | None = None) -> str:
+    """What the screenshot key cannot do on this desktop, or ``""`` when nothing is missing."""
+    current = core_screenshots.desktop() if desktop is None else desktop
+    if not current:
+        return (
+            "This desktop has no global shortcuts Nadare can set (for example Steam's Game "
+            "Mode), so the key does nothing here. Use the desktop's or Steam's own screenshot "
+            "key."
+        )
+    if current == core_screenshots.X11 and core_screenshots.wayland_session():
+        return (
+            "On this desktop the key works only while the game runs as an X11 (XWayland) "
+            "window, which is Proton's default."
+        )
+    return ""
 
 
 def libraries_display(path: Path) -> str:
@@ -391,6 +410,52 @@ class SettingsPage(
             self._with_browse(self.background, "image", clear=True, fetch=True),
         )
         general_layout.addWidget(appearance_card)
+
+        # ---- screenshots ----------------------------------------------------
+        screenshots_card, screenshots_form = self._section(
+            "Screenshots",
+            "Press the key while this game runs to save a screenshot into the folder. If your "
+            "desktop already uses that key (for example Print for its own screenshot tool), "
+            "Nadare takes it over while the game runs and gives it back when the game closes.",
+        )
+        self.screenshot_key = QKeySequenceEdit()
+        self.screenshot_key.setMaximumSequenceLength(1)
+        self.screenshot_key.setClearButtonEnabled(True)
+        self.screenshot_key.setToolTip(
+            i18n.tr(
+                "Click, then press the key (for example Print or Ctrl+F12). Empty turns it off."
+            )
+        )
+        screenshots_form.addRow("Screenshot key", self.screenshot_key)
+        self.screenshot_dir = QLineEdit()
+        self.screenshot_dir.setReadOnly(True)
+        self.screenshot_dir.setPlaceholderText(i18n.tr("choose where screenshots go"))
+        folder_row = QWidget()
+        folder_layout = QHBoxLayout(folder_row)
+        folder_layout.setContentsMargins(0, 0, 0, 0)
+        folder_layout.setSpacing(8)
+        folder_layout.addWidget(self.screenshot_dir, 1)
+        choose = QPushButton(i18n.tr("Choose…"))
+        choose.setObjectName("GhostButton")
+        choose.clicked.connect(self._choose_screenshot_dir)
+        folder_layout.addWidget(choose)
+        clear = QPushButton(i18n.tr("Clear"))
+        clear.setObjectName("GhostButton")
+        clear.clicked.connect(self.screenshot_dir.clear)
+        folder_layout.addWidget(clear)
+        screenshots_form.addRow("Folder", folder_row)
+        self.screenshot_format = QComboBox()
+        self.screenshot_format.addItem(i18n.tr("JPEG (smaller files)"), core_screenshots.JPEG)
+        self.screenshot_format.addItem(
+            i18n.tr("PNG (lossless, about 6× larger)"), core_screenshots.PNG
+        )
+        screenshots_form.addRow("Format", self.screenshot_format)
+        self.screenshot_note = QLabel(screenshot_desktop_note())
+        self.screenshot_note.setObjectName("Muted")
+        self.screenshot_note.setWordWrap(True)
+        self.screenshot_note.setVisible(bool(self.screenshot_note.text()))
+        screenshots_form.addRow("", self.screenshot_note)
+        general_layout.addWidget(screenshots_card)
 
         # ---- launcher -------------------------------------------------------
         launcher_card, launcher_form = self._section(
@@ -702,6 +767,13 @@ class SettingsPage(
         outer.addLayout(form)
         self._search_add_card(frame, heading, hint, form)
         return frame, form
+
+    def _choose_screenshot_dir(self) -> None:
+        from .screenshots import choose_folder
+
+        chosen = choose_folder(self.window(), "Folder for screenshots", self.screenshot_dir.text())
+        if chosen:
+            self.screenshot_dir.setText(chosen)
 
     def _with_browse(
         self, line_edit: QLineEdit, kind: str, *, clear: bool = False, fetch: bool = False
