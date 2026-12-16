@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -20,7 +21,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...core import artwork as artwork_core
-from ...core import flatpakfs, fstype, gamefolders, graphicsapi, paths, runlog
+from ...core import flatpakfs, fstype, gamefolders, graphicsapi, paths, runlog, screenshots
 from ...core import runners as runners_core
 from ...core.backends import kinds, supports_remake_prefix, supports_remember_me
 from ...core.config import Config, ProfileRemovedElsewhere, as_bool
@@ -45,6 +46,9 @@ class PersistenceMixin:
         state: dict[str, Any] = {
             "title": self.title.text(),
             "background": self.background.text(),
+            "screenshot_key": self._screenshot_key_text(),
+            "screenshot_dir": self.screenshot_dir.text(),
+            "screenshot_format": self.screenshot_format.currentData(),
             "remember": self.remember.isChecked(),
             "language": self.language.currentData(),
             "download_speed_limit": self.download_speed_limit.value(),
@@ -77,6 +81,19 @@ class PersistenceMixin:
                 state[key] = tuple(widget.values())
         return state
 
+    def _screenshot_key_text(self) -> str:
+        return self.screenshot_key.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
+
+    def _screenshot_problem(self) -> str:
+        """Why the Screenshots section cannot be saved, or ``""``."""
+        key = self._screenshot_key_text()
+        problem = screenshots.problem(key)
+        if problem:
+            return problem
+        if key and not self.screenshot_dir.text().strip():
+            return "Choose a folder for screenshots, or clear the screenshot key."
+        return ""
+
     def _has_unsaved_changes(self) -> bool:
         return self._loaded_state is not None and self._loaded_state != self._form_state()
 
@@ -107,6 +124,14 @@ class PersistenceMixin:
                 self.runner.setEditText(runner_text)
             self._update_runner_behind()
             self.background.setText(str(data.get("custom_background") or ""))
+            self.screenshot_key.setKeySequence(
+                QKeySequence.fromString(
+                    str(data.get(screenshots.KEY) or ""), QKeySequence.SequenceFormat.PortableText
+                )
+            )
+            self.screenshot_dir.setText(str(data.get(screenshots.FOLDER) or ""))
+            index = self.screenshot_format.findData(str(data.get(screenshots.FORMAT) or ""))
+            self.screenshot_format.setCurrentIndex(max(index, 0))
             self._load_options(kind, data)
             self._update_free_hints()
             self._refresh_backup_row(data)
@@ -319,6 +344,10 @@ class PersistenceMixin:
             # The user typed a custom runner path/tag.
             runner_value = runner_text
 
+        screenshot_problem = self._screenshot_problem()
+        if screenshot_problem:
+            QMessageBox.critical(self, i18n.tr("Settings"), screenshot_problem)
+            return
         if not self._confirm_environment(data):
             return
         if self._refuse_broken_values(backend, runner_text, index):
@@ -383,6 +412,12 @@ class PersistenceMixin:
                 else:
                     artwork.art_source(data).pop("custom_background", None)
                 data["remember_me"] = bool(self.remember.isChecked())
+                self._store(data, screenshots.KEY, self._screenshot_key_text())
+                self._store(data, screenshots.FOLDER, self.screenshot_dir.text().strip())
+                chosen_format = self.screenshot_format.currentData()
+                if chosen_format == screenshots.JPEG:
+                    chosen_format = ""  # the default is not stored
+                self._store(data, screenshots.FORMAT, chosen_format)
                 self._store_app_settings(draft.settings)
                 for kind, path in self._pending_art.items():
                     artwork.record_thirdparty(data, path, kind)

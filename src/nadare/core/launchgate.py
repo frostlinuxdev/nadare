@@ -13,7 +13,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from . import execmount, flatpakgl, holds, inhibit, nvidiarestart, playtime, storage
+from . import (
+    execmount,
+    flatpakgl,
+    holds,
+    inhibit,
+    nvidiarestart,
+    playtime,
+    screenshots,
+    storage,
+)
 from .backends import BackendError
 from .config import as_bool
 
@@ -81,12 +90,14 @@ def play(backend: Any, *, ignore_hold: bool = False) -> int:
     """Run every pre-Play check, then the game; returns the game's exit code."""
     check(backend, ignore_hold=ignore_hold)
     inhibitor = inhibit.hold(_inhibit_reason(backend)) if _inhibit_enabled(backend) else None
+    screenshot_key = screenshots.hold(backend)
     try:
         with playtime.session(getattr(getattr(backend, "ctx", None), "name", None)) as play:
             code = int(backend.launch() or 0)
             play.finished(code)
             return code
     finally:
+        screenshot_key.release()
         if inhibitor is not None:
             inhibitor.release()
 
