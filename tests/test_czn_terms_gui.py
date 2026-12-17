@@ -247,6 +247,7 @@ def test_a_terms_failure_for_czn_offers_the_terms(tmp_path, qapp, monkeypatch, o
     monkeypatch.setattr(window, "_offer_terms", lambda p, op: offered.append((p, op)))
     monkeypatch.setattr(window.controller, "start", lambda *a, **k: True)
     monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
     try:
         window._on_failed("czn", operation, CznBackend.TERMS_MESSAGE)
         assert offered == [("czn", operation)]
@@ -262,6 +263,7 @@ def test_other_failures_and_other_games_do_not_offer_the_terms(tmp_path, qapp, m
     monkeypatch.setattr(window, "_offer_terms", lambda p, op: offered.append((p, op)))
     monkeypatch.setattr(window.controller, "start", lambda *a, **k: True)
     monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
     try:
         window._on_failed("czn", "login", "STOVE returned an unexpected error")
         window._on_failed("czn", "install", CznBackend.TERMS_MESSAGE)
@@ -316,6 +318,7 @@ def test_a_terms_failure_on_the_open_page_shows_no_failure_box_first(
     monkeypatch.setattr(window, "_offer_terms", lambda p, op: offered.append((p, op)))
     monkeypatch.setattr(window.controller, "start", lambda *a, **k: True)
     monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
     monkeypatch.setattr(
         window.game, "_failure_choice", lambda title, message, can_retry: boxes.append(title)
     )

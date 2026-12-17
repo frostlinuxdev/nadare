@@ -49,8 +49,8 @@ def timed_log(tmp_path, monkeypatch, clock):
 
 def test_note_times_every_line_from_log_open(timed_log):
     lines = timed_log.read_text().splitlines()
-    assert lines[1].startswith("===== ") and "launch (g) | nadare" in lines[1]
-    assert lines[2:] == [
+    assert lines[0].startswith("===== ") and "launch (g) | nadare" in lines[0]
+    assert lines[5:] == [
         "+  12.3s [log] checking",
         "+  12.3s password=<redacted>",
         "+  12.3s [end] exit=0 after 12s",
@@ -58,15 +58,16 @@ def test_note_times_every_line_from_log_open(timed_log):
 
 
 @pytest.mark.parametrize("operation", ["news", "status", "media"])
-def test_background_note_keeps_original_format(tmp_path, monkeypatch, clock, operation):
+def test_background_note_gets_offsets(tmp_path, monkeypatch, clock, operation):
     monkeypatch.setattr(workers.paths, "logs_dir", lambda: tmp_path / "logs")
     worker = _worker(tmp_path, operation)
     worker._open_log()
     clock[0] += 12.3
     worker._note("[log] checking\nsecond line")
     worker._close_log()
-    assert (tmp_path / "logs/g/background.log").read_text().splitlines()[2:] == [
-        "[log] checking", "second line"
+    assert (tmp_path / "logs/g/background.log").read_text().splitlines()[5:] == [
+        "+  12.3s [log] checking",
+        "+  12.3s second line",
     ]
 
 
@@ -79,7 +80,7 @@ def test_runlog_reader_preserves_timed_lines(timed_log):
 def test_logview_reader_preserves_timed_lines(timed_log):
     text = logview.read_tail(timed_log)
     assert logview.has_session_header(text)
-    assert len(logview.sessions(text)) == 2
+    assert len(logview.sessions(text)) == 1
     assert logview.filter_lines(text, "checking") == "+  12.3s [log] checking\n"
 
 
@@ -105,7 +106,7 @@ def test_mask_preserves_elapsed_and_summary(timed_log):
 def test_gui_reader_preserves_timed_lines(qapp, timed_log, tmp_path):
     dialog = LogsDialog(["g"], profile="g", directory=tmp_path / "logs", follow=False)
     try:
-        assert "+  12.3s [log] checking" in dialog.view.toPlainText()
+        assert "+  12.3s [log] checking" in dialog.current_text()
         dialog.search.setText("after 12s")
         dialog._render()
         assert "+  12.3s [end] exit=0 after 12s" in dialog.current_text()

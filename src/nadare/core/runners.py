@@ -31,7 +31,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from . import atomicfile, diskspace, download, ownerlease, paths, runner_failures
 from .config import profile_value  # the one reader (#1455 R4-11)
@@ -41,16 +40,6 @@ from .events import Cancel, Cancelled, Emitter, Event, emitter
 log = logging.getLogger("nadare.runners")
 
 GITHUB_API = "https://api.github.com/repos/{repo}/releases"
-
-#: GitHub-controlled hosts a release asset may be fetched from (L6).
-_GITHUB_ASSET_HOSTS = (
-    "github.com",
-    "objects.githubusercontent.com",
-    "codeload.github.com",
-    "github-releases.githubusercontent.com",
-    # GitHub's current release-asset CDN (browser_download_url redirects here).
-    "release-assets.githubusercontent.com",
-)
 
 #: How long an upstream release lookup is trusted (the release API is slow).
 RELEASE_CACHE_SECONDS = 6 * 60 * 60
@@ -213,12 +202,7 @@ _PREFIX_VERSION_RE = re.compile(r'^CURRENT_PREFIX_VERSION\s*=\s*["\']([^"\']+)["
 def _small_text(path: Path, limit: int = 1 << 20) -> str | None:
     """A regular file's start as text; a link or anything odd is ``None``."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError:
-        return None
-    try:
-        with os.fdopen(fd, "rb") as handle:
-            return handle.read(limit).decode("utf-8", "replace")
+        return atomicfile.read_regular_text(path, max_bytes=limit, errors="replace")
     except OSError:
         return None
 
@@ -689,7 +673,7 @@ def is_recommended(runner: str | os.PathLike[str]) -> bool:
     """True when ``runner`` is the tested pinned release of its family."""
     family = runner_family(runner)
     tag = pinned_tag(family) if family else None
-    return bool(tag) and matches_tag(Path(str(runner)).name, str(tag))
+    return bool(tag) and _is_pin_folder(Path(str(runner)).name, str(tag))
 
 
 _ARCH_SUFFIX = re.compile(r"[-_.](x86_64|amd64|aarch64|arm64|i[3-6]86)$", re.IGNORECASE)
@@ -996,7 +980,7 @@ _CORE_DLLS = ("ntdll.dll", "kernel32.dll", "kernelbase.dll")
 
 def _is_pin_folder(name: str, tag: str) -> bool:
     """True when folder ``name`` is the release ``tag`` unpacked: the tag, then at most an arch
-    suffix. ``…-11.0-17-x86_64_v3`` or ``…-11.0-17-custom`` is another build (``matches_tag``
+    suffix. ``…-11.0-19-x86_64_v3`` or ``…-11.0-19-custom`` is another build (``matches_tag``
     alone accepted them)."""
     pattern = r"(?<![0-9A-Za-z])" + re.escape(tag) + r"(?:[-_.](?:x86_64|amd64))?"
     return re.search(pattern + r"\Z", name, re.IGNORECASE) is not None
@@ -1139,12 +1123,9 @@ def github_asset_host_allowed(url: str) -> bool:
     Used as the per-hop ``redirect_allowed`` callback so the ``.sha512sum``
     trust anchor cannot be redirected off GitHub (NV-2).
     """
-    try:
-        parsed = urlparse(url)
-        host = (parsed.hostname or "").lower()
-    except ValueError:
-        return False
-    return parsed.scheme == "https" and host in _GITHUB_ASSET_HOSTS
+    return download.github_release_allowed(
+        url, extra_hosts=("codeload.github.com", "github-releases.githubusercontent.com")
+    )
 
 
 def _published_sha512(sum_asset: Mapping[str, Any], *, cancel: Cancel | None = None) -> str:

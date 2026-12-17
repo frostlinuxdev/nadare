@@ -85,7 +85,7 @@ Nadare is profile-based. There is no profile editor in the CLI yet, so create
 `~/.config/nadare/config.json` by hand once:
 
 **Chaos Zero Nightmare** (installs under Nadare's own data directory; the
-`dwproton` runner, the tested DW-Proton 11.0-16 release, is downloaded and
+`dwproton` runner, the tested DW-Proton 11.0-19 release, is downloaded and
 checksum-verified on first install; `"cachyos"` and `"ge"` are alternatives):
 ```json
 {
@@ -169,9 +169,11 @@ git pull
 The CZN PCSDK stub is rebuilt automatically when missing; force a rebuild with
 `rm -rf ~/.local/share/nadare/profiles/*/stub` before the next install/launch.
 
-**Downloaded package** (AppImage): download the new artifact and
-replace the old one. Nadare does not update itself. (A crash-safe update journal
-exists in the code but game updaters do not use it yet.)
+**Downloaded AppImage**
+
+Use the in-app update when offered, or download the new AppImage and replace the old
+one manually. In-place updates require a published checksum in the Nadare index.
+
 Direct-mode games (Arknights and Stella Sora, which download directly by default) show an UPDATE button when the published manifest version differs from the version last synced; this check honours the *Check for launcher and game updates* setting.
 
 ---

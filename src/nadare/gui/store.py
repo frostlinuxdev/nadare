@@ -329,6 +329,9 @@ class StorePage(QWidget):
         self._card_for_kind: dict[str, StoreCard] = {}
         self._art_started = False
         self._built = False
+        # Checked on first show: finding missing backends imports every backend, which is
+        # not start-up work while the Library is the page on screen.
+        self._unavailable_reported = False
         self._upcoming_items: list[upcoming.Upcoming] = []
         self._upcoming_cards: list[UpcomingCard] = []
         self._upcoming_started = False
@@ -408,7 +411,6 @@ class StorePage(QWidget):
 
         self.search.textChanged.connect(self.refresh)
         self.tier_filter.currentTextChanged.connect(self.refresh)
-        self._report_unavailable_games()
 
     def insert_section(self, widget: QWidget) -> None:
         """Place a section (e.g. an account's store) above the catalog grid."""
@@ -458,6 +460,9 @@ class StorePage(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
+        if not self._unavailable_reported:
+            self._unavailable_reported = True
+            self._report_unavailable_games()
         if not self._built:
             self._built = True
             self.refresh()

@@ -1031,3 +1031,30 @@ def test_a_file_that_cannot_be_removed_keeps_the_old_paths(servers, tmp_path, mo
     monkeypatch.setattr(sophon.Path, "unlink", real_unlink)
     dd.sync(plan_for(new), tmp_path, workers=1)
     assert not (tmp_path / "gone.bin").exists()
+
+
+@pytest.mark.parametrize("status", [404, 429])
+def test_chunk_retry_policy(monkeypatch, status):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    cancel = Cancel()
+    attempts = []
+    waits = []
+
+    def request(url, **kwargs):
+        attempts.append(kwargs.get("cancel"))
+        headers = {"Retry-After": "3"} if status == 429 else {}
+        return nullcontext(SimpleNamespace(status=status, headers=headers))
+
+    def stop(seconds):
+        waits.append(seconds)
+        cancel.cancel()
+
+    monkeypatch.setattr(sophon.time, "sleep", stop)
+    monkeypatch.setattr(sophon.download_module, "wait", lambda seconds, _: stop(seconds))
+    pool = SimpleNamespace(open=request)
+    with pytest.raises(Cancelled if status == 429 else sophon.SophonError):
+        sophon._fetch_bytes(pool, "https://cdn.example/chunk", 100, cancel)
+    assert attempts == [cancel]
+    assert waits == ([3] if status == 429 else [])

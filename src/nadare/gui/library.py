@@ -12,6 +12,7 @@ back here, so callers keep using ``nadare.gui.library``.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
@@ -30,7 +31,7 @@ from PyQt6.QtWidgets import (
 
 from ..core import gamefacts
 from ..core.backends import Status
-from ..core.profilenames import profile_display
+from ..core.profilenames import profile_display, profile_title
 from .game_order import game_sort_key, is_installed
 from .images import ImageLoader
 from .library_cards import (
@@ -65,11 +66,6 @@ from .library_cards import (
     tile_width_for,
 )
 from .theme import scaled
-
-
-def profile_title(name: str, profile: dict[str, Any]) -> str:
-    """The display title for a profile (falls back to the profile name)."""
-    return str(profile.get("title") or name)
 
 
 def display_title(name: str, profiles: dict[str, dict[str, Any]]) -> str:
@@ -117,6 +113,23 @@ def recent_art_candidates(profile: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(paths + profile_art_candidates(profile)))
 
 
+def game_menu(owner: Any, profile: str, ready: bool) -> QMenu:
+    """Shared library and sidebar actions (#2525)."""
+    menu = QMenu(owner)
+    menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    if ready:
+        menu.addAction("Play").triggered.connect(lambda: owner.play_game.emit(profile))
+    menu.addAction("Open").triggered.connect(lambda: owner.open_game.emit(profile))
+    menu.addAction("Uninstall or remove…").triggered.connect(
+        lambda: owner.remove_game.emit(profile)
+    )
+    pinned = bool(owner._profiles.get(profile, {}).get("favourite"))
+    menu.addAction(
+        "Remove from favourites" if pinned else "Add to favourites"
+    ).triggered.connect(lambda: owner.favourite_toggled.emit(profile, not pinned))
+    return menu
+
+
 class LibraryPage(QWidget):
     """Searchable portrait grid with recent and favourite game strips."""
 
@@ -126,10 +139,17 @@ class LibraryPage(QWidget):
     remove_game = pyqtSignal(str)
     favourite_toggled = pyqtSignal(str, bool)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        ensure_ready: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("Page")
-        self._cards: dict[str, GameCard] = {}
+        #: Main window hook: builds the deferred first grid before anyone reads the cards.
+        self._ensure_ready = ensure_ready
+        self._card_widgets: dict[str, GameCard] = {}
         #: The profiles and statuses the grid was last shown with, kept for sorting.
         self._profiles: dict[str, dict[str, Any]] = {}
         self._statuses: dict[str, Status] = {}
@@ -186,6 +206,10 @@ class LibraryPage(QWidget):
             "NOT INSTALLED"
         )
         self.not_installed_section.hide()
+        # The strips start hidden until a refresh has tiles to show; a deferred first
+        # refresh on a game page must not leave empty titled strips visible underneath.
+        self.recent_section.hide()
+        self.favourites_section.hide()
         #: The installed games the grid was split by, or ``None`` while no status is known.
         self._split_shown: frozenset[str] | None = None
         box.addWidget(self.recent_section)
@@ -222,6 +246,17 @@ class LibraryPage(QWidget):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         root.addWidget(scroll)
 
+    def _ensure_cards(self) -> None:
+        ensure = self._ensure_ready
+        if ensure is not None:
+            ensure()
+
+    @property
+    def _cards(self) -> dict[str, GameCard]:
+        """The grid's cards; a deferred grid builds itself when read from outside."""
+        self._ensure_cards()
+        return self._card_widgets
+
     @staticmethod
     def _section(title: str):
         section = QWidget()
@@ -252,13 +287,16 @@ class LibraryPage(QWidget):
 
     def _filter(self, text: str = "") -> None:
         query = text.strip().casefold()
-        for name, card in self._cards.items():
+        for name, card in self._card_widgets.items():
             card.setVisible(
                 not query or query in name.casefold() or query in card._title.casefold()
             )
 
         def any_shown(container: QWidget) -> bool:
-            return any(c.parent() is container and not c.isHidden() for c in self._cards.values())
+            return any(
+                c.parent() is container and not c.isHidden()
+                for c in self._card_widgets.values()
+            )
 
         split = self._split_shown is not None
         self.grid_section.setVisible(not split or any_shown(self._container))
@@ -266,31 +304,19 @@ class LibraryPage(QWidget):
         self.recent_section.setVisible(bool(self.recent_tiles) and not query)
         self.favourites_section.setVisible(bool(self._favourite_cards) and not query)
         self.no_matches.setVisible(
-            bool(query) and not any(not c.isHidden() for c in self._cards.values())
+            bool(query) and not any(not c.isHidden() for c in self._card_widgets.values())
         )
         self._flow.invalidate()
         self._rest_flow.invalidate()
 
     def card_menu(self, profile: str) -> QMenu:
         """The right-click menu of a game card."""
-        menu = QMenu(self)
-        card = self._cards.get(profile)
-        if card is not None and card._ready:
-            menu.addAction("Play").triggered.connect(lambda: self.play_game.emit(profile))
-        menu.addAction("Open").triggered.connect(lambda: self.open_game.emit(profile))
-        menu.addAction("Uninstall or remove…").triggered.connect(
-            lambda: self.remove_game.emit(profile)
-        )
-        pinned = bool(self._profiles.get(profile, {}).get("favourite"))
-        menu.addAction(
-            "Remove from favourites" if pinned else "Add to favourites"
-        ).triggered.connect(lambda: self.favourite_toggled.emit(profile, not pinned))
-        return menu
+        card = self._card_widgets.get(profile)
+        return game_menu(self, profile, card is not None and card._ready)
 
     def _show_card_menu(self, profile: str, card: QWidget, pos: Any) -> None:
         """Show a card's menu, then let Qt delete it (one QMenu per right-click leaked; b175)."""
         menu = self.card_menu(profile)
-        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         menu.popup(card.mapToGlobal(pos))
 
     # ---- population --------------------------------------------------------
@@ -343,7 +369,7 @@ class LibraryPage(QWidget):
             if shown_state is not None:
                 card.set_state(shown_state)
             (self._flow if installed else self._rest_flow).addWidget(card)
-            self._cards[name] = card
+            self._card_widgets[name] = card
             self._live.add(card)
             self._request_art(name, card, title, recent_art_candidates(profile))
             card.resized.connect(
@@ -353,7 +379,7 @@ class LibraryPage(QWidget):
         self._build_strips(profiles)
         self._split_shown = split
         self.grid_title.setText("LIBRARY" if split is None else "INSTALLED")
-        self.empty_state.setVisible(not self._cards)
+        self.empty_state.setVisible(not self._card_widgets)
         self._filter(self.search.text())
         # Not adjustSize(): while the page is hidden (a removal runs from the game
         # page) that shrinks the container to one card wide, and nothing re-flows it.
@@ -365,7 +391,7 @@ class LibraryPage(QWidget):
         elif focused_favourite:
             target = self._favourite_cards.get(focused_name)
         else:
-            target = self._cards.get(focused_name)
+            target = self._card_widgets.get(focused_name)
         if target is not None:
             target.setFocus()
 
@@ -498,7 +524,7 @@ class LibraryPage(QWidget):
         self._images.wait(timeout_ms)
 
     def _clear(self) -> None:
-        self._cards.clear()
+        self._card_widgets.clear()
         self._favourite_cards.clear()
         self.recent_tiles = []
         self._live.clear()
@@ -513,10 +539,11 @@ class LibraryPage(QWidget):
 
     # ---- state -------------------------------------------------------------
     def set_state(self, profile: str, state: str | Status, running: bool = False) -> None:
+        self._ensure_cards()
         if isinstance(state, Status) and profile in self._profiles:
             self._statuses[profile] = state
             if (
-                self._ordered(self._profiles) != list(self._cards)
+                self._ordered(self._profiles) != list(self._card_widgets)
                 or self._split(self._profiles) != self._split_shown
             ):
                 # The status changed the game's group or section: rebuild in the sidebar's
@@ -528,7 +555,7 @@ class LibraryPage(QWidget):
             isinstance(state, Status) and gamefacts.is_running(state)
         ):
             state = busy
-        for card in (self._cards.get(profile), self._favourite_cards.get(profile)):
+        for card in (self._card_widgets.get(profile), self._favourite_cards.get(profile)):
             if card is not None:
                 card.set_state(state, running)
 
@@ -544,13 +571,14 @@ class LibraryPage(QWidget):
     def set_busy(self, profile: str, busy: str | None) -> None:
         """Show ``busy`` (a badge state such as "installing") on the game's cards, or
         go back to its last status when ``busy`` is None."""
+        self._ensure_cards()
         if busy:
             self._busy[profile] = busy
         elif self._busy.pop(profile, None) is None:
             return
         shown = self._shown_state(profile)
         shown = "unknown" if shown is None else shown
-        for card in (self._cards.get(profile), self._favourite_cards.get(profile)):
+        for card in (self._card_widgets.get(profile), self._favourite_cards.get(profile)):
             if card is not None:
                 card.set_state(shown)
         for tile in self.recent_tiles:
@@ -558,7 +586,7 @@ class LibraryPage(QWidget):
                 tile.set_state(shown)
 
     def clear_states(self) -> None:
-        for card in list(self._cards.values()) + list(self._favourite_cards.values()):
+        for card in list(self._card_widgets.values()) + list(self._favourite_cards.values()):
             card.set_state("unknown", False)
         for tile in self.recent_tiles:
             tile.set_state("unknown", False)

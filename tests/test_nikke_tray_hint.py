@@ -14,6 +14,7 @@ from _backend_helpers import make_context, write_exe
 
 from nadare.backends import launcher as launcher_mod
 from nadare.backends.launcher import NikkeBackend
+from nadare.backends.launcher_parts import nikke_backend
 from nadare.backends.winegame import WineGameBackend
 from nadare.core import x11windows
 from nadare.core.backends import Status
@@ -101,7 +102,7 @@ def test_the_launcher_age_comes_from_the_launcher_process(tmp_path, monkeypatch)
     backend = _nikke(tmp_path)
     monkeypatch.setattr(launcher_mod, "scan_pids", lambda query: [4242])
     monkeypatch.setattr(
-        launcher_mod, "process_age_seconds", lambda pid: 120.0 if pid == 4242 else None
+        nikke_backend, "process_age_seconds", lambda pid: 120.0 if pid == 4242 else None
     )
     assert backend._launcher_age() == 120.0
     monkeypatch.setattr(launcher_mod, "scan_pids", lambda query: [])

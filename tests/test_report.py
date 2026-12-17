@@ -482,3 +482,19 @@ def test_an_unreadable_folder_inside_the_game_folder_does_not_break_the_report(
         locked.chmod(0o755)
     assert "Game file: cheat_engine.dll size=2" in text
     assert "Game dump folder: crashpad" in text
+
+
+def test_cli_report_save_failure_keeps_previous_file(tmp_path, monkeypatch):
+    from nadare import app
+
+    config = tmp_path / "config.json"
+    config.write_text('{"profiles": {}}')
+    target = tmp_path / "report.txt"
+    target.write_text("previous")
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", fail)
+    assert app.run_cli(["--config", str(config), "report", "-o", str(target)]) == 1
+    assert target.read_text() == "previous"

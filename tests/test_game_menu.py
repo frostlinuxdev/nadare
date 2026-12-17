@@ -32,6 +32,9 @@ def test_the_game_page_has_a_more_menu_with_move_and_remove(qapp):
     view = GameView()
     view.set_profile("p", {"title": "P"})
     assert view.more_button.accessibleName() == "More"
+    assert "More" in view.more_button.text()
+    assert view.more_button.objectName() == view.settings.objectName()
+    assert view.more_button.menu() is view.more_menu
     assert _texts(view.more_menu) == [
         "Move game…",
         "Uninstall or remove…",

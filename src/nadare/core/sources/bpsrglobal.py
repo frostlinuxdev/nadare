@@ -6,7 +6,7 @@ The publisher serves three plain text files under ``https://pc-download.playbpsr
 
 * ``branch.txt`` names the active release tree (``<tree>=release``);
 * ``<tree>/last/verlist.txt`` gives the current version, the MD5 of ``md5list.txt``, and the
-  version chain used to identify single-hop updates;
+  version chain used to identify adjacent updates;
 * ``<tree>/last/md5list.txt`` lists every installed file as ``md5,size,path`` (changed files
   append ``patch_md5,patch_size`` for per-file ``HDIFF13&zlib`` diffs at
   ``<tree>/<version>/patches/<path>.hdiff``, applied via :mod:`nadare.core.lastdiff`, #2115).
@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -124,23 +124,22 @@ class PatchEntry:
     patch: directdl.RemoteFile
 
 
-def parse_verlist_prev(raw: bytes, version: str) -> str | None:
-    """Return the version immediately before ``version`` in ``verlist.txt`` col 3, or ``None``."""
+def _versions(raw: bytes, version: str) -> tuple[str, ...]:
     text = _decode(raw, "verlist.txt")
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
-        return None
-    parts = lines[0].split(",")
+    first = next((line for line in text.splitlines() if line.strip()), "")
+    parts = first.split(",")
     if len(parts) < 3:
-        return None
-    chain = [token.strip() for token in parts[2].split("|") if token.strip()]
-    if not chain or not all(_VERSION.fullmatch(token) for token in chain):
-        return None
-    try:
-        index = chain.index(version)
-    except ValueError:
-        return None
-    return chain[index - 1] if index > 0 else None
+        return ()
+    chain = tuple(token.strip() for token in parts[2].split("|"))
+    if chain[-1] != version or len(set(chain)) != len(chain):
+        return ()
+    return chain if all(_VERSION.fullmatch(v) for v in chain) else ()
+
+
+def parse_verlist_prev(raw: bytes, version: str) -> str | None:
+    """Return the version immediately before the requested release."""
+    versions = _versions(raw, version)
+    return versions[-2] if len(versions) > 1 else None
 
 
 def _parse_md5list(
@@ -259,14 +258,17 @@ def patch_rows(
     return tuple(rows)
 
 
-def resolve(fetch: Fetch | None = None) -> directdl.Plan:
-    """Resolve the current global Blue Protocol: Star Resonance per-file manifest plan."""
-    get = fetch or _default_fetch
-    tree = parse_branch(get(BRANCH_URL, None))
-    ver_raw = get(f"{BASE_URL}/{tree}/last/verlist.txt", None)
+def _release(
+    get: Fetch, tree: str, *, wanted: str | None = None
+) -> directdl.Plan:
+    location = f"{wanted}/game_mini" if wanted else "last"
+    base = f"{BASE_URL}/{tree}/{location}"
+    ver_raw = get(f"{base}/verlist.txt", None)
     version, expected_md5 = parse_verlist(ver_raw)
-    prev_version = parse_verlist_prev(ver_raw, version)
-    md5list_raw = get(f"{BASE_URL}/{tree}/last/md5list.txt", None)
+    if wanted and version != wanted:
+        raise directdl.DirectError("bpsr: wrong version in update history")
+    versions = _versions(ver_raw, version)
+    md5list_raw = get(f"{base}/md5list.txt", None)
     if hashlib.md5(md5list_raw).hexdigest() != expected_md5:
         raise directdl.DirectError("bpsr: md5list.txt hash does not match verlist.txt")
     file_base = f"{BASE_URL}/{tree}/{version}/game_mini"
@@ -280,8 +282,9 @@ def resolve(fetch: Fetch | None = None) -> directdl.Plan:
         "archive_url": archive_url,
         "total_bytes": total_bytes,
     }
-    if prev_version is not None:
-        extra["prev_version"] = prev_version
+    if len(versions) >= 2:
+        extra["prev_version"] = versions[-2]
+        extra["versions"] = versions
     if patches:
         extra[PATCHES_EXTRA_KEY] = patches
     return directdl.Plan(
@@ -292,6 +295,73 @@ def resolve(fetch: Fetch | None = None) -> directdl.Plan:
         redirect_allowed=url_allowed,
         extra=extra,
     )
+
+
+def history(versions: tuple[str, ...], installed: str, target: str) -> tuple[str, ...]:
+    """Only the intermediate releases of a published update of at most ten hops."""
+    if not versions or versions[-1] != target or installed not in versions:
+        return ()
+    if len(set(versions)) != len(versions) or not all(_VERSION.fullmatch(v) for v in versions):
+        return ()
+    later = versions[versions.index(installed) + 1 :]
+    return later[:-1] if len(later) <= lastdiff.MAX_STEPS else ()
+
+
+def patch_chains(
+    plan: directdl.Plan,
+    installed: str,
+    md5s: Mapping[str, str],
+    *,
+    fetch: Fetch | None = None,
+) -> dict[str, tuple[lastdiff.Row, ...]]:
+    """Bind adjacent patches by path, carrying unchanged files through each release."""
+    middle = history(plan.extra.get("versions", ()), installed, plan.version)
+    tree = plan.extra.get("tree")
+    if not middle or not md5s or not isinstance(tree, str) or not _TREE.fullmatch(tree):
+        return {}
+    initial = {path.lower(): digest for path, digest in md5s.items()}
+    previous = initial
+    chains: dict[str, tuple[lastdiff.Row, ...]] = {}
+    for version in (*middle, plan.version):
+        release = plan
+        if version != plan.version:
+            release = _release(fetch or _default_fetch, tree, wanted=version)
+        if release.extra.get("prev_version") != installed:
+            return {}
+        next_chains = {}
+        for row in patch_rows(release, previous, installed=installed):
+            path = row.path.lower()
+            if row.old_md5 == row.new_md5:
+                continue
+            if row.old_md5 == initial.get(path):
+                next_chains[path] = (row,)
+            elif path in chains:
+                prior = chains[path]
+                next_chains[path] = (*prior, replace(row, old_size=prior[-1].new_size))
+        current = {f.path.lower(): f.md5 for f in release.files}
+        for file in release.files:
+            path = file.path.lower()
+            steps = chains.get(path)
+            if steps and (file.md5, file.size) == (steps[-1].new_md5, steps[-1].new_size):
+                next_chains[path] = steps
+        previous = current
+        chains = next_chains
+        installed = version
+
+    # Additions, gaps, reversions and non-saving chains stay with the final sync.
+    return {
+        file.path: tuple(replace(row, path=file.path) for row in steps)
+        for file in plan.files
+        if (steps := chains.get(file.path.lower()))
+        and file.md5 != initial.get(file.path.lower())
+        and sum(row.patch.size for row in steps) < file.size
+    }
+
+
+def resolve(fetch: Fetch | None = None) -> directdl.Plan:
+    """Resolve the current global Blue Protocol: Star Resonance per-file manifest plan."""
+    get = fetch or _default_fetch
+    return _release(get, parse_branch(get(BRANCH_URL, None)))
 
 
 def fresh_archive_plan(plan: directdl.Plan) -> directdl.Plan:

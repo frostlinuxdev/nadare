@@ -16,12 +16,19 @@ from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from ...core import gamefacts, paths
 from .. import i18n
-from ..theme import app_icon
+from ..theme import app_icon, monochrome_icon
 
 #: Config key: closing the window hides Nadare in the tray instead of quitting.
 KEEP_IN_TRAY_KEY = "keep_in_tray"
+#: Config key: the tray icon choice: ``colour`` (default), ``light`` or ``dark``.
+TRAY_ICON_KEY = "tray_icon"
 #: How often the tooltip is brought up to date with the running games.
 TOOLTIP_REFRESH_MS = 3000
+
+
+def tray_icon_choice(value: object) -> str:
+    """The stored tray icon choice; missing or unknown means ``colour``."""
+    return value if value in ("light", "dark") else "colour"
 
 
 def tray_available() -> bool:
@@ -57,7 +64,7 @@ class TrayMixin:
         self._tray_menu = QMenu(self)
         self._tray_menu.aboutToShow.connect(self._refresh_tray)
         icon = QSystemTrayIcon(self)
-        icon.setIcon(app_icon())
+        icon.setIcon(self._current_tray_icon())
         icon.setContextMenu(self._tray_menu)
         icon.activated.connect(self._on_tray_activated)
         self._tray = icon
@@ -67,6 +74,18 @@ class TrayMixin:
         self._tray_timer.setInterval(TOOLTIP_REFRESH_MS)
         self._tray_timer.timeout.connect(self._refresh_tray_tooltip)
         self._tray_timer.start()
+
+    def _current_tray_icon(self):
+        """The tray icon for the saved choice; the window icon always stays in colour."""
+        choice = tray_icon_choice(self.config.data.get(TRAY_ICON_KEY))
+        if choice in ("light", "dark"):
+            return monochrome_icon(choice)
+        return app_icon()
+
+    def _refresh_tray_icon(self) -> None:
+        """Apply a changed tray icon setting to the running tray icon."""
+        if self._tray is not None:
+            self._tray.setIcon(self._current_tray_icon())
 
     def _version_seen(self, profile: str, version: str, action: str, *, mark=False) -> bool:
         """Keep acknowledgement across restarts without storing game names or versions."""

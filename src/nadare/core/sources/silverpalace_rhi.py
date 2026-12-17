@@ -240,7 +240,8 @@ def set_rhi(install_dir: Path | str, value: str, *, expected: str | None = None)
     except _Skip as exc:
         return Outcome("skipped", found=found, reason=str(exc))
     except FileNotFoundError:
-        return Outcome("skipped", found=found, reason="Engine.ini not found; start the game first")
+        reason = "Engine.ini not found. The choice applies after the game's first run"
+        return Outcome("skipped", found=found, reason=reason)
     except OSError as exc:
         return Outcome("skipped", found=found, reason=f"could not edit Engine.ini: {exc}")
     return Outcome("changed", found=found)

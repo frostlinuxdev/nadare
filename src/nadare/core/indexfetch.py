@@ -42,6 +42,15 @@ class IndexResult:
     source: str
 
 
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate field")
+        result[key] = value
+    return result
+
+
 def _check_rel(rel: str) -> str:
     parts = rel.split("/")
     if not rel or rel.startswith("/") or any(p in ("", "..") for p in parts):
@@ -212,6 +221,7 @@ def read_cached(rel: str, *, validate: Callable[[Any], Any] | None = None) -> An
 
 
 __all__ = [
+    "unique_fields",
     "IndexResult",
     "IndexUnavailable",
     "MAX_CACHE_AGE_SECONDS",

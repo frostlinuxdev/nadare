@@ -85,9 +85,9 @@ def test_progress_timeout_and_hide(window, qtbot):
     sheet = window._launch_sheet
     sheet.started = float(int(sheet.started))  # whole seconds: started + N - started == N
     window._on_event("g", Event("step", "Starting Chaos Zero Nightmare…"))
-    assert sheet.status.text() == "Starting Wine"
+    assert sheet.status.text() == "Starting the game"
     window._on_event("g", Event("step", "launching Example.exe"))
-    assert sheet.status.text() == "Starting Wine"
+    assert sheet.status.text() == "Starting the game"
     window._on_event("g", Event("game_running"))
     assert sheet.status.text() == "Waiting for the window"
     window._on_event("g", Event("step", "launching a late helper"))

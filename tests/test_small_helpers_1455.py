@@ -33,6 +33,10 @@ INSIDE = [
     "gui.add_game",
 ]
 SHA = {
+    "core.externalpatch": "sha256_file",
+    "core.nativedll": "_sha256_file",
+    "core.umuplatform": "_sha256",
+    "core.silverpalace_direct": "_sha256",
     "core.journal": "_sha256_file",
     "core.nte_launcher": "_sha256",
     "core.strinova_launcher": "_sha256",
@@ -91,3 +95,17 @@ def test_sha256_copies_use_the_shared_hasher(mod, name, tmp_path, monkeypatch):
     m = importlib.import_module(f"nadare.{mod}")
     assert getattr(m, name)(f) == hashlib.sha256(b"abc").hexdigest()
     assert calls, f"{mod}.{name} hashes on its own"
+
+
+@pytest.mark.parametrize("mod,name", [(mod, SHA[mod]) for mod in (
+    "core.externalpatch", "core.nativedll", "core.umuplatform", "core.silverpalace_direct"
+)])
+def test_shared_sha256_can_stop(mod, name, tmp_path):
+    from nadare.core.events import Cancel, Cancelled
+
+    path = tmp_path / "file"
+    path.write_bytes(b"abc")
+    cancel = Cancel()
+    cancel.cancel()
+    with pytest.raises(Cancelled):
+        getattr(importlib.import_module(f"nadare.{mod}"), name)(path, cancel=cancel)

@@ -10,6 +10,7 @@ game file is moved or deleted.
 from __future__ import annotations
 
 import threading
+from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -24,8 +25,10 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core import diskspace
-from ..core.gamefinder import Copy, Spare
 from .dialog_layout import WrappedCheckBox, fit_dialog, make_scroll_body
+
+if TYPE_CHECKING:
+    from ..core.gamefinder import Copy, Spare
 
 
 def copy_text(copy: Copy, size: int | None = None) -> str:

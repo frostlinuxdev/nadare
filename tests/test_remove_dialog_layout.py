@@ -40,7 +40,21 @@ def test_checkbox_lines_are_short_and_the_trees_sit_above_the_buttons(tmp_path, 
     seen = {}
 
     def fake_exec(box):
+        from PyQt6.QtCore import QThreadPool
+        from PyQt6.QtWidgets import QLabel, QPushButton
+
+        QThreadPool.globalInstance().waitForDone(3000)
+        qapp.processEvents()
+        assert any(b.text() == "Open folder" for b in box.findChildren(QPushButton))
+        assert any("keeps this folder" in lbl.text() and "0 B" in lbl.text()
+                   for lbl in box.findChildren(QLabel))
         checks = box.findChildren(QCheckBox)
+        box.show()
+        qapp.processEvents()
+        assert all(c.height() >= c.sizeHint().height() for c in checks)
+        kept = next(c for c in checks if str(prefix) in c.text())
+        assert str(prefix) in kept.toolTip()
+        assert "Also delete" not in kept.text()
         seen["lines"] = [line for c in checks for line in c.text().splitlines()]
         buttons = box.findChild(QDialogButtonBox)
         layout = box.layout()

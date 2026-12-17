@@ -27,6 +27,11 @@ CZN_GAME_SUBDIR = Path("drive_c/ProgramData/Smilegate/Games/ChaosZeroNightmare")
 CZN_SERVICE = "STOVE_CHAOSZERO"
 
 
+def marker_present(marker: Path) -> bool:
+    """Any entry at the marker path blocks discovery, including a dangling link."""
+    return os.path.lexists(marker)
+
+
 def _read_small(path: Path, limit: int) -> bytes | None:
     """A regular file's bytes, or ``None`` for a link, FIFO, device, missing or oversized file.
 
@@ -106,7 +111,7 @@ def versions_equal(recorded: object, current: str) -> bool:
     return bool(sep) and recorded == base
 
 
-def _dotted(version: object) -> tuple[int, ...] | None:
+def base_version(version: object) -> tuple[int, ...] | None:
     """The plain dotted number before any ``+suffix`` (``v3.8.0+hd-3.8.1`` -> ``(3, 8, 0)``)."""
     if not isinstance(version, str):
         return None
@@ -116,7 +121,10 @@ def _dotted(version: object) -> tuple[int, ...] | None:
     parts = base.split(".")
     if not base or not all(part.isdigit() for part in parts):
         return None
-    numbers = [int(part) for part in parts]
+    try:
+        numbers = [int(part) for part in parts]
+    except ValueError:
+        return None
     while len(numbers) > 1 and numbers[-1] == 0:
         numbers.pop()
     return tuple(numbers)
@@ -129,7 +137,7 @@ def version_older(candidate: object, installed: object) -> bool:
     counts as 3.8.0). Anything else, or the same base, is ``False``: an unreadable version
     is never taken for a downgrade.
     """
-    old, new = _dotted(candidate), _dotted(installed)
+    old, new = base_version(candidate), base_version(installed)
     return old is not None and new is not None and old < new
 
 
@@ -139,6 +147,8 @@ __all__ = [
     "INCOMPLETE_MARKER",
     "VERSION_FILE",
     "VERSION_MAX_BYTES",
+    "base_version",
+    "marker_present",
     "read_czn_version",
     "read_install_version",
     "read_version_record",

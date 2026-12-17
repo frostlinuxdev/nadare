@@ -36,6 +36,21 @@ Start it from a terminal, so you see what it prints, and run its own check:
 When asking for help, attach the log or the support report (**Get support report** in the Logs
 window), not whole folders.
 
+## Compare Endfield storage across launches
+
+Close Nadare, then start it with the storage diagnostic enabled for this run.
+
+```sh
+flatpak run --env=NADARE_ENDFIELD_DIAGNOSTICS=1 io.github.frostlinuxdev.Nadare
+```
+
+For the AppImage, use `NADARE_ENDFIELD_DIAGNOSTICS=1 ./Nadare-*-x86_64.AppImage`.
+Play twice with the same runner and prefix. After each exit, look for **Endfield storage**
+in the log. Compare the prefix numbers, changed file counts and the before and after
+file totals with their newest write time in nanoseconds. A partial scan can miss changes.
+The diagnostic skips linked folders and reads only file metadata. It adds no file names
+or contents to the log. Restart Nadare normally to turn it off.
+
 ## A game or a feature does not work
 
 Start with the log:
@@ -59,7 +74,7 @@ the Support report warns when one is on disk.
 | CZN `exit 7` / "handshake-rejected" | The login session was retired. Log in again; make sure only one client is using the account. |
 | CZN `exit 8` | The game is already running in this profile. Stop it first. |
 | CZN `exit 9` | A runner download failed its checksum. Delete `~/.local/share/nadare/runners` and retry. |
-| Arknights / Stella Sora freezes on the first frame (window drawn, CPU idle), native Wayland, NVIDIA | DXVK 3.1.1 (bundled with DW-Proton 11.0-14, Proton-CachyOS 20261005, GE-Proton11-9) can hang a game on its first present through its `VK_EXT_present_timing` path. Nadare sets `DXVK_CONFIG="dxvk.enablePresentTiming = False"` automatically for every game in the catalog, so no profile edit is needed; a profile that already sets `DXVK_CONFIG` keeps its own value. To avoid the path another way, pin a runner with DXVK 3.1 (DW-Proton 11.0-13, GE-Proton11-7, Proton-CachyOS 20260703); `"display": "x11"` also avoids it. The launch log line `runner: <build>, display: <driver>` shows what is in use. Do not point a profile at a moving `... Latest` runner directory: it can change under you. |
+| Arknights / Stella Sora freezes on the first frame (window drawn, CPU idle), native Wayland, NVIDIA | DXVK 3.1.1 (bundled with DW-Proton 11.0-14, Proton-CachyOS 20261005, GE-Proton11-9) can hang a game on its first present through its `VK_EXT_present_timing` path. Nadare automatically sets `DXVK_CONFIG` to `dxvk.enablePresentTiming = False` when the backend supplies that default, as Arknights does. Stella Sora, Heaven Burns Red and Azur Promilia leave it unset. A profile’s Environment setting takes precedence. To avoid the path another way, pin a runner with DXVK 3.1 (DW-Proton 11.0-13, GE-Proton11-7, Proton-CachyOS 20260703); `"display": "x11"` also avoids it. The launch log line `runner: <build>, display: <driver>` shows what is in use. Do not point a profile at a moving `... Latest` runner directory: it can change under you. |
 | Stella Sora: the gacha swipe (mouse drag) does nothing on Wayland | Wine's native Wayland driver does not deliver that drag; XWayland does. Stella Sora therefore defaults to XWayland (`PROTON_ENABLE_WAYLAND=0`). To go back to native Wayland set `"display": "wayland"` on the profile in `~/.config/nadare/config.json`; `"x11"` / `"auto"` keep XWayland. Arknights defaults to native Wayland. The launch log line `runner: <build>, display: <driver>` shows which is in use. |
 | Genshin: `initDriver Failed 4,643,0` at start (a DNS timeout) | Make the game retry DNS sooner: set `"extra_env": {"RES_OPTIONS": "timeout:1 attempts:3"}` on the profile in `~/.config/nadare/config.json`. |
 | A game crashes after a while with "too many open files" | Run `nadare doctor`. Nadare raises its own open-file limit to your user's hard limit, and every game inherits it. If doctor says the limit is low, raise the hard limit (systemd: `DefaultLimitNOFILE=524288`). |

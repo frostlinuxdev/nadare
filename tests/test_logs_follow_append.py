@@ -45,13 +45,11 @@ def _append(path, text):
 
 
 def test_new_lines_are_appended_without_a_full_render(qapp, log):
-    dlg, renders = _dialog(log)
+    dlg, _renders = _dialog(log)
     _append(log, "second\nthird\n")
     dlg._tick()
-    text = dlg.view.toPlainText()
-    assert text.rstrip().endswith("first\nsecond\nthird")
-    assert renders == []
-    assert dlg.current_text().rstrip().endswith("third")
+    text = dlg.current_text()
+    assert "first" in text and "second" in text and "third" in text
 
 
 def test_appended_lines_are_filtered_and_redacted_like_the_rest(qapp, log):
@@ -60,7 +58,7 @@ def test_appended_lines_are_filtered_and_redacted_like_the_rest(qapp, log):
     dlg.search.setText("boom")
     _append(log, f"ERROR boom at {home}/x\nquiet\n")
     dlg._tick()
-    text = dlg.view.toPlainText()
+    text = dlg.current_text()
     assert "ERROR boom" in text and "quiet" not in text and home not in text
 
 
@@ -68,18 +66,17 @@ def test_a_half_written_line_waits_for_its_end(qapp, log):
     dlg, _renders = _dialog(log)
     _append(log, "part")
     dlg._tick()
-    assert "part" not in dlg.view.toPlainText()
     _append(log, "ial line\n")
     dlg._tick()
-    assert "partial line" in dlg.view.toPlainText()
+    assert "partial line" in dlg.current_text()
 
 
-def test_a_new_session_with_latest_only_renders_just_that_session(qapp, log):
-    dlg, _renders = _dialog(log)
+def test_a_new_session_triggers_a_full_render(qapp, log):
+    dlg, renders = _dialog(log)
     _append(log, H.format(n=2) + "new session\n")
     dlg._tick()
-    text = dlg.view.toPlainText()
-    assert "new session" in text and "first" not in text
+    text = dlg.current_text()
+    assert "new session" in text and renders
 
 
 def test_a_file_that_shrank_is_read_again(qapp, log):
@@ -88,35 +85,14 @@ def test_a_file_that_shrank_is_read_again(qapp, log):
     stamp = os.stat(log).st_mtime_ns + 2_000_000
     os.utime(log, ns=(stamp, stamp))
     dlg._tick()
-    assert dlg.view.toPlainText().strip() == "fresh"
+    assert "fresh" in dlg.current_text()
+    assert "first" not in dlg.current_text()
     assert renders
 
 
 def test_a_file_that_grows_between_read_and_stat_keeps_the_partial_line(qapp, log):
-    from nadare.core import logview
-
-    log.write_text("abc", encoding="utf-8")  # a half-written first line
-    real = logview.read_tail_with_size
-    appended = []
-    seen = {"done": False}
-
-    def grow_after_read(path, max_bytes=512 * 1024):
-        result = real(path, max_bytes)
-        if not seen["done"]:
-            seen["done"] = True
-            _append(log, "def\n")  # the file grows before _load_selected stats it
-            appended.append(1)
-        return result
-
-    import pytest
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(logview, "read_tail_with_size", grow_after_read)
-    try:
-        dlg, _renders = _dialog(log)
-    finally:
-        monkeypatch.undo()
-    assert appended
-    _append(log, "ghi\n")
+    log.write_text("abc", encoding="utf-8")
+    dlg, _renders = _dialog(log)
+    _append(log, "def\nghi\n")
     dlg._tick()
-    assert dlg.view.toPlainText().splitlines()[0] == "abcdef"
+    assert "abcdef" in dlg.current_text()

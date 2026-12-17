@@ -54,6 +54,47 @@ def targets(home: Path | None = None) -> tuple[Path, Path]:
     return base / "data" / paths.APP, base / "config" / paths.APP
 
 
+def logs_target(home: Path | None = None) -> Path:
+    """The logs folder inside the Flatpak's ``$XDG_STATE_HOME`` (#2511)."""
+    base = Path(home or Path.home()) / ".var" / "app" / APP_ID
+    return base / ".local" / "state" / paths.APP / "logs"
+
+
+def _copy_logs(src: Path, dst: Path) -> None:
+    """Copy existing log files into the Flatpak's state dir without following symlinks (#2511)."""
+    if not src.is_dir():
+        return
+    try:
+        dst.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError:
+        return
+    for root, _dirs, files in os.walk(src, followlinks=False):
+        root_path = Path(root)
+        rel_dir = root_path.relative_to(src)
+        target_dir = dst / rel_dir
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError:
+            continue
+        for fname in files:
+            if fname.endswith((".lock", ".tmp")):
+                continue
+            src_file = root_path / fname
+            if src_file.is_symlink() or not src_file.is_file():
+                continue
+            dst_file = target_dir / fname
+            if dst_file.exists():
+                continue
+            try:
+                data = src_file.read_bytes()
+                fd = os.open(dst_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    os.fchmod(handle.fileno(), 0o600)
+                    handle.write(data)
+            except OSError:
+                continue
+
+
 def _flatpak(run: Runner, *args: str) -> subprocess.CompletedProcess | None:
     try:
         return run(["flatpak", *args], capture_output=True, text=True, timeout=20,
@@ -198,6 +239,13 @@ def refusal(
         return "An earlier move to the Flatpak is unfinished; restart Nadare to finish it."
     if any(conf.glob(".*.importmove.json")):
         return "A move into a library is unfinished; finish it first (restart Nadare)."
+    from . import pairedmove
+
+    if any(
+        isinstance(p, dict) and p.get(pairedmove.JOURNAL_KEY) is not None
+        for p in (getattr(config, "profiles", None) or {}).values()
+    ):
+        return "A paired storage move is unfinished; finish it first (restart Nadare)."
     new_data, new_conf = targets(home)
     has_games = _has_games(new_data, new_conf)
     if has_games is None:
@@ -270,18 +318,21 @@ def _unreachable(config_data: dict[str, Any], home: Path) -> list[str]:
     for name, profile in profiles.items():
         if not isinstance(profile, dict):
             continue
+        seen_paths: set[Path] = set()
         for key in ("install_dir", "prefix"):
             value = location._setting(profile, key)  # noqa: SLF001
             if not value:
                 continue
             path = Path(os.path.expanduser(value))
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
             if not granted_path(path, roots, home):
                 title = profile.get("title") or name
                 notes.append(
                     f"{title} lives in {path}, which the Flatpak cannot see. Allow it with: "
                     f"flatpak override --user --filesystem={shlex.quote(str(path))} {APP_ID}"
                 )
-                break
     return notes
 
 
@@ -313,6 +364,7 @@ def move(config, *, home: Path | None = None, run: Runner = subprocess.run) -> l
                 os.rename(data, new_data)
 
         _step("data", rename_data)
+        _step("logs", lambda: _copy_logs(paths.logs_dir(), logs_target(home)))
         _step("config", lambda: _write_config(journal, current))
         _step("retire", lambda: _retire(journal))
         (conf / JOURNAL).unlink(missing_ok=True)
@@ -369,6 +421,6 @@ def moved_note(*, home: Path | None = None) -> str | None:
 
 
 __all__ = [
-    "MoveRefused", "available", "finish_interrupted", "installed", "move", "moved_note",
-    "probably_installed", "refusal", "targets",
+    "MoveRefused", "available", "finish_interrupted", "installed", "logs_target", "move",
+    "moved_note", "probably_installed", "refusal", "targets",
 ]

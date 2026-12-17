@@ -92,6 +92,26 @@ def _nearest_existing(path: Path) -> Path | None:
     return None
 
 
+def check_writable(path: str | os.PathLike[str]) -> None:
+    """Can Nadare write here or create the missing folders? Never create a test file."""
+    folder = Path(path).expanduser()
+    while not folder.exists() and folder.parent != folder:
+        folder = folder.parent
+    if not folder.is_dir():
+        raise NotADirectoryError(f"{folder} is not a folder.")
+    if not os.access(folder, os.W_OK | os.X_OK) or os.statvfs(folder).f_flag & os.ST_RDONLY:
+        raise PermissionError(f"{path} is not writable. Pick a folder you can write to.")
+
+
+def write_problem(path: str | os.PathLike[str]) -> str | None:
+    """A message for the folder picker or download preflight."""
+    try:
+        check_writable(path)
+    except OSError as exc:
+        return str(exc)
+    return None
+
+
 def links_work(path: str | os.PathLike[str]) -> bool | None:
     """Whether a symbolic link can be made in ``path`` (or its nearest existing parent).
 
@@ -100,7 +120,9 @@ def links_work(path: str | os.PathLike[str]) -> bool | None:
     folder = _nearest_existing(Path(os.path.realpath(os.fspath(path))))
     if folder is None:
         return None
-    probe = folder / f".nadare-link-probe-{os.getpid()}-{secrets.token_hex(4)}"
+    # Named like Wine's ``dosdevices/c:``: drives with Windows name rules allow links but refuse
+    # ':' in a name (#2328 follow-up), and a prefix cannot work there either.
+    probe = folder / f".nadare-link-probe-{os.getpid()}-{secrets.token_hex(4)}-c:"
     try:
         os.symlink("nadare-link-probe-target", probe)
     except OSError as exc:
@@ -112,7 +134,10 @@ def links_work(path: str | os.PathLike[str]) -> bool | None:
     return True
 
 
-def prefix_problem(path: str | os.PathLike[str]) -> str | None:
+PICK_FOLDER = "Pick a folder on a Linux drive, such as ~/Games."
+
+
+def prefix_problem(path: str | os.PathLike[str], *, advice: str = PICK_FOLDER) -> str | None:
     """Why ``path`` cannot hold a Wine prefix, in plain words, or ``None``."""
     shown = os.fspath(path)
     kind = fs_type(path)
@@ -120,12 +145,16 @@ def prefix_problem(path: str | os.PathLike[str]) -> str | None:
         name = _NO_LINKS[kind]
         return (
             f"{shown} is on a drive formatted as {name}. A Wine prefix cannot work there "
-            f"({name} has no symbolic links). Pick a folder on a Linux file system "
-            "(ext4, btrfs, xfs), for example in your home folder."
+            f"({name} has no symbolic links). {advice}"
         )
-    if kind not in _HAS_LINKS and links_work(path) is False:
+    if kind in _HAS_LINKS:
+        return None
+    links = links_work(path)
+    if links is None:
         return (
-            f"{shown} is on a drive that cannot hold symbolic links, which a Wine prefix "
-            "needs. Pick a folder on a Linux file system (ext4, btrfs, xfs)."
+            f"Nadare could not test links for {shown}. Check that the drive is writable "
+            "and has free space."
         )
+    if not links:
+        return f"Wine cannot create symbolic links such as “c:” in {shown}. {advice}"
     return None

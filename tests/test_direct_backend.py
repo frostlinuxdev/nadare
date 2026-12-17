@@ -409,7 +409,9 @@ def test_nte_starts_the_publisher_launcher(tmp_path, monkeypatch):
         return exe
 
     monkeypatch.setattr(nl, "ensure_launcher", fake_ensure)
-    assert backend._direct_argv(game) == [str(exe), "/launcher", "/autoplay"]
+    # No /autoplay: it starts the game before the launcher's resource check, and without that
+    # check the game mounts no voice pack (#2373).
+    assert backend._direct_argv(game) == [str(exe), "/launcher"]
     assert seen["root"] == backend.install_dir() and seen["data_dir"] == backend._data_dir()
 
 

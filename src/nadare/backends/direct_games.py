@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Mapping
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any
 from ..core import (
     directdl,
     endfield_shim,
+    endfield_storage,
     endfieldpatch,
     fastexit,
     hoyoconfig,
@@ -53,6 +55,9 @@ from .graphics_api import GraphicsApiMixin
 from .hoyo_voices import VOICE_OPTION, HoyoVoicesMixin, voice_plan, voice_predownload
 from .launcher_guard import PublisherLauncherGuard
 from .nmlogin import NetmarbleLoginMixin
+from .nte_voices import VOICE_OPTION as NTE_VOICE_OPTION
+from .nte_voices import NteVoicesMixin
+from .nte_voices import install_sizes as nte_install_sizes
 from .winegame_parts.sizes import DOWNLOAD_KEY, INSTALL_KEY
 from .zzz_packs import CONTENT_PACKS_OPTION, ContentPacksMixin
 
@@ -478,6 +483,9 @@ class EndfieldBackend(GraphicsApiMixin, DirectBackend):
             home=psoguard.wine_user_dir(prefix),
         )
         guard.before()
+        before = None
+        if os.environ.get("NADARE_ENDFIELD_DIAGNOSTICS") == "1":
+            before = endfield_storage.snapshot(prefix, self.install_dir())
         marker = getattr(self, "_launch_started", None)
         try:
             return super().launch()
@@ -485,6 +493,9 @@ class EndfieldBackend(GraphicsApiMixin, DirectBackend):
             # Only after a game this call started: when Play was refused (already running in
             # another Nadare), that session may still be writing the file.
             if getattr(self, "_launch_started", None) is not marker:
+                if before is not None:
+                    after = endfield_storage.snapshot(prefix, self.install_dir())
+                    self.info(before.changes(after))
                 guard.after()
 
     def _direct_argv(self, target: Path) -> list[str]:
@@ -510,7 +521,7 @@ NTE_GAME_BYTES = int(85.9 * GB)
 NTE_PACKS_BYTES = int(2.3 * GB)
 
 
-class NteDirectBackend(PublisherLauncherGuard, ObjectPatchMixin, DirectBackend):
+class NteDirectBackend(NteVoicesMixin, PublisherLauncherGuard, ObjectPatchMixin, DirectBackend):
     game_process_names = ("HTGame.exe",)
     #: Perfect World's launcher patches the game in place: no Update/Repair while it runs.
     launcher_process_names = ("NTEGlobalLauncher.exe",)
@@ -524,20 +535,22 @@ class NteDirectBackend(PublisherLauncherGuard, ObjectPatchMixin, DirectBackend):
     launcher_names = (direct_exe,)
     install_size_hint = NTE_GAME_BYTES
     plan_factory = staticmethod(nte.resolve)
+    # The voice language is asked in the install confirm, with each choice's size (#2373).
+    install_choice_sizes = nte_install_sizes(NTE_GAME_BYTES)
+    options = DirectBackend.options + (NTE_VOICE_OPTION,)
     #: The launcher's embedded Chromium (login, news) and the game's login window draw blank
     #: under native Wayland on KDE; XWayland renders them. ``display: wayland`` still wins.
     default_display = "x11"
     page_summary = (
-        "Perfect World's launcher starts with the game as a small bar and starts it by "
-        "itself; that is expected."
+        "Perfect World's launcher opens first: press its Play once it has checked the files."
     )
     page_notice = (
         "Installs straight from Perfect World's servers "
         f"(about {human_size(NTE_GAME_BYTES)}), in two passes: the game files first, then 7 "
         f"smaller packs (about {human_size(NTE_PACKS_BYTES)}). The game's Start and login only "
         "work when Perfect World's launcher is running, so Nadare also fetches the launcher files "
-        "(7-Zip needed) and starts it with /autoplay: the launcher collapses to a small bar and "
-        "starts the game by itself, like Steam. On the very first start the launcher updates "
+        "(7-Zip needed) and opens it: press its Play once it has checked the files. The game "
+        "only loads the voice packs after that check. On the very first start the launcher updates "
         "itself once (a minute or two) and may show its Update button once, to register the "
         "install.",
         "https://nte.perfectworld.com/",
@@ -546,11 +559,16 @@ class NteDirectBackend(PublisherLauncherGuard, ObjectPatchMixin, DirectBackend):
 
     def _direct_argv(self, target: Path) -> list[str]:
         try:
-            launcher = nte_launcher.ensure_launcher(self.install_dir(), data_dir=self._data_dir())
+            launcher = nte_launcher.ensure_launcher(
+                self.install_dir(), data_dir=self._data_dir(),
+                emit=self.ctx.emit, cancel=self.ctx.cancel,
+            )
         except nte_launcher.NteLauncherError as exc:
             raise BackendError(f"cannot prepare the NTE launcher: {exc}") from exc
-        self.info("NTE: starting the publisher launcher (/autoplay starts the game)")
-        return [str(launcher), "/launcher", "/autoplay", *super()._direct_argv(target)[1:]]
+        # Not /autoplay: it starts the game before the launcher's resource check, and without
+        # that check the game mounts no voice pack (#2373). Play in the launcher runs it first.
+        self.info("NTE: opening the publisher launcher (press its Play)")
+        return [str(launcher), "/launcher", *super()._direct_argv(target)[1:]]
 
 
 class GenshinBackend(HoyoVoicesMixin, DirectBackend):
@@ -690,6 +708,9 @@ class ZenlessBackend(ContentPacksMixin, HoyoVoicesMixin, GraphicsApiMixin, Direc
     install_subdir = game_subdir("ZenlessZoneZero")
     direct_exe = "ZenlessZoneZero.exe"
     launcher_names = (direct_exe,)
+    #: Loads the runners' umu-zenlesszonezero fix; GE-Proton finds it only by this id, and
+    #: without it 3.4.0 quit at start on GE (#1954). A profile ``extra_env`` wins.
+    umu_id = "umu-zenlesszonezero"
     #: 3.4.0: game + en-us voice 68.7 GB, story and video packages 22.05 GB (#2197).
     install_size_hint = int(91.0 * GB)
     news_source = staticmethod(hoyo_news.fetch_zzz_news)

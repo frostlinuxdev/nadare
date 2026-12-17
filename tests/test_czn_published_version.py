@@ -22,8 +22,8 @@ from _czn_test_helpers import (  # noqa: F401 - pytest fixtures, found by name
     make_backend_context,
 )
 
-from nadare.backends.czn import backend as czn_backend
 from nadare.backends.czn import update as czn_update
+from nadare.core.backends import UPDATE_CHECK_INTERVAL
 from nadare.core.events import Cancelled
 
 
@@ -140,7 +140,7 @@ def test_a_stale_cache_is_checked_again(make_backend_context, tmp_path, probes):
     backend.check_update()
     cache = backend._published_cache_path()
     blob = json.loads(cache.read_text())
-    blob["checked_at"] = time.time() - czn_backend.PUBLISHED_CHECK_INTERVAL - 5
+    blob["checked_at"] = time.time() - UPDATE_CHECK_INTERVAL - 5
     cache.write_text(json.dumps(blob))
     probes.latest = 42300
     backend.check_update()

@@ -79,7 +79,7 @@ class BackendContext:
     published_at: float | None = None
 
     def published_version_fresh(self, checked_at: Any) -> bool:
-        """Only a check requested by the open game page uses the shorter interval."""
+        """Game page, library and timed Play checks use the shorter interval."""
         try:
             age = time.time() - float(checked_at)
         except (TypeError, ValueError, OverflowError):
@@ -178,6 +178,16 @@ class Option:
             raise ValueError(f"unknown option kind: {self.kind!r}")
         if self.kind in ("choice", "multichoice") and not self.choices:
             raise ValueError(f"choice option {self.key!r} needs choices")
+
+
+LAUNCH_PREFIX = Option(
+    "launch_prefix",
+    "Launch command prefix",
+    "text",
+    "For example, gamemoderun or game-performance %command%. "
+    "Runs outside the game's Sandbox. In Flatpak the command must be available inside Flatpak.",
+    advanced=True,
+)
 
 
 #: Settings help for every game's "Wine prefix" folder, in a player's words (it used to say
@@ -669,7 +679,9 @@ def install_choice_label(kind: str, profile: Mapping[str, Any]) -> str:
         value = extra.get(option.key) if isinstance(extra, Mapping) else None
     # Matched trimmed and case-blind, as the backends read it ("UHD" is the uhd tier; #1207 b047).
     labels = {str(v).strip().lower(): str(label) for label, v in (option.choices or ())}
-    shown = labels.get(str(value).strip().lower()) or labels.get(
+    # Only look up a real, non-empty string; str(None) would match a real "none" choice (#2500).
+    key = value.strip().lower() if isinstance(value, str) else ""
+    shown = (labels.get(key) if key else None) or labels.get(
         str(option.default).strip().lower(), str(option.default)
     )
     return f"{option.label}: {shown}"
