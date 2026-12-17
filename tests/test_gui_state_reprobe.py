@@ -129,7 +129,7 @@ def test_background_failure_dialog_names_the_game(tmp_path, qapp, monkeypatch):
     window = _window(tmp_path)
     titles: list[str] = []
     monkeypatch.setattr(
-        QMessageBox, "warning", lambda parent, title, *a, **k: titles.append(title)
+        QMessageBox, "exec", lambda box: titles.append(box.windowTitle()) or 0
     )
     monkeypatch.setattr(window.controller, "start", lambda *a, **k: True)
     try:

@@ -31,7 +31,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from . import atomicfile, download, gameversion, paths, updatecheck
 from .diskspace import human_size
@@ -44,11 +43,6 @@ STATE_NAME = "state.json"
 _HASH_RE = re.compile(r"[0-9a-f]{64}")
 _SUMS_RE = re.compile(r"^([0-9A-Za-z]+)\s+\*?(.+?)\s*$")
 _TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-_GITHUB_HOSTS = (
-    "github.com",
-    "objects.githubusercontent.com",
-    "release-assets.githubusercontent.com",
-)
 
 
 class ExternalToolError(RuntimeError):
@@ -445,11 +439,7 @@ def parse_sums(text: str, name: str) -> str:
 
 
 def _github_only(url: str) -> bool:
-    parsed = urlparse(url)
-    host = parsed.hostname or ""
-    return parsed.scheme == "https" and any(
-        host == h or host.endswith("." + h) for h in _GITHUB_HOSTS
-    )
+    return download.github_release_allowed(url, subdomains=True)
 
 
 def _default_get_text(url: str) -> str:
@@ -771,12 +761,9 @@ def fetch_release(
     return fetch_releases(tool, fetch_json=fetch_json)[0]
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+def sha256_file(path: Path, *, cancel: Any = None) -> str:
+    # An injected downloader may use its own cancellation object.
+    return download.sha256_file(path, cancel=cancel if hasattr(cancel, "cancelled") else None)
 
 
 def fetch_exe(
@@ -820,7 +807,7 @@ def fetch_exe(
             )
     dest = Path(cache_dir) / release.tag / tool.exe_asset
     try:
-        if dest.is_file() and sha256_file(dest) == expected:
+        if dest.is_file() and sha256_file(dest, cancel=cancel) == expected:
             _write_checked(dest, expected)
             return dest
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -839,7 +826,7 @@ def fetch_exe(
         ) from exc
     except (download.DownloadError, OSError) as exc:
         raise ExternalToolError(f"could not download {tool.short}: {exc}") from exc
-    if sha256_file(dest) != expected:
+    if sha256_file(dest, cancel=cancel) != expected:
         dest.unlink(missing_ok=True)
         raise ExternalToolError(
             f"the {tool.short} download does not match its published checksum, so it was not used"
@@ -1101,7 +1088,7 @@ def _fetch_zip_exe(
         f"the {tool.short} download does not match its published checksum, so it was not used"
     )
     try:
-        if not (archive.is_file() and sha256_file(archive) == expected):
+        if not (archive.is_file() and sha256_file(archive, cancel=cancel) == expected):
             folder.mkdir(parents=True, exist_ok=True)
             if emit is not None:
                 emit(Event("step", f"Downloading {tool.short}…"))
@@ -1112,7 +1099,7 @@ def _fetch_zip_exe(
                 emit=_relabel_progress(tool, emit) if emit is not None else None,
                 cancel=cancel,
             )
-            if sha256_file(archive) != expected:
+            if sha256_file(archive, cancel=cancel) != expected:
                 archive.unlink(missing_ok=True)
                 raise ExternalToolError(mismatch)
         dest = folder / tool.exe_asset
@@ -1128,7 +1115,7 @@ def _fetch_zip_exe(
                     f"{tool.exe_asset} in the {tool.short} download is unusable"
                 )
             atomicfile.write(dest, bundle.read(info), mode=0o644)
-        _write_checked(dest, sha256_file(dest))  # unpacked from a checked zip: usable offline
+        _write_checked(dest, sha256_file(dest, cancel=cancel))  # usable offline
     except download.IntegrityError as exc:
         raise ExternalToolError(mismatch) from exc
     except (download.DownloadError, OSError, zipfile.BadZipFile) as exc:

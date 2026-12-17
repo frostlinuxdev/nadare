@@ -15,6 +15,7 @@ import os
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ from ..core import (
     gamefacts,
     gamesandbox,
     pending,
+    runlog,
     safetycheck,
     selfupdate,
     steamstore,
@@ -58,7 +60,6 @@ from ..core import (
 )
 from ..core import backends as core_backends  # noqa: E402, F401
 from ..core import libraries as core_libraries
-from ..core import runners as core_runners
 from ..core import secrets as secrets  # noqa: E402
 from ..core import shortcuts as shortcuts  # noqa: E402
 from ..core.backends import (
@@ -204,7 +205,6 @@ class MainWindow(
     update_found = pyqtSignal(object)
     notices_found = pyqtSignal(object)
     #: Unused old runners measured in the background: a list of ``(path, bytes)``.
-    runner_cleanup_ready = pyqtSignal(object)
     runner_download_event = pyqtSignal(object, object)
     #: A signed runner recommendation changed: a list of ``runnerindex.Change``.
     runner_pin_updated = pyqtSignal(object)
@@ -226,6 +226,14 @@ class MainWindow(
     spare_copies_ready = pyqtSignal(str, object, object)
     #: Spare folders deleted: ``(profile, [(Spare, problem or "")])``.
     spare_copies_done = pyqtSignal(str, object)
+
+    def _startup_timer(self, delay_ms: int, callback: Callable[[], None]) -> None:
+        """Schedule a start-up check; conftest replaces this so unit tests start no timer.
+
+        Every delayed check from ``__init__`` goes through here, so a new start-up timer is
+        neutral in tests by construction instead of needing its own stub (#1299, #1701, #1728).
+        """
+        QTimer.singleShot(delay_ms, callback)
 
     def __init__(
         self, config: Config, profile: str | None = None, parent: QWidget | None = None
@@ -293,6 +301,8 @@ class MainWindow(
         #: a stale result cannot hide behind a newer operation of another kind.
         self._operation_generations: dict[tuple[str, str], int] = {}
         self._known_profiles: set[str] = set(config.profiles)
+        #: True while the Library grid still needs its first build for this profile set.
+        self._library_stale = False
         #: Games found in another folder, and the ones the user said Not now to (#1293).
         self._found_copies: dict[str, list[Any]] = {}
         self._found_copies_ignored: set[str] = set()
@@ -300,7 +310,6 @@ class MainWindow(
         self._spare_pending: dict[str, tuple[list[Any], Any]] = {}
         #: Runner folders present when the last install/update/launch started, so a
         #: runner it downloaded can be noticed afterwards.
-        self._runners_before: set[str] | None = None
         #: Profiles whose pending ``set_remember`` notice must reach the user.
         self._remember_watching: set[str] = set()
         self._remember_notice: dict[str, str] = {}
@@ -309,6 +318,7 @@ class MainWindow(
         self._update_retry: dict[str, tuple[int, float]] = {}
         self._next_version_check = 0.0
         self._checking_play = False
+        self._play_updates: dict[str, None] = {}
         #: Profiles whose Remember-me change arrived while a worker owned them.
         self._remember_pending: set[str] = set()
         #: Backend kinds whose patch index is currently being refreshed in the background.
@@ -355,7 +365,6 @@ class MainWindow(
         #: The background probe's answer, used when the cache cannot answer (never re-probed in a
         #: loop; a sandboxed launch refreshes the real cache anyway).
         self._sandbox_ready_answer: bool | None = None
-        self.runner_cleanup_ready.connect(self._offer_runner_cleanup)
         self.runner_download_event.connect(self._on_runner_download_event)
         self.runner_pin_updated.connect(self._announce_pin_change)
         self.sandbox_broad_found.connect(self._show_sandbox_broad)
@@ -369,22 +378,25 @@ class MainWindow(
         self._start_steam_shortcut_cleanup()
         self._start_shortcut_repair()
         # After start-up settles: a bumped runner pin is fetched before the next Play (#1425).
-        QTimer.singleShot(20_000, self._start_runner_prefetch)
-        QTimer.singleShot(3_000, self._start_sandbox_broad_check)
-        QTimer.singleShot(3_000, self._start_flatpak_reach_check)
-        QTimer.singleShot(3_000, self._start_sandbox_trust_check)
+        self._startup_timer(20_000, self._start_runner_prefetch)
+        self._startup_timer(3_000, self._start_sandbox_broad_check)
+        self._startup_timer(3_000, self._start_flatpak_reach_check)
+        self._startup_timer(3_000, self._start_sandbox_trust_check)
         # Crash leftovers of earlier runs (#1417); after start-up settles.
-        QTimer.singleShot(5_000, self._start_leftover_sweep)
-        QTimer.singleShot(6_000, self._offer_runtime_profile_update)
+        self._startup_timer(5_000, self._start_leftover_sweep)
+        self._startup_timer(6_000, self._offer_runtime_profile_update)
         # Downloads the last close stopped (user sim P1 #3): asked once, after the first paint.
-        QTimer.singleShot(1_500, self._offer_interrupted_when_shown)
+        self._startup_timer(1_500, self._offer_interrupted_when_shown)
 
         self._backfill_libraries()
-        self.refresh_library()
+        start_profile = ""
         if profile and profile in self.config.profiles:
-            self.open_game(profile)
+            start_profile = profile
         elif self.config.active in self.config.profiles:
-            self.open_game(self.config.active)
+            start_profile = self.config.active
+        self.refresh_library(update_cards=not start_profile)
+        if start_profile:
+            self.open_game(start_profile)
         elif not self.config.profiles:
             self.show_store()  # nothing to show in the Library yet: start where games are
         else:
@@ -503,7 +515,7 @@ class MainWindow(
         root.addWidget(self._build_sidebar())
 
         self.stack = QStackedWidget()
-        self.library = LibraryPage()
+        self.library = LibraryPage(ensure_ready=self._ensure_library_cards)
         self.game = GameView()
         self.settings = SettingsPage()
         self.store = StoreFlow()
@@ -526,6 +538,9 @@ class MainWindow(
         self.notice_banner.dismissed.connect(self._dismiss_notice)
         self._notice = None
         right_column.addWidget(self.notice_banner)
+        self.play_update_banner = InfoBanner()
+        self.play_update_banner.action_clicked.connect(self._cancel_play_update)
+        right_column.addWidget(self.play_update_banner)
         self.runner_banner = InfoBanner()
         self.runner_banner.action_clicked.connect(self._review_runner_update)
         self.runner_banner.dismissed.connect(self.runner_banner.hide_banner)
@@ -572,6 +587,7 @@ class MainWindow(
         self.library.remove_game.connect(self._on_remove_requested)
         self.library.favourite_toggled.connect(self._on_favourite_toggled)
         self.game.report_requested.connect(self._show_support_report)
+        self.game.update_requested.connect(lambda: self._on_update_clicked())
         self.game.steam_setup_requested.connect(self._open_steam_setup)
         self.game.patch_toggled.connect(self._on_patch_toggled)
         self.game.patch_update_requested.connect(self._on_patch_update_requested)
@@ -591,6 +607,9 @@ class MainWindow(
         self.settings.system_check_requested.connect(self._show_system_check)
         self.settings.games_added.connect(lambda _names: self.refresh_library())
         self.settings.games_repaired.connect(self._on_games_repaired)
+        self.sidebar_games.play_game.connect(self._library_play)
+        self.sidebar_games.remove_game.connect(self._on_remove_requested)
+        self.sidebar_games.favourite_toggled.connect(self._on_favourite_toggled)
         self.sidebar_games.open_game.connect(lambda name: self._guarded(self.open_game, name))
 
     def _build_sidebar(self) -> QWidget:
@@ -665,7 +684,10 @@ class MainWindow(
         with contextlib.suppress(Exception):
             running = selfupdate.appimage_target()
             if running is not None:
-                selfupdate.cleanup_previous(running)
+                # Looking for old links in desktop and Steam shortcuts can take time (#2452).
+                threading.Thread(
+                    target=selfupdate.cleanup_previous, args=(running,), daemon=True
+                ).start()
         side.addSpacing(8)
         side.addWidget(self.update_button)
         side.addSpacing(26)
@@ -784,7 +806,21 @@ class MainWindow(
     def _profile_generation(self, profile: str) -> int:
         return self._generations.get(profile, 0)
 
-    def refresh_library(self) -> None:
+    def _ensure_library_cards(self) -> None:
+        """Build the deferred Library grid before something reads or updates its cards."""
+        if self._library_stale:
+            self._refresh_library_cards()
+
+    def _refresh_library_cards(self) -> None:
+        """Build the Library grid now and replay the statuses already known."""
+        self._library_stale = False
+        self.library.refresh(self.config.profiles)
+        for name, snap in self._snapshots.items():
+            st = snap.get("status")
+            if st is not None and name in self.config.profiles:
+                self.library.set_state(name, st)
+
+    def refresh_library(self, *, update_cards: bool = True) -> None:
         """Rebuild the library cards and the sidebar game list from the config."""
         current = set(self.config.profiles)
         for name in self._known_profiles ^ current:
@@ -794,11 +830,10 @@ class MainWindow(
         if not self._known_profiles - current:
             self.settings.libraries_panel.rescan(self.config)
         self._known_profiles = current
-        self.library.refresh(self.config.profiles)
-        for name, snap in self._snapshots.items():
-            st = snap.get("status")
-            if st is not None and name in self.config.profiles:
-                self.library.set_state(name, st)
+        if update_cards:
+            self._refresh_library_cards()
+        else:
+            self._library_stale = True
         self.sidebar_games.set_hide_uninstalled(
             bool(self.config.data.get("sidebar_hide_uninstalled", False))
         )
@@ -824,6 +859,7 @@ class MainWindow(
             pass
 
     def show_library(self) -> None:
+        self._ensure_library_cards()
         self.stack.setCurrentIndex(PAGE_LIBRARY)
         self._current_profile = ""
         self._set_active_nav("library")
@@ -1064,11 +1100,17 @@ class MainWindow(
     def _show_support_report(self, profile: str) -> None:
         from .support_report import ReportDialog, ReportTask
 
-        if profile not in self.config.profiles:
-            profile = self.config.active
-        self._report_dialog = ReportDialog(self, profile)
+        # Empty profile (app-only Settings) opens an app-level report, not the active game (#2503).
+        selected = profile if profile in self.config.profiles else ""
+        self._report_dialog = ReportDialog(self, selected)
+        if hasattr(self._report_dialog, "set_bundle_context"):
+            self._report_dialog.set_bundle_context(
+                config=self.config.data,
+                game_folders=game_log_folders(self.config.profiles),
+                config_path=self.config.path,
+            )
         self._report_dialog.show()
-        task = ReportTask(dict(self.config.data), profile, getattr(self.config, "path", None))
+        task = ReportTask(dict(self.config.data), selected, getattr(self.config, "path", None))
         task.signals.finished.connect(self._report_dialog.set_report)
         QThreadPool.globalInstance().start(task)
 
@@ -1496,17 +1538,53 @@ class MainWindow(
     def _show_logs(self, profile: str) -> None:
         from .logs_dialog import LogsDialog
 
-        if profile not in self.config.profiles:
-            profile = self.config.active
+        # Empty profile (app-only Settings) opens the all-games Logs dialog (#2503).
+        selected: str | None = profile if profile in self.config.profiles else None
         self._logs_dialog = LogsDialog(
             list(self.config.profiles),
-            profile=profile,
+            profile=selected,
             parent=self,
             game_folders=game_log_folders(self.config.profiles),
         )
         self._logs_dialog.report_requested.connect(self._show_support_report)
         self._logs_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._logs_dialog.show()
+
+    def check_interrupted_runs(self) -> list[runlog.InterruptedRun]:
+        """Show a one-time notice when a game's previous run ended unexpectedly (#2511)."""
+        found = runlog.unseen_interrupted_runs(list(self.config.profiles))
+        if not found:
+            return []
+        runlog.mark_interrupted_seen(found)
+        first = found[0]
+        prof = self.config.profiles.get(first.profile)
+        title = (prof.get("title") if isinstance(prof, dict) else None) or first.profile
+        if len(found) == 1:
+            body = i18n.tr(
+                "The previous {operation} for {game} ended unexpectedly.",
+                operation=first.operation,
+                game=title,
+            )
+        else:
+            body = i18n.tr(
+                "The previous run for {game} and {more} other game(s) ended unexpectedly.",
+                game=title,
+                more=len(found) - 1,
+            )
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(i18n.tr("Previous run interrupted"))
+        box.setText(body)
+        open_btn = box.addButton(i18n.tr("Open logs"), QMessageBox.ButtonRole.ActionRole)
+        report_btn = box.addButton(i18n.tr("Report a problem"), QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is open_btn:
+            self._show_logs(first.profile)
+        elif clicked is report_btn:
+            self._show_support_report(first.profile)
+        return found
 
     @staticmethod
     def _removal_changed_nothing(result: object) -> bool:
@@ -1524,6 +1602,7 @@ class MainWindow(
 
     def _on_settings_saved(self, profile: str) -> None:
         self._sync_remember(profile)
+        self._refresh_tray_icon()
         self.refresh_library()
         self._leave_settings()
 
@@ -1609,7 +1688,13 @@ class MainWindow(
             for root in core_libraries.library_roots(self.config)
             # A library whose folder is gone (drive unplugged) is not offered: installing there
             # would make the folders on whatever disk is underneath. Settings still lists it.
-            if root == default or root.is_dir()
+            # Game-files-only drives cannot hold a single-folder install; hide them here so Quick
+            # Install never fails with a raw prefixguard error (#2517 A-18).
+            if root == default
+            or (
+                root.is_dir()
+                and core_libraries.library_role(self.config, root) != "game_files"
+            )
         ]
 
     # ---- backend control ---------------------------------------------------
@@ -1623,9 +1708,6 @@ class MainWindow(
         self._sync_profiles_from_disk()
         if profile not in self.config.profiles:
             return False
-        if operation in ("install", "update", "launch"):
-            # What is installed before, so a runner downloaded by this operation is noticed.
-            self._runners_before = {str(p) for p in core_runners.nadare_runners()}
         if not self.controller.start(profile, operation, payload):
             if not silent:
                 QMessageBox.information(

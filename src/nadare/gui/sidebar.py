@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QFontMetrics
+from PyQt6.QtGui import QFontMetrics, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -30,7 +30,8 @@ from ..core.backends import Status
 from ..core.gamefacts import display_state, update_available
 from .game_order import game_sort_key, is_installed
 from .images import ImageLoader
-from .library import display_title, profile_art_candidates
+from .library import display_title, game_menu, profile_art_candidates
+from .library_cards import ready_to_play
 from .theme import cover_pixmap, load_card_pixmap, repolish
 
 ICON_SIZE = 28
@@ -67,10 +68,25 @@ def _icon_candidates(profile: dict[str, Any]) -> list[str]:
     return candidates
 
 
+def _fit_wide(art: QPixmap | None) -> QPixmap | None:
+    """Keep both ends of a wide NIKKE logo through the square cover crop (#2470)."""
+    if art is None or art.width() <= art.height():
+        return art
+    scaled = art.scaledToWidth(ICON_SIZE, Qt.TransformationMode.SmoothTransformation)
+    square = QPixmap(ICON_SIZE, ICON_SIZE)
+    square.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(square)
+    painter.drawPixmap(0, (ICON_SIZE - scaled.height()) // 2, scaled)
+    painter.end()
+    return square
+
+
 def icon_pixmap(profile: dict[str, Any], title: str):
     """A small square icon: the logo, then cover/hero, then a placeholder."""
     candidates = _icon_candidates(profile)
     art = load_card_pixmap(candidates)
+    if profile.get("backend") == "launcher-nikke":
+        art = _fit_wide(art)
     return cover_pixmap(art, ICON_SIZE, ICON_SIZE, title, radius=8)
 
 
@@ -144,7 +160,12 @@ class GameRow(QFrame):
 
     def update_content(self, profile: dict[str, Any], title: str) -> None:
         """Refresh title/icon in place when the profile changed; cheap otherwise."""
-        key = (title, profile.get("logo"), tuple(profile_art_candidates(profile)))
+        key = (
+            title,
+            profile.get("backend"),
+            profile.get("logo"),
+            tuple(profile_art_candidates(profile)),
+        )
         if key == self._content_key:
             return
         self._content_key = key
@@ -208,6 +229,12 @@ class GameRow(QFrame):
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt naming
         """Enter/Space open the game, like a library card."""
+        if event.key() == Qt.Key.Key_Menu or (
+            event.key() == Qt.Key.Key_F10 and event.modifiers() == Qt.KeyboardModifier.ShiftModifier
+        ):
+            self.customContextMenuRequested.emit(self.rect().center())
+            event.accept()
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             self.clicked.emit(self.profile)
             event.accept()
@@ -219,6 +246,9 @@ class SidebarGames(QWidget):
     """Scrollable list of installed games, ordered running-first then A-Z."""
 
     open_game = pyqtSignal(str)
+    play_game = pyqtSignal(str)
+    remove_game = pyqtSignal(str)
+    favourite_toggled = pyqtSignal(str, bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -334,6 +364,11 @@ class SidebarGames(QWidget):
         entries.sort()
         return [name for _rank, _title, name in entries]
 
+    def _show_menu(self, row: GameRow, pos) -> None:
+        status = self._statuses.get(row.profile)
+        menu = game_menu(self, row.profile, status is not None and ready_to_play(status))
+        menu.popup(row.mapToGlobal(pos))
+
     def _rebuild(self) -> None:
         # Reuse rows keyed by profile: a status race must never delete the row
         # whose mouse handler is still on the stack (that raised RuntimeError).
@@ -357,6 +392,8 @@ class SidebarGames(QWidget):
                     active=(name == self._active),
                     parent=self._container,
                 )
+                row.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                row.customContextMenuRequested.connect(lambda pos, r=row: self._show_menu(r, pos))
                 row.clicked.connect(self.open_game.emit)
                 self._rows[name] = row
                 row.update_content(profile, title)
@@ -380,16 +417,17 @@ class SidebarGames(QWidget):
     ) -> None:
         """Decode large cover files off the GUI thread and ignore stale results."""
         candidates = _icon_candidates(profile)
+        fit = profile.get("backend") == "launcher-nikke"
         token = (row._content_key, tuple(candidates))
         self._icon_tokens[name] = token
 
         def apply(pixmap) -> None:
             if self._rows.get(name) is not row or self._icon_tokens.get(name) != token:
                 return
-            row.set_icon_art(pixmap, title)
+            row.set_icon_art(_fit_wide(pixmap) if fit else pixmap, title)
 
         self._images.request(
-            candidates, ICON_SIZE, ICON_SIZE, apply, crop=True, cover=True
+            candidates, ICON_SIZE, ICON_SIZE, apply, crop=not fit, cover=True
         )
 
 

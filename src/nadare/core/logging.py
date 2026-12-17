@@ -18,11 +18,13 @@ import logging.handlers
 import os
 import signal
 import threading
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import paths
-from .events import _REDACTED, is_secret_key, mask, mask_traceback
+from . import paths, runlog
+from .events import _REDACTED, is_secret_key, mask, mask_emails, mask_traceback
 
 LOGGER_NAME = "nadare"
 DEFAULT_FILE = "nadare.log"
@@ -33,6 +35,8 @@ _lock = threading.Lock()
 _configured = False
 
 STACKS_FILE = "nadare-stacks.log"
+#: Cap the SIGUSR1 stack dump file at 1 MiB, keeping one ``.1`` backup (#2502).
+STACKS_MAX_BYTES = 1024 * 1024
 #: faulthandler writes to a file descriptor, so the file must stay open for the process's life.
 _stack_dump_file: Any = None
 
@@ -151,21 +155,21 @@ class MaskingFilter(logging.Filter):
         if record.exc_info and not record.exc_text:
             record.exc_text = logging.Formatter().formatException(record.exc_info)
         if record.exc_text:
-            record.exc_text = mask_traceback(record.exc_text)
+            record.exc_text = mask_emails(mask_traceback(record.exc_text))
         if record.stack_info:
-            record.stack_info = mask_traceback(record.stack_info)
+            record.stack_info = mask_emails(mask_traceback(record.stack_info))
         if not isinstance(record.msg, str):
             # ``log.error(exc)``: the message is formatted with str() anyway; mask that (#2232).
             record.msg = str(record.msg)
         if isinstance(record.msg, str) and not isinstance(record.args, dict):
             try:
-                record.msg = mask(record.getMessage())
+                record.msg = mask_emails(mask(record.getMessage()))
                 record.args = ()
                 return True
             except Exception:  # noqa: BLE001 - bad format: mask pieces separately
                 pass
         if isinstance(record.msg, str):
-            record.msg = mask(record.msg)
+            record.msg = mask_emails(mask(record.msg))
         if record.args:
             if isinstance(record.args, dict):
                 record.args = {
@@ -177,7 +181,9 @@ class MaskingFilter(logging.Filter):
                     for k, v in record.args.items()
                 }
             else:
-                record.args = tuple(mask(a) if isinstance(a, str) else a for a in record.args)
+                record.args = tuple(
+                    mask_emails(mask(a)) if isinstance(a, str) else a for a in record.args
+                )
         return True
 
 
@@ -185,7 +191,76 @@ def _mask_arg(value: Any) -> Any:
     """A dict arg masked: numbers and None stay as they are for ``%d``/``%f`` (#2232)."""
     if value is None or isinstance(value, (int, float)):
         return value
-    return mask(value if isinstance(value, str) else str(value))
+    return mask_emails(mask(value if isinstance(value, str) else str(value)))
+
+
+class _UTCFormatter(logging.Formatter):
+    """Format ``nadare.log`` timestamps in UTC ISO-8601 ms and include ``run_tag`` (#2505)."""
+
+    converter = time.gmtime
+
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
+        dt = datetime.fromtimestamp(record.created, tz=UTC)
+        return dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{int(record.msecs):03d}Z"
+
+    def format(self, record: logging.LogRecord) -> str:
+        if not hasattr(record, "run_tag"):
+            record.run_tag = ""
+        return super().format(record)
+
+
+class RunTagFilter(logging.Filter):
+    """Attach ``[game/op#run_id]`` (or ``[game]`` out-of-run) to log records (#2505)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        ctx = runlog.current_run()
+        if ctx is not None:
+            record.run_tag = f"[{ctx.game_id}/{ctx.operation}#{ctx.run_id}] "
+        else:
+            profile = getattr(record, "profile", None)
+            if profile:
+                record.run_tag = f"[{runlog.game_id(str(profile))}] "
+            else:
+                record.run_tag = ""
+        return True
+
+
+_mirror_guard = threading.local()
+
+
+class RunMirrorHandler(logging.Handler):
+    """Mirror ``INFO+`` (or ``DEBUG+`` when verbose) records into the active run log (#2505)."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if getattr(_mirror_guard, "active", False):
+            return
+        ctx = runlog.current_run()
+        if ctx is None or ctx.writer.rolling:
+            return
+        root_level = logging.getLogger(LOGGER_NAME).level
+        min_level = logging.DEBUG if root_level <= logging.DEBUG else logging.INFO
+        if record.levelno < min_level:
+            return
+        _mirror_guard.active = True
+        try:
+            short_mod = record.name.rsplit(".", 1)[-1] or "nadare"
+            if record.levelno >= logging.ERROR:
+                lvl = "error"
+            elif record.levelno >= logging.WARNING:
+                lvl = "warn"
+            elif record.levelno >= logging.INFO:
+                lvl = "info"
+            else:
+                lvl = "debug"
+            msg = record.getMessage()
+            ctx.writer.write_line(
+                f"[{lvl}/{short_mod}] {msg}",
+                important=record.levelno >= logging.WARNING,
+            )
+        except Exception:  # noqa: BLE001 - mirroring must never break logging
+            pass
+        finally:
+            _mirror_guard.active = False
 
 
 def _fallback_handler(
@@ -257,11 +332,11 @@ def setup(
 
         path = Path(filename) if filename else (paths.logs_dir() / DEFAULT_FILE)
 
-        formatter = logging.Formatter(
-            "%(asctime)s %(levelname)-7s %(name)s: %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
-        )
+        formatter = _UTCFormatter("%(asctime)s %(levelname)-7s %(name)s: %(run_tag)s%(message)s")
         masking = MaskingFilter()
+        tagger = RunTagFilter()
+        mirror = RunMirrorHandler()
+        mirror.addFilter(masking)
 
         attached = False
         file_ok = False
@@ -277,6 +352,7 @@ def setup(
             )
             file_handler.setFormatter(formatter)
             file_handler.addFilter(masking)
+            file_handler.addFilter(tagger)
             logger.addHandler(file_handler)
             file_ok = True
         except OSError:
@@ -288,16 +364,18 @@ def setup(
             _remove_fallback(logger)
             attached = True
         elif not console:
-            _fallback_handler(logger, formatter, [masking])
+            _fallback_handler(logger, formatter, [masking, tagger])
 
         if console:
             _remove_fallback(logger)
             stream_handler = logging.StreamHandler()
             stream_handler.setFormatter(formatter)
             stream_handler.addFilter(masking)
+            stream_handler.addFilter(tagger)
             logger.addHandler(stream_handler)
             attached = True
 
+        logger.addHandler(mirror)
         _configured = attached
     return logger
 
@@ -345,26 +423,49 @@ def log_event(logger: logging.Logger, level: int, message: str, **data: Any) -> 
     logger.log(level, "%s%s", message, suffix)
 
 
-def install_stack_dump(path: str | Path | None = None) -> Path | None:
+def _rotate_stacks_log(target: Path, max_bytes: int = STACKS_MAX_BYTES) -> None:
+    """Rotate ``nadare-stacks.log`` to ``.1`` once it reaches ``max_bytes`` (#2502)."""
+    try:
+        size = target.stat().st_size
+    except OSError:
+        return
+    if size < max_bytes:
+        return
+    backup = target.with_name(target.name + ".1")
+    with contextlib.suppress(OSError):
+        os.replace(target, backup)
+        with contextlib.suppress(OSError):
+            os.chmod(backup, 0o600)
+
+
+def install_stack_dump(
+    path: str | Path | None = None, *, max_bytes: int = STACKS_MAX_BYTES
+) -> Path | None:
     """Make ``kill -USR1 <pid>`` write every thread's stack to ``nadare-stacks.log``.
 
     A stuck window cannot be inspected without a debugger (ptrace is often blocked), so the
     process dumps its own threads on request. Returns the file, or ``None`` when the platform
-    has no SIGUSR1 or the file cannot be opened: this is a diagnostic and never stops startup.
+    has no SIGUSR1, when called off the main thread, or when the file cannot be opened: this is
+    a diagnostic and never stops startup.
     """
     global _stack_dump_file
     sigusr1 = getattr(signal, "SIGUSR1", None)
-    if sigusr1 is None:
+    if sigusr1 is None or threading.current_thread() is not threading.main_thread():
         return None
     target = Path(path) if path else paths.logs_dir() / STACKS_FILE
+    stream = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
+        _rotate_stacks_log(target, max_bytes=max_bytes)
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         stream = os.fdopen(fd, "a", encoding="utf-8")
         with contextlib.suppress(OSError):
             os.chmod(target, 0o600)
         faulthandler.register(sigusr1, file=stream, all_threads=True)
     except (OSError, RuntimeError, ValueError):
+        if stream is not None:
+            with contextlib.suppress(Exception):
+                stream.close()
         return None
     if _stack_dump_file is not None:
         with contextlib.suppress(Exception):

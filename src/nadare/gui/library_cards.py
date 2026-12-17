@@ -345,6 +345,13 @@ class CoverLabel(QLabel):
             painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), radius, radius)
 
 
+def ready_to_play(status: Status) -> bool:
+    return (
+        InstallFacts.from_status(status).state() == "complete"
+        and gamefacts.primary_operation(status) == "launch"
+    )
+
+
 class GameCard(QFrame):
     """A wide cover with the name on it, a state badge and hover quick play (a tile)."""
 
@@ -461,10 +468,7 @@ class GameCard(QFrame):
         if status is not None:
             state = display_state(status)
             running = gamefacts.is_running(status)
-            ready = (
-                InstallFacts.from_status(status).state() == "complete"
-                and gamefacts.primary_operation(status) == "launch"
-            )
+            ready = ready_to_play(status)
         else:
             ready = state == "installed" and not running
         pill_state, label = badge_style(state)
@@ -676,10 +680,7 @@ class RecentTile(QFrame):
         if status is not None:
             state = display_state(status)
             running = gamefacts.is_running(status)
-            ready = (
-                InstallFacts.from_status(status).state() == "complete"
-                and gamefacts.primary_operation(status) == "launch"
-            )
+            ready = ready_to_play(status)
         else:
             ready = state == "installed" and not running
         pill_state, label = badge_style(state)

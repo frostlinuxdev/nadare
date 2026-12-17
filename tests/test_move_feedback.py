@@ -74,7 +74,7 @@ def test_a_move_log_names_from_to_how_and_the_outcome(tmp_path):
     assert "move (Chaos Zero Nightmare)" in text
     assert f"from: {tmp_path / 'a'}" in text and f"to: {tmp_path / 'b'}" in text
     assert "renamed (same drive)" in text
-    assert "[end] moved" in text
+    assert "[end] outcome=ok" in text and "reason=moved" in text
     assert runlog.operation_of(path) == "move"  # the log viewer lists it with the others
 
 
@@ -137,7 +137,7 @@ def test_an_instant_move_says_so_and_writes_a_log(tmp_path, qapp, monkeypatch):
         logs = _logs()
         assert len(logs) == 1
         text = logs[0].read_text()
-        assert "renamed (same drive)" in text and "[end] moved" in text
+        assert "renamed (same drive)" in text and "[end] outcome=ok" in text and "moved" in text
     finally:
         page.deleteLater()
         qapp.processEvents()
@@ -173,7 +173,7 @@ def test_a_refused_move_is_logged_too(tmp_path, qapp, monkeypatch):
         _settle(qapp)
         assert src.exists() and not confirmed  # nothing moved, nothing confirmed
         text = _logs()[0].read_text()
-        assert "[end] not moved" in text and "running" in text
+        assert "[end] outcome=failed" in text and "not moved" in text and "running" in text
     finally:
         page.deleteLater()
         qapp.processEvents()

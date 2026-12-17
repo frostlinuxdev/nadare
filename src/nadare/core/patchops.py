@@ -46,14 +46,6 @@ def _spec(
     raise BackendError(f"this game has no patch called {patch_id!r}")
 
 
-def _root(backend: GameBackend) -> Path:
-    storage.require_backend(backend)
-    root = Path(backend.install_dir())  # type: ignore[attr-defined]
-    if not root.is_dir():
-        raise BackendError("the game is not installed")
-    return root.resolve()
-
-
 def _archive_path(spec: patches.PatchSpec) -> Path:
     return (
         paths.cache_dir()
@@ -93,7 +85,7 @@ def _ensure_archive(backend: GameBackend, spec: patches.PatchSpec) -> Path:
 def record_for(backend: GameBackend, patch_id: str) -> patches.PatchRecord | None:
     """The persisted record for ``patch_id``, or ``None``. Reads one small file, no hashing."""
     try:
-        for record in patches.applied_patches(_root(backend)):
+        for record in patches.applied_patches(storage.installed_root(backend)):
             if record.id == patch_id:
                 return record
     except (BackendError, patches.PatchError, OSError):
@@ -145,7 +137,7 @@ def build_mismatch(
     if spec.game_build is None:
         return None
     try:
-        root = _root(backend)
+        root = storage.installed_root(backend)
     except BackendError:
         return None
     installed = patchspecs.installed_build(str(getattr(backend, "kind", "") or ""), root)
@@ -226,7 +218,7 @@ def state(
     is for another game build. ``spec`` is the pin to compare against; by default the cached one
     (no network).
     """
-    root = _root(backend)
+    root = storage.installed_root(backend)
     if spec is None:
         spec = _spec(backend, patch_id)
     mismatch = build_mismatch(backend, spec)
@@ -272,7 +264,8 @@ def status_line(backend: GameBackend, spec: patches.PatchSpec) -> str:
 def recorded(backend: GameBackend) -> tuple[str, ...]:
     """The ids recorded as applied. Reads one small file, so a page may call it."""
     try:
-        return tuple(record.id for record in patches.applied_patches(_root(backend)))
+        root = storage.installed_root(backend)
+        return tuple(record.id for record in patches.applied_patches(root))
     except (BackendError, patches.PatchError, OSError):
         return ()
 
@@ -280,7 +273,7 @@ def recorded(backend: GameBackend) -> tuple[str, ...]:
 def in_place_ids(backend: GameBackend) -> tuple[str, ...]:
     """The recorded ids whose patched files are still in the game (a game update can undo them)."""
     try:
-        root = _root(backend)
+        root = storage.installed_root(backend)
         return tuple(r.id for r in patches.applied_patches(root) if patches.in_place(root, r))
     except (BackendError, patches.PatchError, OSError):
         return ()
@@ -428,7 +421,7 @@ def apply(backend: GameBackend, patch_id: str) -> None:
     reason = patchspecs.paused(spec)
     if reason:
         raise BackendError(reason)
-    root = _root(backend)
+    root = storage.installed_root(backend)
     _refuse_external_edits(root)
     _refuse_other_build(backend, spec)
     try:
@@ -528,7 +521,7 @@ def update(backend: GameBackend, patch_id: str) -> None:
     reason = patchspecs.paused(spec)
     if reason:
         raise BackendError(reason)
-    root = _root(backend)
+    root = storage.installed_root(backend)
     try:
         patches.recover(root)
         record = _record_in(root, patch_id)
@@ -545,7 +538,7 @@ def update(backend: GameBackend, patch_id: str) -> None:
 
 def remove(backend: GameBackend, patch_id: str) -> None:
     spec = _spec(backend, patch_id)
-    root = _root(backend)
+    root = storage.installed_root(backend)
     try:
         patches.recover(root)
         if patch_id not in recorded(backend):
@@ -569,7 +562,7 @@ def warn_if_undone(backend: GameBackend) -> bool:
     if not specs:
         return False
     try:
-        undone = patches.stale(_root(backend), specs)
+        undone = patches.stale(storage.installed_root(backend), specs)
     except (BackendError, patches.PatchError, OSError):
         log.debug("could not check the applied patches", exc_info=True)
         return False

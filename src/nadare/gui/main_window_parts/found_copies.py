@@ -12,17 +12,19 @@ from __future__ import annotations
 import copy
 import logging
 import threading
+from typing import TYPE_CHECKING
 
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
-from ...core import gamefinder
 from ...core import process as process_core
-from ...core import relink as relink_core
 from ...core.backends import create as create_backend
 from ...core.config import Config
 from ..found_copies import FoundCopiesDialog, SpareCopiesDialog
 
 log = logging.getLogger("nadare.gui.main_window")
+
+if TYPE_CHECKING:
+    from ...core import gamefinder
 
 
 class FoundCopiesMixin:
@@ -30,7 +32,7 @@ class FoundCopiesMixin:
 
     def _start_found_copies_check(self) -> None:
         """Look for games whose files are elsewhere, off the GUI thread."""
-        from ..add_game import game_specs
+        from ...core.catalogspecs import game_specs
 
         # The worker must only read: give it its own Config over a deep copy.
         with self.config.locked():
@@ -39,6 +41,8 @@ class FoundCopiesMixin:
         specs = game_specs()
 
         def run() -> None:
+            from ...core import gamefinder
+
             try:
                 found = gamefinder.repairs(snapshot, specs)
             except Exception:  # noqa: BLE001 - a start-up check must never die
@@ -77,6 +81,8 @@ class FoundCopiesMixin:
 
     def _found_copy_path(self, name: str) -> str | None:
         """The best offered folder for ``name``, for the game page."""
+        from ...core import gamefinder
+
         best = gamefinder.best(self._found_copies.get(name, []))
         return str(best.game_dir) if best is not None else None
 
@@ -113,6 +119,8 @@ class FoundCopiesMixin:
         if name not in self.config.profiles:
             return
 
+        from ...core import gamefinder, relink
+
         lock = process_core.OperationLock(name)
         try:
             lock.acquire()
@@ -134,7 +142,7 @@ class FoundCopiesMixin:
                 return
             try:
                 gamefinder.use_and_save(self.config, name, choice)
-            except relink_core.RelinkError as exc:
+            except relink.RelinkError as exc:
                 QMessageBox.warning(self, "Use this folder", str(exc))
                 return
             except OSError as exc:
@@ -182,6 +190,8 @@ class FoundCopiesMixin:
         snapshot = self._config_snapshot()
 
         def run() -> None:
+            from ...core import gamefinder
+
             try:
                 found = gamefinder.spares(snapshot, name, copies, chosen)
             except Exception:  # noqa: BLE001 - an offer must never break the window
@@ -230,6 +240,8 @@ class FoundCopiesMixin:
         snapshot = self._config_snapshot()
 
         def run() -> None:
+            from ...core import gamefinder
+
             results = []
             for spare in picked:
                 try:

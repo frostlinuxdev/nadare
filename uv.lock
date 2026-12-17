@@ -310,7 +310,7 @@ wheels = [
 
 [[package]]
 name = "nadare-launcher"
-version = "0.1.0b41"
+version = "0.1.0b42"
 source = { editable = "." }
 dependencies = [
     { name = "certifi" },

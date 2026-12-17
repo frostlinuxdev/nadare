@@ -85,8 +85,9 @@ def test_game_only_buttons_are_hidden_in_app_only_mode(tmp_path, qapp):
     window.open_settings()
     page = window.settings
     assert page.remove_button.isHidden()
-    assert page.report_button.isHidden()
-    assert page.logs_button.isHidden()
+    # Open logs and Report a problem stay reachable in app-only Settings (#2503).
+    assert not page.report_button.isHidden()
+    assert not page.logs_button.isHidden()
     window.close()
 
 

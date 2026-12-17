@@ -18,7 +18,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import atomicfile, events, gamelogs, paths, report, runlog
+from . import atomicfile, gamelogs, paths, report, runlog
 
 #: The app's own rotating log and its numbered backups.
 _APP_LOG = re.compile(r"^nadare\.log(?:\.\d+)?$")
@@ -304,8 +304,8 @@ def _phone(match: re.Match[str]) -> str:
 
 
 def redacted(text: str) -> str:
-    """Hide the user's home path, username, hostname, email addresses and phone numbers."""
-    return _PHONE.sub(_phone, events.mask_known(report.redact(text, mask=False)))
+    """Hide the user's home path, username, hostname, email addresses and phone numbers (#2506)."""
+    return report.redact_for_share(text)
 
 
 #: What the logs window and the zip say when redaction is off (#2157).
@@ -402,7 +402,10 @@ def bundle(
                     if arcname in used:
                         continue
                     used.add(arcname)
-                    zf.writestr(arcname, gamelogs.mask(redacted(text)) if redact else text)
+                    zf.writestr(
+                        arcname,
+                        report.redact_for_share(text, game_log=True) if redact else text,
+                    )
                     game_count += 1
             count += game_count
             hidden = (
@@ -434,12 +437,252 @@ def bundle(
     return count
 
 
+#: Unified diagnostic zip cap (8 MiB compressed, fits Discord free tier, #2509).
+DIAGNOSTIC_ZIP_CAP_BYTES = 8 * 1024 * 1024
+
+
+def _synthetic_run_footer(path: Path, text: str) -> str:
+    if "[end]" in text:
+        return ""
+    run_state = runlog.run_state(path)
+    if run_state == "running":
+        return "\n--- [state: STILL RUNNING] ---\n"
+    if run_state == "interrupted":
+        return "\n--- [state: INTERRUPTED (no [end] line; process exited or was killed)] ---\n"
+    return ""
+
+
+def _unique_arcname(name: str, used: set[str]) -> str:
+    stem, dot, suffix = name.rpartition(".")
+    unique, number = name, 1
+    while unique in used or unique in {"README.txt", "report.txt", "timeline.txt"}:
+        number += 1
+        unique = f"{stem}-{number}{dot}{suffix}" if dot else f"{name}-{number}"
+    return unique
+
+
+def diagnostic_bundle(
+    profiles: Iterable[str],
+    directory: Path | str | None,
+    dest: Path | str,
+    *,
+    profile: str | None = None,
+    redact: bool = True,
+    max_zip_bytes: int = DIAGNOSTIC_ZIP_CAP_BYTES,
+    max_bytes_per_file: int = BUNDLE_FILE_BYTES,
+    game_folders: Mapping[str, tuple[Path | None, Path | None]] | None = None,
+    report_text: str | None = None,
+    config: Mapping[str, object] | None = None,
+    config_path: Path | None = None,
+) -> int:
+    """Write the unified diagnostic zip (README, report, timeline, and raw logs).
+
+    Enforces ``max_zip_bytes`` (default 8 MiB compressed) by dropping the oldest raw runs first
+    while never dropping ``README.txt``, ``report.txt``, ``timeline.txt``, ``raw/nadare.log``
+    or the newest run (#2509).
+    """
+    import io
+    import zipfile
+    from datetime import UTC, datetime
+
+    from .. import __version__
+    from . import logging as nadare_logging
+    from . import steamrt, timeline
+
+    head_bytes = min(BUNDLE_HEAD_BYTES, max(1024, max_bytes_per_file // 32))
+    tail_bytes = max(1024, max_bytes_per_file - head_bytes)
+    target = Path(dest)
+    base = Path(directory) if directory is not None else paths.logs_dir()
+    profile_list = list(profiles)
+    if profile and profile not in profile_list:
+        profile_list.append(profile)
+
+    tl = timeline.build_timeline(
+        profile_list,
+        base,
+        profile=profile,
+        game_folders=game_folders,
+        include_app_log=True,
+        include_system=True,
+    )
+    timeline_txt = timeline.render_timeline_text(
+        tl, redact=redact, detailed=True, include_game_logs=False
+    )
+
+    if report_text is not None:
+        rep_txt = report.redact_for_share(report_text) if redact else report_text
+    elif config is not None:
+        rep_txt = report.build_report(
+            config,
+            profile_name=profile or "",
+            logs_path=base,
+            config_path=config_path,
+        )
+    else:
+        rep_txt = (
+            f"# Nadare diagnostic report\n"
+            f"Version: {__version__} ({runlog.build_kind()})\n"
+            f"Profile: {profile or 'all'}\n"
+            f"Created (UTC): {datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')}\n"
+        )
+        if redact:
+            rep_txt = report.redact_for_share(rep_txt)
+
+    used: set[str] = {"README.txt", "report.txt", "timeline.txt"}
+    essential: list[tuple[str, str]] = [
+        ("report.txt", rep_txt),
+        ("timeline.txt", timeline_txt),
+    ]
+
+    # Always include raw/nadare.log (+ nadare.log.1 when nadare.log < 32 KiB).
+    app_log = base / nadare_logging.DEFAULT_FILE
+    if app_log.is_file() and not app_log.is_symlink():
+        app_text = read_head_and_tail(app_log, head_bytes, tail_bytes)
+        app_body = report.redact_for_share(app_text) if redact else app_text
+        essential.append(("raw/nadare.log", app_body))
+        used.add("raw/nadare.log")
+        try:
+            if app_log.stat().st_size < 32 * 1024:
+                prev = base / f"{nadare_logging.DEFAULT_FILE}.1"
+                if prev.is_file() and not prev.is_symlink():
+                    prev_text = read_head_and_tail(prev, head_bytes, tail_bytes)
+                    prev_body = report.redact_for_share(prev_text) if redact else prev_text
+                    essential.append(("raw/nadare.log.1", prev_body))
+                    used.add("raw/nadare.log.1")
+        except OSError:
+            pass
+
+    for aux_name in (steamrt.LOG_NAME, nadare_logging.STACKS_FILE):
+        aux_path = base / aux_name
+        if aux_path.is_file() and not aux_path.is_symlink():
+            aux_text = read_head_and_tail(aux_path, head_bytes, tail_bytes)
+            arc = f"raw/{aux_name}"
+            essential.append((arc, report.redact_for_share(aux_text) if redact else aux_text))
+            used.add(arc)
+
+    # Game run logs (newest first; newest run is essential, older runs are droppable oldest-first).
+    game_logs_found = [
+        lf for lf in list_logs(profile_list, base, profile=profile) if lf.operation != "app"
+    ]
+    newest_run_path = game_logs_found[0].path if game_logs_found else None
+    droppable: list[tuple[float, str, str]] = []
+
+    for lf in game_logs_found:
+        text = read_head_and_tail(lf.path, head_bytes, tail_bytes)
+        text += _synthetic_run_footer(lf.path, text)
+        try:
+            rel = lf.path.relative_to(base).as_posix()
+        except ValueError:
+            rel = lf.path.name
+        arc = f"raw/{rel}"
+        if redact:
+            arc = _unique_arcname(report.redact_for_share(arc), used)
+        else:
+            arc = _unique_arcname(arc, used)
+        used.add(arc)
+        body = report.redact_for_share(text) if redact else text
+        if lf.path == newest_run_path:
+            essential.append((arc, body))
+        else:
+            droppable.append((lf.mtime, arc, body))
+
+    # Game-written logs (Unity/Unreal/DXVK/Proton + CZN stub), strictly for `profile` when given.
+    for owner, (install, prefix) in sorted((game_folders or {}).items()):
+        if profile is not None and owner != profile:
+            continue
+        gid = runlog.game_id(owner)
+        for item in gamelogs.find(install, prefix):
+            text = read_head_and_tail(item.path, head_bytes, tail_bytes)
+            arc = f"raw/{gid}/game/{item.name}"
+            if redact:
+                arc = _unique_arcname(gamelogs.mask_name(report.redact_for_share(arc)), used)
+                body = report.redact_for_share(text, game_log=True)
+            else:
+                arc = _unique_arcname(arc, used)
+                body = text
+            used.add(arc)
+            essential.append((arc, body))
+        stubs = [base / f"{owner}-czn-stub.log"]
+        if prefix:
+            stubs.append(Path(prefix) / f"{owner}-czn-stub.log")
+        for stub in stubs:
+            if stub.is_symlink() or not stub.is_file():
+                continue
+            text = read_head_and_tail(stub, head_bytes, tail_bytes)
+            arc = f"raw/{gid}/game/{stub.name}"
+            arc = _unique_arcname(
+                gamelogs.mask_name(report.redact_for_share(arc)) if redact else arc, used
+            )
+            used.add(arc)
+            body = report.redact_for_share(text, game_log=True) if redact else text
+            essential.append((arc, body))
+
+    # Sort droppable oldest-first so popping index 0 drops the oldest raw run first.
+    droppable.sort(key=lambda item: item[0])
+    kept_droppable = list(droppable)
+    dropped_count = 0
+
+    def _build_bytes(extra_entries: list[tuple[float, str, str]], dropped: int) -> bytes:
+        buf = io.BytesIO()
+        hidden_note = (
+            "Hidden: your username, home paths, hostname, emails, phone numbers, "
+            "public IP addresses, tokens, and other games' logs."
+            if redact
+            else "NOT hidden: redaction was turned off; check before sharing."
+        )
+        cap_mib = max_zip_bytes // (1024 * 1024) or 1
+        dropped_note = (
+            f"{dropped} oldest raw run(s) omitted to stay under {cap_mib} MiB.\n"
+            if dropped
+            else ""
+        )
+        shown_prof = (report.redact_for_share(profile) if redact else profile) if profile else "all"
+        readme = (
+            f"Nadare diagnostic bundle\n"
+            f"Created (UTC): {datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')}\n"
+            f"Nadare version: {__version__} ({runlog.build_kind()})\n"
+            f"Scope: {shown_prof}\n"
+            f"Included: report.txt, timeline.txt, raw/nadare.log, system/stack logs, "
+            f"this game's run logs and game logs.\n"
+            f"{hidden_note}\n"
+            f"{dropped_note}"
+        )
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("README.txt", readme)
+            for name, content in essential:
+                zf.writestr(name, content)
+            for _mtime, name, content in extra_entries:
+                zf.writestr(name, content)
+        return buf.getvalue()
+
+    zip_bytes = _build_bytes(kept_droppable, dropped_count)
+    while len(zip_bytes) > max_zip_bytes and kept_droppable:
+        kept_droppable.pop(0)
+        dropped_count += 1
+        zip_bytes = _build_bytes(kept_droppable, dropped_count)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
+    tmp = Path(temporary)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(zip_bytes)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return len(essential) + len(kept_droppable)
+
+
 __all__ = [
     "BUNDLE_FILE_BYTES",
     "BUNDLE_HEAD_BYTES",
+    "DIAGNOSTIC_ZIP_CAP_BYTES",
     "REDACT_OFF_HINT",
     "LogFile",
     "bundle",
+    "diagnostic_bundle",
     "filter_lines",
     "list_logs",
     "read_head_and_tail",

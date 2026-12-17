@@ -1,6 +1,6 @@
 # Packaging and release channels
 
-One version string, everywhere: `0.1.0bN` from `pyproject.toml` (mirrored in
+Published artifacts use one version string, `0.1.0bN` from `pyproject.toml` (mirrored in
 `src/nadare/__init__.py`). Git tag `v<version>`, AppImage
 `Nadare-<version>-x86_64.AppImage`, checksums in `SHA256SUMS` next to it. See
 [CONTRIBUTING.md](../.github/CONTRIBUTING.md#release-artifacts-and-versioning).
@@ -11,7 +11,7 @@ One version string, everywhere: `0.1.0bN` from `pyproject.toml` (mirrored in
 | --- | --- | --- | --- |
 | AppImage | `Nadare-<version>-x86_64.AppImage` (signed) + `.zsync` + `SHA256SUMS` + detached `.asc` signatures | `scripts/build_appimage.sh`, signed with `scripts/sign_appimage.py`, uploaded to the GitHub release | Nadare's in-app update check; AppImageUpdate-based tools read the embedded update information |
 | Flatpak | signed Flatpak repository + `.flatpakref` + single-file `.flatpak` bundle | `packaging/flatpak/stage_repo.py` (stages the AppImage's files), `build_repo.sh` (export, sign, bundle), `upload.sh` | Flatpak (`flatpak update`); runtimes come from Flathub |
-| AUR `nadare-bin` (draft, not published yet) | the release AppImage, unpacked into `/opt/nadare` | `packaging/aur/nadare-bin/PKGBUILD` | pacman |
+| Arch `nadare-bin` (no AUR entry) | the release AppImage unpacked into `/opt/nadare` | [Build instructions](../packaging/aur/nadare-bin/README.md) | local rebuild with `makepkg -si` |
 | Source | this checkout | `docs/SOURCE-INSTALL.md` | the user's own `git pull` |
 
 ## AppImage signing and update information
@@ -53,14 +53,14 @@ python3 scripts/sign_appimage.py verify Nadare-<version>-x86_64.AppImage \
 There is no published RPM recipe in this tree. Anything that maps the version
 for RPM uses the `0.1.0~bN` spelling (hyphens are illegal in `Version`).
 
-## Distro packages disable the update check
+## Package update notices
 
-A package manager owns updates for `nadare-bin`, Flatpak and any distro build.
-Those wrappers export `NADARE_MANAGED_UPDATES=1` (see
-`packaging/aur/nadare-bin/PKGBUILD` and
-`packaging/flatpak/io.github.frostlinuxdev.Nadare.yml`); `core/updatecheck.py`
-then skips the release check. A new distro recipe must do the same, or Nadare
-will offer a manual AppImage download that the package manager would overwrite.
+Flatpak and distro packages with their own update service set
+`NADARE_MANAGED_UPDATES=1` to skip Nadare's release check and self-update.
+
+The local Arch wrapper sets `NADARE_MANAGED_UPDATES=pkgbuild`. Nadare checks for
+new versions and links to the recipe so the user can rebuild. It leaves installed
+files under pacman's control.
 
 ## What each build must contain
 
@@ -139,9 +139,9 @@ The refresh script is a source-checkout job (it imports `scripts/*.py` and
   It is a separate workflow so no pull request that touches nothing in `packaging/` waits for it.
 - In-place updates: after building the release AppImage, record its hash in the index with
   `python scripts/release_hash.py <nadare-index checkout> <version> dist/Nadare-<version>-x86_64.AppImage`
-  and push the index (`app/releases.json`). Nadare checks the downloaded file against that hash
-  and against the release's `SHA256SUMS`; without the index entry it falls back to
-  `SHA256SUMS` alone.
+  and push the index (`app/releases.json`). Nadare requires that index hash before downloading
+  the update. It also checks the release's `SHA256SUMS` when available and refuses
+  the update if the hashes disagree.
 - Before publishing, the AppImage must pass `scripts/test_appimage.sh` in a
   throwaway distrobox and `appstreamcli validate` on the metainfo.
 - Third-party licence texts are written by the AppImage build to

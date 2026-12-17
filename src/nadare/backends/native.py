@@ -31,6 +31,7 @@ from ..core import (
     atomicfile,
     diskspace,
     download,
+    fstype,
     graphics,
     launchenv,
     process,
@@ -263,6 +264,7 @@ class OsuBackend(GamePidsMixin, GameBackend):
         if self._pids():
             raise BackendError("osu! is running; stop it before installing again")
         try:
+            fstype.check_writable(self.install_dir())
             release = self._fetch_appimage()
         except (DirectError, download.DownloadError, OSError) as exc:
             # A lookup, download or file error is a failed install, not a crash (#2322 arch 11).

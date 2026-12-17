@@ -176,7 +176,7 @@ def apply_env(
     user_cfg = user_config_file(config_env)
     if user_cfg is not None:
         if report is not None:
-            report(f"overlay: MangoHud ({label}; using {user_cfg})")
+            report(f"overlay: MangoHud ({label}; found {user_cfg})")
         return
 
     env["MANGOHUD_CONFIG"] = PRESETS[selected]
@@ -199,3 +199,37 @@ __all__ = [
     "find_layer_manifest",
     "user_config_file",
 ]
+
+
+def overlay_snapshot(relative: str, requested: str) -> tuple[Path, bytes] | None:
+    """Only copy known overlay files. Never bind the host path after checking it."""
+    import stat
+
+    roots = [Path.home() / ".config"]
+    if xdg := os.environ.get("XDG_CONFIG_HOME"):
+        roots.insert(0, Path(xdg))
+    for root in roots:
+        path = root / relative
+        if not root.is_absolute() or ".." in root.parts or (requested and requested != str(path)):
+            continue
+        # Open each component relative to its pinned parent, including the XDG root.
+        try:
+            fd = os.open("/", os.O_DIRECTORY)
+            try:
+                for part in path.parts[1:-1]:
+                    child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    os.close(fd)
+                    fd = child
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                with os.fdopen(os.open(path.name, flags, dir_fd=fd), "rb") as handle:
+                    meta = os.fstat(handle.fileno())
+                    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
+                        continue
+                    data = handle.read(1024 * 1024 + 1)
+                    if len(data) <= 1024 * 1024:
+                        return path, data
+            finally:
+                os.close(fd)
+        except OSError:
+            continue
+    return None

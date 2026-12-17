@@ -437,3 +437,86 @@ def test_flatpak_sandbox_wrap_keeps_mangohud_variables(tmp_path: Path) -> None:
     entries = dict(chunk.split("=", 1) for chunk in env_file.read_text().split("\0") if chunk)
     assert entries["MANGOHUD"] == "1"
     assert entries["MANGOHUD_CONFIG"] == "fps,frametime,frame_timing,position=top-left"
+
+
+@pytest.mark.parametrize("flatpak", [False, True])
+def test_sandbox_exposes_only_overlay_snapshots(tmp_path, monkeypatch, flatpak):
+    from nadare.core import sandboxed
+
+    home = tmp_path / "home"
+    config = home / ".config"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    monkeypatch.setattr(sandboxed.paths, "cache_dir", lambda: home / ".cache/nadare")
+    prefix = home / "Games/Game/prefix"
+    prefix.mkdir(parents=True)
+    env_dir = tmp_path / "env"
+    env_dir.mkdir()
+    env = {"HOME": str(home), "MANGOHUD": "1", "ENABLE_VKBASALT": "1"}
+    for relative in ("MangoHud/MangoHud.conf", "vkBasalt/vkBasalt.conf"):
+        path = config / relative
+        path.parent.mkdir(parents=True)
+        path.write_text(relative)
+    logs = []
+    obj = sandboxed.SandboxMixin()
+    obj.info = logs.append
+    obj.ctx = _ctx({mangohud.KEY: "full"})
+    updated, files = obj._overlay_files(env)
+    assert len(files) == 2
+    assert updated["MANGOHUD_CONFIGFILE"] == str(files[0])
+    assert updated["VKBASALT_CONFIG_FILE"] == str(files[1])
+    assert [p.read_text() for p in files] == ["MangoHud/MangoHud.conf", "vkBasalt/vkBasalt.conf"]
+    assert any("read-only" in line for line in logs)
+    if flatpak:
+        argv, _ = gamesandbox.wrap_flatpak(
+            ["game"], updated, prefix=prefix, install_dir=None, runner_dir=None,
+            home=home, env_dir=env_dir, read_only=files,
+        )
+        assert all(f"--sandbox-expose-path-ro={path}" in argv for path in files)
+    else:
+        argv, _ = gamesandbox.wrap(
+            ["game"], updated, prefix=prefix, home=home, bwrap="/usr/bin/bwrap", read_only=files,
+        )
+        assert all(argv[argv.index(str(path)) - 1] == "--ro-bind" for path in files)
+    assert str(config) not in " ".join(argv)
+    obj._cleanup_sandbox_scratch()
+    assert all(not p.exists() for p in files)
+
+
+@pytest.mark.parametrize("case", [
+    "symlink", "parent", "directory", "missing", "relative", "traversal", "override", "inline",
+])
+def test_overlay_rejects_unsafe_paths(tmp_path, monkeypatch, case):
+    from nadare.core import sandboxed
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / "config"
+    conf = root / "MangoHud/MangoHud.conf"
+    root.mkdir()
+    (tmp_path / "other").write_text("not an overlay")
+    if case == "parent":
+        (root / "MangoHud").symlink_to(tmp_path)
+        (tmp_path / "MangoHud.conf").write_text("not an overlay")
+    else:
+        conf.parent.mkdir()
+        if case == "directory":
+            conf.mkdir()
+        elif case == "symlink":
+            conf.symlink_to(tmp_path / "other")
+        elif case != "missing":
+            conf.write_text("fps")
+    xdg = {"relative": "config", "traversal": str(root / "../config")}.get(case, str(root))
+    monkeypatch.setenv("XDG_CONFIG_HOME", xdg)
+    env = {"MANGOHUD": "1"}
+    if case == "override":
+        env["MANGOHUD_CONFIGFILE"] = str(tmp_path / "other")
+    if case == "inline":
+        env["MANGOHUD_CONFIG"] = "fps_only"
+    obj = sandboxed.SandboxMixin()
+    obj.ctx = _ctx({mangohud.KEY: "full"})
+    obj.info = lambda message: None
+    updated, files = obj._overlay_files(env)
+    assert not files
+    assert updated["MANGOHUD_CONFIG"] == (
+        "fps_only" if case == "inline" else mangohud.PRESETS["full"]
+    )

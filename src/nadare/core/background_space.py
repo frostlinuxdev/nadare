@@ -50,7 +50,7 @@ class Guard:
         return self
 
     def require(self, peak: int | None) -> None:
-        if peak is None:
+        if peak is None or peak < 0:
             raise BackendError(UNKNOWN, code=4)
         needed = peak + self.reserve
         if diskspace.free_bytes(self.root) < needed:
@@ -106,7 +106,7 @@ def _file_bytes(files: Sequence[directdl.RemoteFile], *, cache: bool) -> int | N
         if cache:
             total += file.size + download.join_room(file.url, file.size)
         if file.packed:
-            if not file.packed.size:
+            if (file.packed.size or 0) <= 0:
                 return None
             total += file.packed.size + download.join_room(file.url, file.packed.size)
     return total
@@ -173,7 +173,7 @@ def _archive_peak(plan, archive, cancel) -> int | None:
         ):
             entries = directdl._zip_entries(zf, archive.strip_prefix, archive.dest_prefix)
             unpacked = sum(info.file_size for info, _ in entries)
-    if not unpacked:
+    if not unpacked or unpacked < 0:
         return None
     packed = _file_bytes(parts, cache=True)
     if packed is None:
@@ -204,7 +204,7 @@ def update_peak(
     need = extra + directdl._loose_space_needed(files, root, chunk_cache, workers=workers)
     for archive in archives:
         peak = _archive_peak(plan, archive, cancel)
-        if peak is None:
+        if peak is None or peak < 0:
             return None
         need += peak
     if patches is not None:

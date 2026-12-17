@@ -117,8 +117,10 @@ def test_news_load_stops_promptly_when_cancelled(monkeypatch):
 
 # ---- F-03: the whole news image pass shares one deadline --------------------
 def test_news_load_honours_the_overall_deadline(monkeypatch):
+    # Images take far longer than the deadline; the deadline leaves room for the (instant)
+    # article fetch to be scheduled on a loaded CI runner (0.15 s was not, CI 3.12 12-17).
     def slow_image(url, slug, kind, hosts, *, timeout=3, cancel=None):
-        time.sleep(0.3)
+        time.sleep(1.5)
         return None
 
     monkeypatch.setattr(news, "_download_image", slow_image)
@@ -129,10 +131,10 @@ def test_news_load_honours_the_overall_deadline(monkeypatch):
         hosts=("cdn.example",),
         slug="deadline",
         ttl=0,
-        deadline=0.15,
+        deadline=0.5,
     )
     elapsed = time.monotonic() - before
-    assert elapsed < 0.7, f"news load overran its deadline by {elapsed:.2f}s"
+    assert elapsed < 1.2, f"news load overran its deadline by {elapsed:.2f}s"
     assert result.available
 
 
@@ -236,21 +238,33 @@ def test_main_window_checks_runner_usage_off_the_gui_thread(tmp_path, qapp, monk
         return real_usage(profiles)
 
     monkeypatch.setattr(runners, "runner_usage", slow_usage)
-    # The check ends by asking "Delete unused runners?" from the GUI thread. Wait for that
-    # while the question is still patched: a late signal would otherwise reach the next test's
-    # event loop with the real, modal box and abort the whole run.
+    from runner_layout import make_runner
+
+    from nadare.core import process, steamglue
+    from nadare.core.events import Event
+
+    old = paths_runners_dir() / "dwproton-11.0-13-x86_64"
+    pin = make_runner(paths_runners_dir() / runners.pinned_tag("dwproton"))
+    for path in (old, pin):
+        runners.write_file_manifest(path)
+    monkeypatch.setattr(process.ProcessScanRound, "records", lambda self: ())
+    monkeypatch.setattr(steamglue, "_ROOTS", ())
+    monkeypatch.setattr(runners, "steam_runners", lambda: [])
+    data = dict(runner="dwproton", tag=pin.name, path=str(pin), tested=True, runner_finished=True)
     asked: list[bool] = []
     monkeypatch.setattr(
         "nadare.gui.main_window.QMessageBox.question", lambda *a, **k: asked.append(True)
     )
     try:
-        window._runners_before = set()
+        window._on_runner_download_event("czn", Event("error", data=data))
+        assert not threads
         before = time.monotonic()
-        window._maybe_offer_runner_cleanup()
+        window._on_runner_download_event("czn", Event("done", data=data))
         assert time.monotonic() - before < 0.15, "runner cleanup check blocked the GUI"
         assert _wait(qapp, lambda: bool(threads))
         assert all(is_gui is False for is_gui in threads), threads
-        assert _wait(qapp, lambda: bool(asked)), "the background check never finished"
+        assert _wait(qapp, lambda: not old.exists())
+        assert not asked
     finally:
         window.close()
         window.deleteLater()

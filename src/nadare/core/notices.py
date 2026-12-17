@@ -54,7 +54,7 @@ from datetime import date
 from typing import Any
 from urllib.parse import urlparse
 
-from . import atomicfile, download, hosting, paths, sandbox, updatecheck
+from . import atomicfile, hosting, indexfetch, paths, sandbox, updatecheck
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +75,7 @@ _KIND_RE = re.compile(r"[a-z0-9-]{1,48}")
 _LINK_HOSTS = ("github.com", "frostlinuxdev.github.io")
 PACKAGINGS = ("flatpak", "appimage")
 #: The filters :func:`applies` knows; a notice whose ``requires`` names another is dropped.
-SUPPORTED_FILTERS = ("below", "kinds", "above", "packaging")
+SUPPORTED_FILTERS = ("below", "kinds", "above", "packaging", "fixed_in", "until")
 
 
 @dataclass(frozen=True)
@@ -89,6 +89,8 @@ class Notice:
     added: str | None = None  # the date the index recorded, when it records one
     above: str | None = None  # applies to running versions at or past this (#2379)
     packaging: tuple[str, ...] = ()  # applies to these installs only, see :func:`running_packaging`
+    fixed_in: str | None = None  # the release that fixes it: hidden from there on, update offered
+    until: str | None = None  # the last day it is shown (``YYYY-MM-DD``)
 
 
 def running_packaging() -> str:
@@ -174,8 +176,12 @@ def _one(raw: Any, feed: str) -> Notice | None:
     if not text or severity not in SEVERITIES:
         return None
     # A filter this build does not support: skip, never show to everyone (#2379).
-    requires = _names(raw.get("requires", []))
-    if requires is None or not set(requires) <= set(SUPPORTED_FILTERS):
+    requires = raw.get("requires", [])
+    if (
+        not isinstance(requires, list)
+        or not all(isinstance(x, str) for x in requires)
+        or not set(requires) <= set(SUPPORTED_FILTERS)
+    ):
         return None
     good_below, below = _version(raw, "below")
     good_above, above = _version(raw, "above")
@@ -185,6 +191,14 @@ def _one(raw: Any, feed: str) -> Notice | None:
     packagings = _names(raw.get("packaging", []), PACKAGINGS)
     if kinds is None or packagings is None:
         return None
+    good_fixed, fixed_in = _version(raw, "fixed_in")
+    if not good_fixed:
+        return None
+    until = raw.get("until")
+    if until is not None:
+        until = _added(until)
+        if until is None:
+            return None
     added = _added(raw.get("added", raw.get("added_at")))
     return Notice(
         nid,
@@ -196,6 +210,8 @@ def _one(raw: Any, feed: str) -> Notice | None:
         added,
         above,
         packagings,
+        fixed_in,
+        until,
     )
 
 
@@ -251,17 +267,45 @@ def cached_document(url: str | None = None) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def reaches(item: Notice) -> str:
+    """Describe all audience restrictions, including both ends of the version range."""
+    parts = []
+    if item.above is not None:
+        parts.append(f"{item.above} or newer")
+    if item.below is not None:
+        parts.append(f"below {item.below}")
+    if item.fixed_in is not None:
+        parts.append(f"fixed in {item.fixed_in}")
+    if item.until is not None:
+        parts.append(f"until {item.until}")
+    if item.packaging:
+        parts.append(", ".join(item.packaging))
+    if item.kinds:
+        parts.append(", ".join(item.kinds))
+    return "; ".join(parts) or "all games"
+
+
 def applies(
     item: Notice,
     running: str,
     installed_kinds: Iterable[str],
     *,
     packaging: str | None = None,
+    today: date | None = None,
 ) -> bool:
     """Whether ``item`` targets this install (every rule it carries must hold).
 
-    ``packaging`` defaults to the running Nadare's own (:func:`running_packaging`).
+    ``packaging`` defaults to the running Nadare's own (:func:`running_packaging`);
+    ``today`` to the local date (for ``until``).
     """
+    if item.fixed_in is not None:
+        have, fixed = updatecheck.version_key(running), updatecheck.version_key(item.fixed_in)
+        if have is None or fixed is None or not have < fixed:
+            return False
+    if item.until is not None:
+        day = date.today() if today is None else today
+        if day.isoformat() > item.until:
+            return False
     if item.below is not None:
         have, limit = updatecheck.version_key(running), updatecheck.version_key(item.below)
         if have is None or limit is None or not have < limit:
@@ -277,6 +321,14 @@ def applies(
     if item.kinds and not set(item.kinds) & set(installed_kinds):
         return False
     return True
+
+
+def update_fixes(item: Notice, offered: str | None) -> bool:
+    """Whether updating to ``offered`` (the release the update check found) fixes ``item``."""
+    if item.fixed_in is None or not offered:
+        return False
+    have, fixed = updatecheck.version_key(offered), updatecheck.version_key(item.fixed_in)
+    return have is not None and fixed is not None and have >= fixed
 
 
 def pick(
@@ -299,12 +351,7 @@ def pick(
 
 
 def _default_fetch(url: str, timeout: int) -> Any:
-    host = (urlparse(url).hostname or "").lower()
-    return download.fetch_json(
-        url,
-        timeout=timeout,
-        redirect_allowed=lambda target: (urlparse(target).hostname or "").lower() == host,
-    )
+    return json.loads(indexfetch.open_bytes(url, timeout=timeout, max_bytes=MAX_BYTES))
 
 
 def _read_cache(url: str) -> dict[str, Any]:
@@ -371,6 +418,8 @@ def load(
     if good is not None and _within(entry.get("ok_at"), now, fresh_seconds):
         return parse(good, url=url, limit=limit)
     if _within(entry.get("failed_at"), now, BACKOFF_SECONDS):
+        if strict:
+            raise OSError("previous fetch failed, waiting before retrying")
         return parse(good, url=url, limit=limit)
     try:
         payload = (fetch or _default_fetch)(url, timeout)
@@ -398,6 +447,8 @@ __all__ = [
     "load",
     "parse",
     "pick",
+    "reaches",
     "running_packaging",
     "tool_switches",
+    "update_fixes",
 ]

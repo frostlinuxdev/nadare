@@ -141,6 +141,20 @@ def _production_lane(request: pytest.FixtureRequest) -> bool:
 
 
 @pytest.fixture(autouse=True)
+def _no_run_bound_across_tests():
+    """Each test starts and ends with no active run (#2505).
+
+    Some tests drive a worker's event path without finishing the run, which would leave the
+    run bound in this thread and tag or mirror the next test's log lines into it.
+    """
+    from nadare.core import runlog
+
+    token = runlog._CURRENT_RUN.set(None)
+    yield
+    runlog._CURRENT_RUN.reset(token)
+
+
+@pytest.fixture(autouse=True)
 def _host_userns_unrestricted(monkeypatch, request):
     """The host's AppArmor userns sysctl must not decide a test (GitHub runs Ubuntu 24.04).
 
@@ -524,6 +538,28 @@ def _no_automatic_startup_checks(monkeypatch, request):
     ):
         monkeypatch.setattr(MainWindow, "_real" + name, getattr(MainWindow, name), raising=False)
         monkeypatch.setattr(MainWindow, name, lambda self: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_startup_timers(monkeypatch, request):
+    """A real window's delayed start-up checks never schedule a timer in unit tests.
+
+    ``MainWindow._startup_timer`` is the single entry point for every start-up timer in
+    ``__init__``. A leftover timer used to fire inside a later test and could open a dialog
+    from a window whose test had ended (#1299, #1701, #1728). The lifecycle lane keeps the real
+    timers; tests of a start-up check call it directly.
+    """
+    if _production_lane(request):
+        return
+    try:
+        from nadare.gui.main_window import MainWindow
+    except Exception:  # noqa: BLE001 - PyQt6 may be missing; GUI tests skip themselves
+        return
+    real = getattr(MainWindow, "_startup_timer", None)
+    if real is None:
+        return
+    monkeypatch.setattr(MainWindow, "_real_startup_timer", real, raising=False)
+    monkeypatch.setattr(MainWindow, "_startup_timer", lambda self, delay_ms, callback: None)
 
 
 @pytest.fixture(autouse=True)

@@ -1,7 +1,7 @@
 # Nadare — architecture
 
-Nadare is a Linux launcher for anime gacha games that runs without the official
-Windows vendor launcher. It is designed "for the people": one install, real
+Nadare is a Linux launcher for anime gacha games. Some games still start through
+their publisher's Windows launcher. It is designed "for the people": one install, real
 packages, safe updates, profile-per-game, and support for very different runtime
 stacks (Wine/Proton, native Steam, shell scripts).
 
@@ -15,13 +15,13 @@ stacks (Wine/Proton, native Steam, shell scripts).
 | Azur Promilia (JP) | `azurpromilia-jp-yostar` | Proton/Wine + a CI-signed Yostar manifest (direct download; experimental) |
 | Stella Sora (EN) | `stellasora-yostar` | Proton/Wine + a CI-signed Yostar manifest (direct download) |
 | Wine / Steam / script | `wine`, `steam`, `script` | scaffolding; you supply the prefix, exe or app |
-| Catalog: 19 direct-download games | `direct-<game>` | Proton/Wine prefix + the publisher's patch API |
+| Catalog: 21 direct-download games | `direct-<game>` | Proton/Wine prefix + the publisher's patch API |
 | Catalog: 1 publisher-launcher game | `launcher-<game>` | Proton/Wine prefix + the publisher's installer/launcher |
 
 The `direct-*` kinds are `direct-r1999`, `direct-bpsr`, `direct-bd2`, `direct-aethergazer`, `direct-mongil`, `direct-dna`, `direct-snowbreak`, `direct-strinova`, `direct-tof`,
 `direct-wuwa`, `direct-gfl2`, `direct-endfield`, `direct-pgr`, `direct-nte`,
-`direct-gfl2-haoplay`, `direct-genshin`, `direct-hsr`, `direct-hi3` and
-`direct-zzz`. The only `launcher-*` kind is `launcher-nikke` (its sign-in needs the
+`direct-gfl2-haoplay`, `direct-genshin`, `direct-hsr`, `direct-hi3`,
+`direct-petit-planet`, `direct-silverpalace` and `direct-zzz`. The only `launcher-*` kind is `launcher-nikke` (its sign-in needs the
 publisher's launcher); `launcher-nte` and `launcher-gfl2-haoplay` were retired for their direct
 kinds (2026-11-10). `launcher-tower-of-fantasy` is also retired in favor of `direct-tof`. Catalogue rows live in
 `core/directkinds.py`; see [docs/CATALOG.md](CATALOG.md) for how they work
@@ -168,13 +168,14 @@ Sandbox:
 
 ```
 ~/.cache/nadare/sandbox-cache/shader-cache/
-  mesa/                         # shared Mesa cache, capped at 2 GB by default
+  games/<profile>/mesa/         # MESA_SHADER_CACHE_DIR
+  games/<profile>/nvidia/       # __GL_SHADER_DISK_CACHE_PATH
   games/<profile>/vkd3d/        # one VKD3D cache per game (VKD3D_SHADER_CACHE_PATH)
 ```
 
 Profiles can override the cache paths and `MESA_SHADER_CACHE_MAX_SIZE` through their
-Environment setting. Removing a game deletes only its `games/<profile>/` cache folder;
-the shared Mesa cache is kept. Uninstalling Nadare also removes the cache root.
+Environment setting. Removing a game deletes only its `games/<profile>/` cache folder.
+The old shared Mesa folder is still recognized for reporting. Uninstalling Nadare also removes the cache root.
 
 DXVK keeps its cache inside the game's prefix,
 `<prefix>/drive_c/users/<user>/AppData/Local/dxvk` (`steamuser` under Proton, the desktop

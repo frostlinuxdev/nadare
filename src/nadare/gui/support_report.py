@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Report preview and background report generation."""
+"""Report preview, unified diagnostic bundle export, and background report generation (#2509)."""
 
 from __future__ import annotations
 
 import contextlib
 import logging
+from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 from PyQt6.QtCore import QObject, QRunnable, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -20,7 +22,9 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..core import atomicfile
+from ..core import atomicfile, logview
+from . import i18n
+from .copy_feedback import flash_copied
 
 log = logging.getLogger(__name__)
 
@@ -62,11 +66,24 @@ class ReportTask(QRunnable):
 
 
 class ReportDialog(QDialog):
-    def __init__(self, parent, profile: str) -> None:
+    def __init__(
+        self,
+        parent,
+        profile: str,
+        *,
+        config: Mapping[str, Any] | None = None,
+        logs_dir: Path | None = None,
+        game_folders: Mapping[str, tuple[Path | None, Path | None]] | None = None,
+        config_path: Path | None = None,
+    ) -> None:
         super().__init__(parent)
         self.profile = profile
+        self._config = config
+        self._logs_dir = logs_dir
+        self._game_folders = dict(game_folders or {})
+        self._config_path = config_path
         self.setWindowTitle("Report a problem")
-        self.resize(760, 560)
+        self.resize(780, 580)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(14)
@@ -74,17 +91,24 @@ class ReportDialog(QDialog):
         heading.setObjectName("Title")
         heading.setWordWrap(True)
         layout.addWidget(heading)
-        intro = QLabel(
-            "Nothing is uploaded. Check the text, then paste it where you are getting help."
+        self.intro_label = QLabel(
+            i18n.tr(
+                "Nothing is uploaded. Included: system/GPU info, doctor checks, timeline, "
+                "Nadare log and this game's logs. Hidden: your username, home paths, emails, "
+                "phone numbers, tokens and other games."
+            )
         )
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
+        self.intro_label.setWordWrap(True)
+        layout.addWidget(self.intro_label)
         self.text = QPlainTextEdit()
         self.text.setObjectName("Console")  # the readable monospace style the log viewer uses
         self.text.setReadOnly(True)
         self.text.setPlainText("Building report…")
         layout.addWidget(self.text, 1)
         buttons = QHBoxLayout()
+        self.bundle_button = QPushButton(i18n.tr("Save diagnostic bundle (.zip)"))
+        self.bundle_button.clicked.connect(self._save_bundle)
+        buttons.addWidget(self.bundle_button)
         self.copy_button = QPushButton("Copy to clipboard")
         self.copy_button.clicked.connect(self._copy)
         buttons.addWidget(self.copy_button)
@@ -97,6 +121,19 @@ class ReportDialog(QDialog):
         buttons.addWidget(close)
         layout.addLayout(buttons)
 
+    def set_bundle_context(
+        self,
+        *,
+        config: Mapping[str, Any] | None = None,
+        logs_dir: Path | None = None,
+        game_folders: Mapping[str, tuple[Path | None, Path | None]] | None = None,
+        config_path: Path | None = None,
+    ) -> None:
+        self._config = config
+        self._logs_dir = logs_dir
+        self._game_folders = dict(game_folders or {})
+        self._config_path = config_path
+
     def set_report(self, text: str) -> None:
         self.text.setPlainText(text)
 
@@ -104,12 +141,49 @@ class ReportDialog(QDialog):
         from PyQt6.QtWidgets import QApplication
 
         QApplication.clipboard().setText(self.text.toPlainText())
+        flash_copied(self.copy_button)
+
+    def _save_bundle(self) -> None:
+        label = self.profile or "system"
+        suggested = str(Path.home() / f"nadare-diagnostics-{label}-{date.today().isoformat()}.zip")
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            i18n.tr("Save diagnostic bundle"),
+            suggested,
+            "Zip files (*.zip);;All files (*)",
+        )
+        if not path:
+            return
+        profiles = (
+            list((self._config or {}).get("profiles", {}).keys())
+            if isinstance(self._config, Mapping)
+            else ([self.profile] if self.profile else [])
+        )
+        try:
+            logview.diagnostic_bundle(
+                profiles,
+                self._logs_dir,
+                path,
+                profile=self.profile or None,
+                redact=True,
+                game_folders=self._game_folders,
+                report_text=self.text.toPlainText(),
+                config=self._config,
+                config_path=self._config_path,
+            )
+        except OSError as exc:
+            QMessageBox.critical(
+                self,
+                i18n.tr("Save diagnostic bundle"),
+                i18n.tr("Could not save diagnostic bundle: {error}", error=exc),
+            )
 
     def _save(self) -> None:
+        label = self.profile or "system"
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save report",
-            str(Path.home() / f"nadare-report-{self.profile}-{date.today().isoformat()}.txt"),
+            str(Path.home() / f"nadare-report-{label}-{date.today().isoformat()}.txt"),
             "Text files (*.txt)",
         )
         if not path:

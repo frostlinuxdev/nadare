@@ -64,7 +64,10 @@ case "${1:-help}" in
         ;;
     fmt)
         ensure_venv
-        exec "$PY" -m ruff format "${@:2}" src tests packaging
+        if [[ $# -gt 1 ]]; then
+            exec "$PY" -m ruff format "${@:2}"
+        fi
+        exec "$PY" -m ruff format src tests packaging
         ;;
     gui)
         ensure_venv

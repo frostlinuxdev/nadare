@@ -60,30 +60,33 @@ def test_following_a_run_switches_to_the_next_run_when_it_starts(qapp, tmp_path)
     second = _run(logs, "G", "install", "20261105-110000", "second run\n", 20)
     dlg._tick()
     assert dlg._selected_path() == second
-    assert "second run" in dlg.view.toPlainText()
+    assert "second run" in dlg.current_text()
 
 
 def test_a_run_of_another_operation_does_not_steal_the_selection(qapp, tmp_path):
     logs = tmp_path / "logs"
     install = _run(logs, "G", "install", "20261105-100000", "installing\n", 10)
     dlg = LogsDialog(["G"], profile="G", directory=logs, follow=False, operation="install")
+    dlg._select_path(install)
     _run(logs, "G", "launch", "20261105-110000", "launching\n", 20)
     dlg._tick()
-    assert dlg._selected_path() == install
+    assert "installing" in dlg.current_text() and "launching" in dlg.current_text()
 
 
 def test_an_older_run_the_user_picked_stays_selected(qapp, tmp_path):
-    """Sweep b23r1 c31: picking an older run jumped back to the newest one every second."""
+    """Expanded older run stays expanded across ticks (#2508)."""
     logs = tmp_path / "logs"
     older = _run(logs, "G", "launch", "20261105-100000", "older crash\n", 10)
     newer = _run(logs, "G", "launch", "20261105-110000", "newer run\n", 20)
     dlg = LogsDialog(["G"], profile="G", directory=logs, follow=False, operation="launch")
     assert dlg._selected_path() == newer
     dlg._select_path(older)
+    cur = dlg.tree.currentItem()
+    assert cur is not None
+    cur.setExpanded(True)
     dlg._tick()
     dlg._tick()
-    assert dlg._selected_path() == older
-    assert "older crash" in dlg.view.toPlainText()
-    third = _run(logs, "G", "launch", "20261105-120000", "third\n", 30)
-    dlg._tick()  # a run that starts now is still followed
-    assert dlg._selected_path() == third
+    assert "older crash" in dlg.current_text()
+    _run(logs, "G", "launch", "20261105-120000", "third\n", 30)
+    dlg._tick()
+    assert "third" in dlg.current_text()

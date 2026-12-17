@@ -18,7 +18,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ..core.news import NewsError, NewsResult, http_get_json, https_on
+from ..core.news import NewsError, NewsResult, http_get_json, https_on, parse_news_id
 
 MAX_ITEMS = 12
 _BASE = "https://gf2-web-us-api.sunborngame.com/website"
@@ -32,13 +32,6 @@ _CATEGORIES = {1: "News", 3: "Notices", 4: "Events"}
 # in January as well as October).
 _CMS_TZ = timezone(timedelta(hours=-4))
 _ID_RE = re.compile(r"\A[0-9]{1,12}\Z")
-
-
-def _news_id(value: Any) -> str | None:
-    if value is None or isinstance(value, bool):
-        return None
-    text = str(value).strip()
-    return text if _ID_RE.match(text) else None
 
 
 def _kind(value: Any) -> int:
@@ -82,7 +75,7 @@ def fetch_gfl2_news(get_json: Callable[..., Any] | None = None) -> NewsResult:
     for raw in rows:
         if not isinstance(raw, dict):
             continue
-        news_id = _news_id(raw.get("Id"))
+        news_id = parse_news_id(_ID_RE, raw.get("Id"))
         title = str(raw.get("Title") or "").strip()
         if not news_id or not title:
             continue

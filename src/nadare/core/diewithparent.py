@@ -20,9 +20,32 @@ import signal
 import sys
 
 
+def _thp_mode() -> str:
+    try:
+        with open("/sys/kernel/mm/transparent_hugepage/enabled", encoding="ascii") as mode:
+            return mode.read()
+    except OSError:
+        return ""
+
+
+def _disable_thp() -> bool:
+    try:
+        # PR_SET_THP_DISABLE survives exec and is inherited by the runner's children (#2527).
+        return ctypes.CDLL(None, use_errno=True).prctl(41, 1, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         return 2
+    if argv[0] == "--disable-thp":
+        if "[never]" in _thp_mode():
+            print("THP: host mode is never, nothing to change", file=sys.stderr, flush=True)
+        elif _disable_thp():
+            print("THP: disabled for this game", file=sys.stderr, flush=True)
+        os.execvp(argv[1], argv[1:])
+        return 127
     try:
         ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
     except (OSError, AttributeError):

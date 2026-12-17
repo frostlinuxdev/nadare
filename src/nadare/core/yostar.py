@@ -37,7 +37,6 @@ import time
 import urllib.parse
 from collections import deque
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -57,6 +56,7 @@ from .crc64 import (  # noqa: F401 - re-exported: the Yostar API keeps these nam
     normalize_crc64,
 )
 from .events import Cancel, Cancelled, Emitter, Event, emitter
+from .runlog import ContextThreadPoolExecutor as ThreadPoolExecutor
 
 log = logging.getLogger(__name__)
 

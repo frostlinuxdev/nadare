@@ -9,16 +9,16 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from ..core import atomicfile, directdl, process, strinova_launcher
+from ..core import atomicfile, directdl, strinova_launcher
 from ..core.backends import BackendError
 from ..core.config import profile_value
 from ..core.sources import strinova
 from .direct import GB, DirectBackend, game_subdir, log, publish_game_exports
-from .launcher_guard import PublisherLauncherGuard
+from .launcher_guard import LauncherVersionGuard
 from .webview2_signin import WebView2SignInMixin
 
 
-class StrinovaBackend(WebView2SignInMixin, PublisherLauncherGuard, DirectBackend):
+class StrinovaBackend(WebView2SignInMixin, LauncherVersionGuard, DirectBackend):
     """Downloaded direct; started through the publisher launcher, which signs the player in.
 
     The launcher asks for WebView2 before it starts the game (AMD test desktop, 2026-11-27). As for
@@ -58,22 +58,8 @@ class StrinovaBackend(WebView2SignInMixin, PublisherLauncherGuard, DirectBackend
             # page and the next Play agree with the files.
             self._adopt_after_launcher_exit()
 
-    def _adopt_after_launcher_exit(self) -> str | None:
-        try:
-            return self._adopt_launcher_version()
-        except Exception as exc:  # noqa: BLE001 - bookkeeping must never fail a launch
-            log.debug("%s: could not read the launcher's version: %s", self.display_name, exc)
-            return None
-
-    def _refresh_published_version(self) -> None:
-        # The launcher may have patched the game since the last Play: record that first, or
-        # the page keeps offering the update it already applied (#1917). This runs even when
-        # the cached server check is still fresh.
-        self._adopt_after_launcher_exit()
-        super()._refresh_published_version()
-
     def update(self) -> None:
-        adopted = self._adopt_after_launcher_exit()
+        adopted = self._adopt_after_launcher_exit(own_operation=True)
         if adopted is not None:
             latest = self._read_latest()
             published = strinova_launcher.version_key(latest["version"]) if latest else None
@@ -84,44 +70,6 @@ class StrinovaBackend(WebView2SignInMixin, PublisherLauncherGuard, DirectBackend
                 self.info(f"Strinova is already at {adopted}; nothing to update")
                 return
         super().update()
-
-    def _adopt_launcher_version(self) -> str | None:
-        """Record the version the publisher launcher updated the game to, if it did.
-
-        Returns the version now recorded, or ``None`` when nothing changed. An unfinished
-        Nadare install, a Nadare operation running now, or a launcher still open (perhaps
-        still patching) is left alone.
-        """
-        newer = self._launcher_version_ahead()
-        if newer is None:
-            return None
-        if self._launcher_busy():
-            return None  # the next Play, or the launcher's exit, reads it again
-        try:
-            with directdl.install_lock(self.install_dir()):
-                # Again under the lock: a Nadare update may have finished in between.
-                if self._launcher_version_ahead() != newer or self._launcher_busy():
-                    return None
-                self._write_version_file(newer, self.game_tag)
-                self._move_latest_forward(newer)
-        except directdl.DirectError:
-            return None  # another install or update holds the folder
-        except OSError as exc:
-            log.debug("%s: could not record the launcher's version: %s", self.display_name, exc)
-            return None
-        self.info(
-            f"Strinova: the publisher launcher updated the game to {newer}; Nadare now "
-            "records that version"
-        )
-        return newer
-
-    def _launcher_busy(self) -> bool:
-        """The launcher, a game started by another Flatpak window, or a Nadare operation."""
-        return (
-            process.operation_in_progress(self.ctx.name)
-            or self._launcher_running()
-            or self._running_elsewhere()
-        )
 
     def _launcher_version_ahead(self) -> str | None:
         if self._install_incomplete():

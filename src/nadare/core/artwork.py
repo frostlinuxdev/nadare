@@ -41,7 +41,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
-from . import artindex, imagecodec, paths
+from . import artindex, httpbody, imagecodec, paths, process
+from .atomicfile import sync_folder as _sync_dir
 from .logging import get_logger
 from .profilenames import GENERIC_TITLES
 
@@ -516,40 +517,12 @@ def _is_image(content: bytes) -> bool:
     return imagecodec.is_image(content)
 
 
-def _content_length(headers: Any) -> int | None:
-    if headers is None:
-        return None
-    try:
-        raw = headers.get("Content-Length") or headers.get("content-length")
-    except AttributeError:
-        return None
-    if raw is None:
-        return None
-    try:
-        return int(str(raw).strip())
-    except (TypeError, ValueError):
-        return None
-
-
 def _read_capped(resp: Any, cap: int, url: str) -> bytes:
-    """Read a response body, aborting once it would exceed ``cap`` bytes."""
-    declared = _content_length(getattr(resp, "headers", None))
-    if declared is not None and declared > cap:
-        raise RuntimeError(f"image too large ({declared} bytes) for {url}")
-    chunks = getattr(resp, "iter_content", None)
-    if callable(chunks):
-        buf = bytearray()
-        for chunk in chunks(chunk_size=65536):
-            if not chunk:
-                continue
-            buf.extend(chunk)
-            if len(buf) > cap:
-                raise RuntimeError(f"image too large for {url}")
-        return bytes(buf)
-    content = getattr(resp, "content", b"") or b""
-    if len(content) > cap:
-        raise RuntimeError(f"image too large for {url}")
-    return content
+    def too_large(declared: int | None) -> RuntimeError:
+        size = f" ({declared} bytes)" if declared is not None else ""
+        return RuntimeError(f"image too large{size} for {url}")
+
+    return httpbody.read_capped(resp, cap, too_large)
 
 
 def _download(
@@ -1235,20 +1208,6 @@ def _part_path(dest: Path) -> Path:
     return dest.with_name(f"{dest.name}.{os.getpid()}.{uuid.uuid4().hex}.part")
 
 
-def _sync_dir(path: Path) -> None:
-    """Best-effort ``fsync`` of a directory so a rename survives a power loss."""
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
 #: Formats worth re-encoding; GIFs may be animated and WebP is already small.
 _RECODE_EXTS = frozenset({"png", "jpg", "jpeg", "bmp"})
 WEBP_QUALITY = 90
@@ -1404,15 +1363,7 @@ def _part_owner_is_alive(path: Path) -> bool:
         pid = int(pieces[1])
     except ValueError:
         return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+    return process.pid_alive(pid)
 
 
 def _cleanup_stale_cache_parts(root: Path) -> None:

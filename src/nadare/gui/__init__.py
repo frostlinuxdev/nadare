@@ -17,6 +17,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 from typing import Any
 
 from ..core import sandbox
@@ -274,6 +275,7 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
     from .. import qtbridge
     from ..app import warn_if_root
     from ..core import fdlimit, tls
+    from ..core import logging as nadare_logging
 
     warn_if_root()
     _require_display()
@@ -282,6 +284,9 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
     # sleep/idle inhibitors here too (#2449). A second call does nothing.
     qtbridge.install()
     fdlimit.raise_nofile()  # the games inherit it (#1945)
+    # The packaged GUI skips run_cli, so install the SIGUSR1 stack dump handler here (#2502).
+    if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGUSR1"):
+        nadare_logging.install_stack_dump()
     # Read before Qt starts: a later start passes it to the running window (#2351).
     launch_token = os.environ.get("XDG_ACTIVATION_TOKEN", "")
     application = _application()
@@ -342,6 +347,8 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
         from PyQt6.QtWidgets import QMessageBox
 
         QMessageBox.information(window, "Nadare", "\n\n".join(moved_notes))
+    if hasattr(window, "check_interrupted_runs"):
+        window.check_interrupted_runs()
     if instance is not None:
         instance.activation_requested.connect(lambda: _activate(window))
         instance.profile_requested.connect(lambda name: _show_profile(window, name))

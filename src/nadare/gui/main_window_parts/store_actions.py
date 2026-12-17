@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+from typing import Any
 
 from PyQt6.QtWidgets import (
     QDialog,
@@ -21,11 +22,24 @@ from ...core import (
     paths,
     steamstore,
 )
+from ...core.catalogspecs import PREFIX_ONLY_KINDS
 from ...core.storecatalog import game_of
-from ..add_game import PREFIX_ONLY_KINDS, AddGameDialog
 from ..quick_install import VARIANT_CHANGED, QuickInstallDialog, facts_for
 
 log = logging.getLogger("nadare.gui.main_window")
+
+
+class _LazyAddGameDialog:
+    """Load the Add game wizard only when a dialog is actually opened."""
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        from ..add_game import AddGameDialog
+
+        return AddGameDialog(*args, **kwargs)
+
+
+#: Kept in this module's namespace so tests can patch it without importing the wizard.
+AddGameDialog = _LazyAddGameDialog
 
 
 class StoreActionsMixin:

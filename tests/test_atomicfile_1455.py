@@ -199,3 +199,22 @@ def test_secret_fallback_file_keeps_its_format_and_is_private_again(tmp_path):
     store._save_file({})
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert [p.name for p in path.parent.iterdir()] == ["secrets.json"]
+
+
+def test_game_state_readers_skip_pipes_without_waiting(tmp_path, monkeypatch):
+    from nadare.core import hoyovoices, installedfiles, runners
+
+    path = tmp_path / "input"
+    os.mkfifo(path)
+    original = os.open
+
+    def check_flags(name, flags, *args, **kwargs):
+        if name == path:
+            assert flags & os.O_NONBLOCK
+        return original(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", check_flags)
+    monkeypatch.setattr(installedfiles, "record_path", lambda _: path)
+    assert installedfiles.read(tmp_path, "game") == {}
+    assert hoyovoices._current(path) is None
+    assert runners._small_text(path) is None

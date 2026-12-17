@@ -31,11 +31,11 @@ from ...core import (
     operation_policy,
     paths,
 )
+from ...core.catalogspecs import PREFIX_ONLY_KINDS
 from ...core.config import Config
 from ...core.events import Cancel
 from ...core.gamefacts import primary_operation
 from .. import i18n
-from ..add_game import PREFIX_ONLY_KINDS
 from ..notice import AccountNoticeDialog, HoldDialog
 from ..quick_install import QuickInstallDialog
 from .shared import (
@@ -168,18 +168,32 @@ class ConfirmMixin:
         self._on_result(profile, "status", status)
         return status.data.get("latest_version", "") if gamefacts.update_available(status) else ""
 
-    def _ask_update(self, profile: str, version: str) -> bool:
-        box = QMessageBox(self)
-        box.setWindowTitle(i18n.tr("Update available"))
-        box.setText(i18n.tr("{game} has an update", game=self._game_title(profile)))
-        update = box.addButton(i18n.tr("Update now"), QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(i18n.tr("Play anyway"), QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        return box.clickedButton() is update
+    def _show_play_update(self) -> None:
+        if not self._play_updates:
+            self.play_update_banner.hide_banner()
+            return
+        profile = next(reversed(self._play_updates))
+        self.play_update_banner.show_message(
+            i18n.tr("Updating {game}. It will start when ready.", game=self._game_title(profile)),
+            i18n.tr("Cancel"),
+            dismissible=False,
+        )
+
+    def _forget_play_update(self, profile: str) -> bool:
+        if profile not in self._play_updates:
+            return False
+        del self._play_updates[profile]
+        self._show_play_update()
+        return True
+
+    def _cancel_play_update(self) -> None:
+        if self._play_updates:
+            self._cancel_with_choice(next(reversed(self._play_updates)))
 
     def _play_current(self, profile: str) -> bool:
         status = self._snapshots.get(profile, {}).get("status")
-        if (not status or status.state != "installed" or not self._version_due(profile, time.time())
+        if (not status or status.state != "installed" or gamefacts.update_available(status)
+                or not self._version_due(profile, time.time())
                 or self._auto_playing() or self.controller.is_busy(profile)
                 or self.controller.paused_operation(profile) or self.predownloads.is_busy(profile)):
             return True
@@ -191,14 +205,12 @@ class ConfirmMixin:
             if version is None:
                 self._version_failed(profile)
                 return True
-            if not version or self._version_seen(profile, version, "play"):
+            if not version:
                 return True
-            if self._ask_update(profile, version):
-                if self._confirm_action(profile, "update"):
-                    self._start(profile, "update")
-                return False
-            self._version_seen(profile, version, "play", mark=True)
-            return True
+            if self._confirm_action(profile, "update") and self._start(profile, "update"):
+                self._play_updates[profile] = None
+                self._show_play_update()
+            return False
         finally:
             self._checking_play = False
 
