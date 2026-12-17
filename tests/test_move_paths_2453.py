@@ -17,6 +17,7 @@ from nadare.core import (
     importmove,
     libraries,
     location,
+    pairedstorage,
     paths,
     prefixmove,
     psoguard,
@@ -338,6 +339,8 @@ def test_backend_writers_are_classified():
     constants = {
         "INSTALLED_PREFIX_KEY": "installed_prefix",
         "storage.INSTALLED_PATHS_KEY": storage.INSTALLED_PATHS_KEY,
+        "pairedstorage.LAYOUT_KEY": pairedstorage.LAYOUT_KEY,
+        "storage.REMOVED_HERE_KEY": storage.REMOVED_HERE_KEY,
         "DIRECT_OPTION": "direct_start",
         "REMOVED_SEEN_KEY": "graphics_api_removed_seen",
         "silverpalace_rhi.RESTORE_KEY": silverpalace_rhi.RESTORE_KEY,

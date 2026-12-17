@@ -28,6 +28,7 @@ DEFAULT_INDEX_BASE = (
 #: and GitHub (``https://api.github.com/repos/<o>/<r>/releases/latest``) return the
 #: same fields Nadare reads: ``tag_name``, ``html_url``, ``name``.
 DEFAULT_RELEASES_API = "https://api.github.com/repos/frostlinuxdev/nadare/releases/latest"
+PKGBUILD_URL = "https://github.com/frostlinuxdev/nadare/tree/main/packaging/aur/nadare-bin"
 
 #: Pinned umu-launcher zipapp (Nadare's own copy; preferred over a system umu-run).
 DEFAULT_UMU_ZIPAPP_URL = (
@@ -104,6 +105,7 @@ __all__ = [
     "DEFAULT_INDEX_BASE",
     "DEFAULT_RELEASES_API",
     "DEFAULT_UMU_ZIPAPP_URL",
+    "PKGBUILD_URL",
     "czn_index_url",
     "index_base",
     "index_bases",

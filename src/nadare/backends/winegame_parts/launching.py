@@ -409,6 +409,7 @@ class LaunchingMixin:
                             on_line=self._on_game_line,
                             cancel=self.ctx.cancel,
                             before_stop=self._ask_game_to_close,
+                            **wine.launch_options(self.ctx.profile),
                         )
                     finally:
                         self._end_game_output()
@@ -1137,6 +1138,7 @@ class LaunchingMixin:
                             on_line=self._on_game_line,
                             cancel=self.ctx.cancel,
                             before_stop=self._ask_game_to_close,
+                            **wine.launch_options(self.ctx.profile),
                         )
                     finally:
                         self._end_game_output()
@@ -1178,7 +1180,10 @@ class LaunchingMixin:
             prefix=prefix,
             since=getattr(self, "_launch_wall_start", None),
         )
-        self.info(graphicsapi.format_observed(gfx[1], observed, source))
+        self.info(
+            graphicsapi.format_observed(gfx[1], observed, source),
+            observed_api=observed, api_source=source,
+        )
 
     def _begin_fast_exit_watch(self, folder: Path) -> None:
         """Note this game's start-crash files before the launch (#1956)."""

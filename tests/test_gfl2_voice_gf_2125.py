@@ -543,3 +543,12 @@ def test_mismatched_or_symlinked_raw_gf_is_fetched_instead_of_reused(serve, tmp_
     assert (
         link_bundles / "Assets/ArtsResource/Audio/CriWare/JP/voice_01.awb"
     ).read_bytes() == b"AWB-GOOD"
+
+
+def test_voice_config_keeps_file_permissions(tmp_path):
+    cfg = tmp_path / gfl2.GAME_CONFIG_PATH
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_bytes(b"")
+    cfg.chmod(0o640)
+    assert gfl2.write_voice_config(tmp_path, "jp")
+    assert cfg.stat().st_mode & 0o777 == 0o640

@@ -18,7 +18,6 @@ Nothing here touches the game's anti-cheat, account, entitlement or payment chec
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import os
 import re
@@ -32,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import process, silverpalace_launcher
+from .download import sha256_file as _sha256
 from .sources import silverpalace
 from .strinova_launcher import version_key
 
@@ -339,14 +339,6 @@ def shim_argv(
 
 def _plain_file(path: Path) -> bool:
     return path.is_file() and not path.is_symlink()
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _usable_prebuilt() -> Path | None:

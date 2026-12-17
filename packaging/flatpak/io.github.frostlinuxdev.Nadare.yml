@@ -51,8 +51,8 @@ finish-args:
   # Flatpak Steam folder above, this also exposes Steam's sign-in files to the sandbox.
   - --filesystem=~/.local/share/Steam
   - --filesystem=~/.steam
-  # umu keeps its Steam Runtime in ~/.local/share/umu whatever XDG_DATA_HOME says; without this
-  # its container cannot see the runtime it downloaded (VMs, 2026-11-14). Lutris/Bottles do the same.
+  # Shared Steam runtimes can live in ~/.local/share/umu or $XDG_DATA_HOME/umu.
+  # Nadare can also manage its own runtime under <Nadare data>/umu-runtime/umu.
   - --filesystem=xdg-data/umu:create
   - --filesystem=xdg-run/gamescope-0:rw
   - --filesystem=/run/udev:ro

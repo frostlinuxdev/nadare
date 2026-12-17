@@ -26,17 +26,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
-from . import atomicfile, channel, download, indexfetch, paths, sandbox
+from . import atomicfile, channel, download, indexfetch, paths, sandbox, updatelinks
 from .updatecheck import UpdateInfo
 
 log = logging.getLogger(__name__)
 
-#: Hosts a GitHub release download may come from (the asset URL redirects to a CDN host).
-_DOWNLOAD_HOSTS = frozenset(
-    {"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
-)
 _RELEASE_PAGE = re.compile(
     r"^https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/releases/tag/(v[0-9][A-Za-z0-9._+-]*)$"
 )
@@ -92,11 +87,7 @@ def asset_urls(info: UpdateInfo) -> AssetUrls | None:
 
 def download_host_allowed(url: str) -> bool:
     """True for an https URL on a GitHub release host (also checked on every redirect)."""
-    try:
-        parsed = urlparse(url)
-    except ValueError:
-        return False
-    return parsed.scheme == "https" and (parsed.hostname or "").lower() in _DOWNLOAD_HOSTS
+    return download.github_release_allowed(url)
 
 
 #: Why Nadare can only offer Download (#1247); "" means it can replace itself.
@@ -153,7 +144,11 @@ def _is_type2_appimage(path: Path) -> bool:
 def why_not_replaceable(env: Mapping[str, str] | None = None) -> str:
     """Why the running AppImage cannot be replaced by Nadare ("" when it can)."""
     env = os.environ if env is None else env
-    if env.get("NADARE_MANAGED_UPDATES") == "1" or sandbox.in_flatpak() or channel.is_unstable():
+    if (
+        env.get("NADARE_MANAGED_UPDATES") in ("1", "pkgbuild")
+        or sandbox.in_flatpak()
+        or channel.is_unstable()
+    ):
         return MANAGED
     if platform.machine() != "x86_64":
         return NOT_APPIMAGE
@@ -275,7 +270,7 @@ def _index_hash(info: UpdateInfo, fetch_index: Callable[[], Any]) -> tuple[str |
     """The index's hash for this release, and whether it came from the saved copy."""
     try:
         doc = fetch_index()
-    except Exception as exc:  # noqa: BLE001 - the release sums can still answer
+    except Exception as exc:  # noqa: BLE001 - the caller refuses updates without a hash
         log.debug("self-update: the index is unavailable: %s", exc)
         return None, False
     from_cache = False
@@ -502,6 +497,7 @@ def _sha256_file(path: Path) -> str:
 
 def _leave_links(old: Path, dest: Path) -> None:
     """Make ``old``, and every link in its folder that led to it, point at ``dest``."""
+    records = updatelinks.load()
     stale = [old]
     try:
         for entry in old.parent.iterdir():
@@ -511,14 +507,24 @@ def _leave_links(old: Path, dest: Path) -> None:
     except OSError:
         pass
     for path in stale:
+        # Repoint all former aliases as before, but only retain ownership of known links.
+        previous = records.get(str(path))
+        owned = path == old or updatelinks.matches(path, previous)
+        token = None
         try:
             # A fixed <AppImage>.link name could belong to the user. Stage in a
             # private directory on the same filesystem so replacement stays atomic.
             with tempfile.TemporaryDirectory(prefix=".nadare-link-", dir=path.parent) as work:
                 temp = Path(work) / "launcher"
                 os.symlink(dest.name, temp)
+                if owned:
+                    token = updatelinks.remember(temp, path)
                 os.replace(temp, path)
+            updatelinks.forget(records.pop(str(path), None))
+            if token:
+                records[str(path)] = token
         except OSError:
+            updatelinks.forget(token)
             log.debug("self-update: could not leave a link at %s", path, exc_info=True)
             if path == old:
                 # No links in this folder: the old name goes, as before #1471 (its file is
@@ -527,6 +533,8 @@ def _leave_links(old: Path, dest: Path) -> None:
                     os.unlink(old)
                 except OSError:
                     log.debug("self-update: could not remove %s", old, exc_info=True)
+
+    updatelinks.save(records)
 
 
 def _cleanup_recorded(running: Path) -> None:
@@ -562,6 +570,8 @@ def cleanup_previous(running: Path) -> None:
     not this update's to remove (audit 11-30 P08 F5, #2015).
     """
     _cleanup_recorded(running)
+    if _only_this_user_controls(running):
+        updatelinks.tidy(running)
 
 
 #: What the restart helper runs: wait (at most 30 s) for the old process to exit, then start

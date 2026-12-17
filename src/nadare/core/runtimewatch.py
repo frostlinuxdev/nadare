@@ -22,6 +22,9 @@ _NO_OPENGL = re.compile(r"WGL: The driver does not appear to support OpenGL", re
 #: Wine's refusal of a prefix that belongs to another user (#2328).
 _NOT_OWNED = re.compile(r"""['"]?(/[^'"\n]*?)['"]? is not owned by you""")
 
+#: Proton's ``dosdevices/c:`` link refused by a drive with Windows name rules (#2328 follow-up).
+_NO_COLON = re.compile(r"""Invalid argument: '\.\./drive_c' -> '(/[^'\n]*?)/+dosdevices/c:'""")
+
 NO_OPENGL_HINT = (
     "The game could not get OpenGL from your system. Run `nadare doctor`: it names missing GL "
     "libraries (usually your distribution's libglvnd / mesa packages). If umu-run is not "
@@ -38,6 +41,7 @@ class RuntimeWatch:
     umu_prefix_failed: bool = False
     no_opengl: bool = False
     foreign_prefix: str = ""
+    colonless_prefix: str = ""
 
     def __init__(self) -> None:
         self.userns_blocked = False
@@ -46,6 +50,7 @@ class RuntimeWatch:
         self.umu_prefix_failed = False
         self.no_opengl = False
         self.foreign_prefix = ""
+        self.colonless_prefix = ""
 
     def feed(self, line: str) -> None:
         """Record any failure that ``line`` reveals. Never raises."""
@@ -63,6 +68,12 @@ class RuntimeWatch:
             match = _NOT_OWNED.search(line)
             if match and not self.foreign_prefix:
                 self.foreign_prefix = match.group(1)
+            match = _NO_COLON.search(line)
+            if match and not self.colonless_prefix:
+                folder = match.group(1).rstrip("/")
+                self.colonless_prefix = (
+                    folder[: -len("/pfx")] if folder.endswith("/pfx") else folder
+                )
         except Exception:  # pragma: no cover - defensive: output must never break a run
             pass
 
@@ -79,4 +90,6 @@ class RuntimeWatch:
             out = out + "\n" + NO_OPENGL_HINT
         if self.foreign_prefix:
             out = out + "\n" + prefixguard.ownership_hint(self.foreign_prefix)
+        if self.colonless_prefix:
+            out = out + "\n" + prefixguard.colon_hint(self.colonless_prefix)
         return out

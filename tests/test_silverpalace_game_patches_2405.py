@@ -184,3 +184,15 @@ def test_play_still_names_a_missing_file_the_game_did_not_remove(tmp_path):
 def test_before_the_game_patches_a_missing_pack_is_still_named(tmp_path):
     b, _ = _backend(tmp_path, "1.0.0.0")
     assert b._note_missing_files() == [GONE]
+
+
+def test_interrupted_patch_notice_only_for_packs(tmp_path):
+    b, events = _backend(tmp_path, "1.0.0.0")
+    b._note_missing_files()
+    message = next(e.message for e in events if e.kind == "status")
+    assert "interrupted" in message and "Play" in message
+    assert "Check game files" not in message
+    events.clear()
+    (b.install_dir() / EXE).unlink()
+    b._note_missing_files()
+    assert any("Check game files" in e.message for e in events if e.kind == "status")

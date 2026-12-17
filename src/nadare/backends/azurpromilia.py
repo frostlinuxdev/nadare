@@ -3,14 +3,14 @@
 """Azur Promilia (JP), installed from the shared Yostar manifest feed."""
 
 import json
-import os
 import re
-import stat
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from ..core import launchargs, nativedll, runtimewatch
-from ..core.backends import BackendError
+from ..core import atomicfile, diewithparent, launchargs, nativedll, runtimewatch
+from ..core.backends import BackendError, Option
+from ..core.config import as_bool, profile_value
 from ..core.diskspace import human_size
 from .arknights import ArknightsBackend
 from .direct import DirectBackend
@@ -45,19 +45,8 @@ def read_launcher_version(install_dir: Path | str | None) -> str | None:
         return None
     path = Path(install_dir) / LAUNCHER_CONFIG
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        raw = atomicfile.read_regular_bytes(path, max_bytes=_LAUNCHER_CONFIG_MAX)
     except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > _LAUNCHER_CONFIG_MAX:
-            return None
-        raw = os.read(fd, _LAUNCHER_CONFIG_MAX + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-    if len(raw) > _LAUNCHER_CONFIG_MAX:
         return None
     try:
         data = json.loads(raw.decode("utf-8-sig"))
@@ -90,6 +79,13 @@ class AzurPromiliaBackend(ArknightsBackend):
         for option in ArknightsBackend.options
         if option.key in {"manifest_index", "manifest_file", "media_file"}
     )
+    options += (
+        Option(
+            "disable_thp", "Turn off transparent huge pages", "bool",
+            "Try this if Azur Promilia runs slowly. It affects only this game.",
+            default=False, advanced=True,
+        ),
+    )
     news_source = None
     official_image_hosts = ("webusstatic.yo-star.com", "launcher-pkg-azupro-jp.yo-star.com")
     page_notice = (
@@ -99,6 +95,18 @@ class AzurPromiliaBackend(ArknightsBackend):
         "https://azurpromilia.jp/",
         "Official site",
     )
+
+    def _secure_wrap(self, argv, env, **kwargs):
+        command, env = super()._secure_wrap(argv, env, **kwargs)
+        enabled = as_bool(profile_value(self.ctx.profile, "disable_thp"), default=False)
+        if kwargs.get("subject", "game") != "game" or not enabled:
+            return command, env
+        helper = [sys.executable, "-m", diewithparent.__name__, "--disable-thp"]
+        # A portal starts a separate process tree. Apply the flag inside its sandbox (#2527).
+        if "flatpak-spawn" in command and "--env-fd=3" in command:
+            start = command.index("--env-fd=3") + 2
+            return [*command[:start], *helper, *command[start:]], env
+        return [*helper, *command], env
 
     def launch_extra_args(self) -> list[str]:
         return launchargs.with_required(LAUNCH_ARGS, self._extra_args("launch_args"))

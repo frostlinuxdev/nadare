@@ -24,6 +24,7 @@ from ...core import (
     gamesandbox,
     installercache,
     leftovers,
+    runnercleanup,
     runnerindex,
     sandboxreport,
     shortcuts,
@@ -399,7 +400,8 @@ class CleanupMixin:
         if not got:
             return
         log.info("fetched the updated runner in the background: %s", ", ".join(p.name for p in got))
-        self._measure_stale(profiles)
+        for pin in got:
+            self._clean_old_runners(pin)
 
     def _announce_pin_change(self, changes: object) -> None:
         """The signal slot for a changed runner recommendation."""
@@ -431,57 +433,14 @@ class CleanupMixin:
         self.open_settings()
 
     # ---- old runners ----------------------------------------------------------
-    def _maybe_offer_runner_cleanup(self) -> None:
-        """After an operation that downloaded a runner, offer to delete unused old ones."""
-        before = self._runners_before
-        if before is None:
-            return
-        self._runners_before = None
-        now = {str(p) for p in core_runners.nadare_runners()}
-        if not (now - before):
-            return  # nothing new was downloaded
-        profiles = self.config.profiles_copy()
-        # Usage matching and size measurement must not freeze the window.
-        threading.Thread(target=self._measure_stale, args=(profiles,), daemon=True).start()
+    def _maybe_offer_runner_cleanup(self, pin: str) -> None:
+        threading.Thread(target=self._clean_old_runners, args=(Path(pin),), daemon=True).start()
 
-    def _measure_stale(self, profiles: dict) -> None:
-        stale = core_runners.unused_old_runners(profiles)
-        if not stale:
-            return
-        # Re-check in the same background pass: a game may have started using
-        # one of them while the sizes were being measured.
-        in_use = core_runners.runner_usage(profiles)
-        pairs = [
-            (path, core_runners.runner_size(path)) for path in stale if not in_use.get(str(path))
-        ]
-        if not pairs:
-            return
+    def _clean_old_runners(self, pin: Path) -> None:
         try:
-            self.runner_cleanup_ready.emit(pairs)
-        except RuntimeError:
-            pass  # the window closed meanwhile
-
-    def _offer_runner_cleanup(self, items: object) -> None:
-        pairs = list(items) if isinstance(items, list) else []
-        if not pairs:
-            return
-        from ..runners_dialog import human_size
-
-        total = sum(size for _path, size in pairs)
-        names = "\n".join(f"  • {p.name} ({human_size(size)})" for p, size in pairs)
-        answer = QMessageBox.question(
-            self,
-            "Delete unused runners?",
-            f"These older Proton runners are not used by any game ({human_size(total)}):"
-            f"\n\n{names}\n\nDelete them to free the space? The recommended build is kept."
-            "\nYou can also do this later in Settings, under Disk space.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,  # a destructive action never defaults to Yes
-        )
-        if answer == QMessageBox.StandardButton.Yes:
-            threading.Thread(
-                target=self._delete_stale, args=([p for p, _s in pairs],), daemon=True
-            ).start()
+            runnercleanup.after_download(pin, self.config.profiles_copy)
+        except Exception:  # noqa: BLE001 - optional cleanup must not interrupt Play
+            log.debug("Could not check old runners", exc_info=True)
 
     def _delete_stale(self, paths_in: list) -> None:
         deleted = failed = freed = 0

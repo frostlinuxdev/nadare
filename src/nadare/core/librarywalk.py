@@ -22,7 +22,7 @@ def describe(game: Candidate, spec: GameSpec | None = None) -> Candidate:
     complete = True
     if install is not None:
         marker = install / gameversion.INCOMPLETE_MARKER
-        complete = install.is_dir() and not (marker.is_symlink() or marker.exists())
+        complete = install.is_dir() and not gameversion.marker_present(marker)
         if complete and spec and spec.exes:
             complete = libraries._find_file(install, spec.exes, 2)
     version = gamefinder._read_version(install, game.prefix, game.kind)

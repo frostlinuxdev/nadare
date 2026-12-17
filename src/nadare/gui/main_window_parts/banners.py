@@ -177,16 +177,37 @@ class BannersMixin:
         self._notice = notices.pick(items, __version__, kinds, dismissed=dismissed)
         # The game page keeps its own list, dismissals or not (#2093).
         self.game.set_known_issues(items)
-        if self._notice is None:
+        self._show_notice_banner()
+
+    def _offered_version(self) -> str | None:
+        """The release the update check found, when Nadare can take the user to it."""
+        info = getattr(self, "_update_info", None)
+        return str(info.version) if info is not None else None
+
+    def _notice_offers_update(self) -> bool:
+        from ...core import notices
+
+        notice = getattr(self, "_notice", None)
+        return notice is not None and notices.update_fixes(notice, self._offered_version())
+
+    def _show_notice_banner(self) -> None:
+        """Show the picked notice; its button is "Update Nadare" when an update fixes it."""
+        notice = getattr(self, "_notice", None)
+        if notice is None:
             self.notice_banner.hide_banner()
             return
+        if self._notice_offers_update():
+            action = "Update Nadare"
+        else:
+            action = "Learn more" if notice.link else ""
         self.notice_banner.show_message(
-            self._notice.text,
-            "Learn more" if self._notice.link else "",
-            dismissible=self._notice.severity != "block",
+            notice.text, action, dismissible=notice.severity != "block"
         )
 
     def _open_notice_link(self) -> None:
+        if self._notice_offers_update():
+            self._on_update_clicked()
+            return
         link = self._notice.link if self._notice is not None else None
         if link and link.startswith("https://"):
             QDesktopServices.openUrl(QUrl(link))

@@ -133,3 +133,11 @@ def test_usage_by_a_tag_that_a_backend_matches_by_substring(root):
     usage = runners.runner_usage({"czn": {"backend": "stove-czn", "runner": "GE-Proton11-7"}})
     assert usage[str(ge)] == ["czn"]
     assert usage[str(other)] == []
+
+
+@pytest.mark.parametrize("suffix", ["-custom", "-rc1"])
+def test_unpinned_build_is_eligible_for_cleanup(root, suffix):
+    name = runners.pinned_tag("dwproton") + suffix
+    path = _make(root, name)
+    assert runners.standing(path) == "untested"
+    assert path in runners.unused_old_runners({})

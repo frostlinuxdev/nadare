@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import backends, libraries, location
+from . import backends, libraries, location, pairedstorage
 from .paths import inside as _inside
 from .paths import real as _real
 
@@ -40,6 +40,19 @@ class Placement:
     #: Profile keys that point outside the game folder, each with the value a reset puts back
     #: (``None``: the key goes, the game does not use it).
     stray: dict[str, str | None] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PairedPlacement:
+    """Both locations of a paired game (game files on one drive, prefix on a Linux drive, #2517)."""
+
+    install_folder: Path
+    install_library: Path | None
+    install_owned: bool
+    prefix_folder: Path
+    prefix_library: Path | None
+    prefix_owned: bool
+    pair_id: str
 
 
 def in_model(profile: Mapping[str, Any]) -> bool:
@@ -92,12 +105,41 @@ def _reset_values(profile: Mapping[str, Any], game: Path) -> dict[str, str]:
     return out
 
 
+def paired_placement(config, name: str) -> PairedPlacement | None:
+    """Both locations for a paired profile, or ``None`` for a single-folder game (#2517)."""
+    profile = config.profiles.get(name)
+    if not isinstance(profile, Mapping) or not in_model(profile):
+        return None
+    layout = pairedstorage.active_layout(profile)
+    if layout is None:
+        return None
+    install_folder = layout.install.folder or layout.install.path
+    prefix_folder = layout.prefix.folder or layout.prefix.path
+    return PairedPlacement(
+        install_folder=install_folder,
+        install_library=library_of_folder(config, install_folder),
+        install_owned=layout.install.owned,
+        prefix_folder=prefix_folder,
+        prefix_library=library_of_folder(config, prefix_folder),
+        prefix_owned=layout.prefix.owned,
+        pair_id=layout.pair_id,
+    )
+
+
 def placement(config, name: str) -> Placement | None:
     """Where the profile ``name`` keeps its game, or ``None`` outside this model."""
     profile = config.profiles.get(name)
     if not isinstance(profile, Mapping) or not in_model(profile):
         return None
     kind = str(profile.get("backend") or "")
+    paired = paired_placement(config, name)
+    if paired is not None:
+        return Placement(
+            folder=paired.install_folder,
+            library=paired.install_library,
+            made_by_nadare=paired.install_owned or paired.prefix_owned,
+            stray={},
+        )
     values = _folder_values(profile)
     made = _made_folder(profile, name)
     if made is not None:
@@ -139,9 +181,11 @@ def reset_stray(config, name: str) -> list[str]:
 
 __all__ = [
     "FOLDER_KEYS",
+    "PairedPlacement",
     "Placement",
     "in_model",
     "library_of_folder",
+    "paired_placement",
     "placement",
     "reset_stray",
 ]

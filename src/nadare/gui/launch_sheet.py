@@ -133,7 +133,7 @@ class LaunchSheet(QWidget):
             and event.kind in ("step", "log", "status")
             and any(word in event.message.lower() for word in ("launching ", "starting "))
         ):
-            self.status.setText(i18n.tr("Starting Wine"))
+            self.status.setText(i18n.tr("Starting the game"))
 
     def tick(self, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now

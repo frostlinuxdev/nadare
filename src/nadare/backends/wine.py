@@ -64,6 +64,7 @@ from ..core import (
 )
 from ..core import sandbox as sandbox  # noqa: F401 - tests patch sandbox through this module
 from ..core.backends import (
+    LAUNCH_PREFIX,
     PREFIX_HELP,
     BackendError,
     GameBackend,
@@ -223,6 +224,36 @@ def stop_elsewhere(
         info(f"the game did not stop within {timeout:g} s")
 
 
+def launch_options(profile: dict[str, Any]) -> dict[str, str]:
+    """Only Play passes a prefix to stream. Stop still needs the original runner argv."""
+    raw = profile_setting(profile, "launch_prefix")
+    return {"launch_prefix": raw} if isinstance(raw, str) and raw.strip() else {}
+
+
+def wrap_launch(argv: list[str], env: dict[str, str], launch_prefix: str = "") -> list[str]:
+    """Wrap the finished game command, including the Sandbox, without invoking a shell."""
+    if not launch_prefix:
+        return argv
+    try:
+        parts = shlex.split(launch_prefix)
+    except ValueError as exc:
+        raise BackendError("Check the quotes in Launch command prefix.") from exc
+    if parts.count("%command%") > 1:
+        raise BackendError("Use %command% only once in Launch command prefix.")
+    at = parts.index("%command%") if "%command%" in parts else len(parts)
+    executable = shutil.which(parts[0], path=env.get("PATH")) if at else None
+    if at and not executable:
+        where = " inside Flatpak" if sandbox.in_flatpak() else ""
+        raise BackendError(
+            f"Launch command ‘{parts[0]}’ was not found{where}. "
+            "Check or clear Launch command prefix in Settings."
+        )
+    if executable and not os.path.isabs(executable):
+        # Some launchers change cwd to the game directory after this check.
+        parts[0] = os.path.abspath(executable)
+    return [*parts[:at], *argv, *parts[at + 1 :]]
+
+
 def stream(
     argv: Iterable[str],
     env: dict[str, str],
@@ -231,6 +262,7 @@ def stream(
     stop_wine: bool = True,
     cwd: str | os.PathLike[str] | None = None,
     before_stop: Callable[[], object] | None = None,
+    launch_prefix: str = "",
 ) -> int:
     """Run ``argv`` in its own process group, streaming merged output.
 
@@ -247,7 +279,9 @@ def stream(
             if event.kind == "log":
                 on_line(event.message)
 
-    _forget_kill(cmd, env)
+    runner = cmd
+    cmd = wrap_launch(runner, env, launch_prefix)
+    _forget_kill(runner, env)
     try:
         completed = process.run(
             cmd,
@@ -260,7 +294,7 @@ def stream(
         )
     except Cancelled:
         if stop_wine:
-            _stop_wineserver(cmd, env)
+            _stop_wineserver(runner, env)
         raise
     except OSError as exc:
         raise BackendError(f"could not start {cmd[0]}: {exc}") from exc
@@ -753,6 +787,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             choices=graphics.RENDERER_CHOICES,
         ),
         Option("launch_args", "Launch arguments", "args", "Extra arguments after the executable."),
+        LAUNCH_PREFIX,
         Option(
             "secure_mode",
             "Sandbox",
@@ -1121,6 +1156,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         problem = self._storage_problem()
         if problem is not None:
             raise BackendError(problem.message)
+        prefixguard.require_usable(self._prefix())
 
     # ---- contract ----------------------------------------------------------
     def status(self) -> Status:
@@ -1242,7 +1278,11 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             ).start()
             try:
                 return stream(
-                    argv, env, on_line=lambda line: self.info(mask(line)), cancel=self.ctx.cancel
+                    argv,
+                    env,
+                    on_line=lambda line: self.info(mask(line)),
+                    cancel=self.ctx.cancel,
+                    **launch_options(self.ctx.profile),
                 )
             finally:
                 probe.stop()
@@ -1282,7 +1322,10 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             prefix=prefix,
             since=getattr(self, "_launch_wall_start", None),
         )
-        self.info(graphicsapi.format_observed(gfx[1], observed, source))
+        self.info(
+            graphicsapi.format_observed(gfx[1], observed, source),
+            observed_api=observed, api_source=source,
+        )
 
     def stop(self) -> None:
         pids = scan_pids(self._patterns())

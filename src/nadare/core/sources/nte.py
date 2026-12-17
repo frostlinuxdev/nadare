@@ -18,6 +18,7 @@ import struct
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+from collections.abc import Collection
 from typing import Any
 from urllib.parse import urlparse
 
@@ -99,15 +100,22 @@ def _xml(data: bytes, what: str) -> ET.Element:
 
 
 def plan_from_xml(
-    xml: str, res_url: str, version: str, *, patches: str | None = None
+    xml: str,
+    res_url: str,
+    version: str,
+    *,
+    patches: str | None = None,
+    tags: str | Collection[str] = "none",
 ) -> directdl.Plan:
-    """Build the plan for the base tag from a decoded ResList.
+    """Build the plan for the selected tags from a decoded ResList.
 
     ``res_url`` is the CDN root of the branch (``.../clientRes/PC_140``). Top-level
     ``<Res>`` elements become whole files at ``Res/<md5[0]>/<md5>.<size>``; each
     ``<Package><Pak>`` becomes a ``("slices",)`` archive whose ``<Entry>`` records
     are the members (``offset``/``size``/``md5``). ``<BaseVersion>`` (optional tags)
-    are left out, and so is every path listed in ``<Ignored>``. Raises
+    are included for ``tags="all"``, or those whose ``tag`` is in a collection of names (one
+    voice language each, #2373); ``"none"`` leaves them out. Always skip paths listed in
+    ``<Ignored>``. Raises
     :class:`directdl.DirectError` on malformed or hostile input.
 
     ``patches`` is the decoded ``lastdiff.bin`` that came in the same zip: its rows let an
@@ -123,18 +131,25 @@ def plan_from_xml(
     root = _xml(xml.encode("utf-8"), "ResList")
     root_url = res_url.rstrip("/")
 
+    elements = list(root)
+    wanted = None if tags == "all" else frozenset(() if tags == "none" else tags)
+    for base in root.findall("BaseVersion"):
+        if wanted is None or base.get("tag") in wanted:
+            for tag in base.findall("ResList"):
+                elements.extend(tag)
+
     # Files the client writes itself (server lists, launcher config): the patcher
     # lists them in the manifest but never installs or checks them.
     ignored = {
         item.get("name")
-        for element in root
+        for element in elements
         if element.tag == "Ignored"
         for item in element.findall("Item")
     }
 
     files: list[directdl.RemoteFile] = []
     archives: list[directdl.Archive] = []
-    for element in root:
+    for element in elements:
         if element.tag == "Res":
             filename = element.get("filename")
             if filename in ignored:
@@ -305,14 +320,19 @@ def _next_branch(
     return nxt
 
 
-def resolve(fetch: Fetch | None = None) -> directdl.Plan:
+def resolve(fetch: Fetch | None = None, *, tags: str | Collection[str] = "none") -> directdl.Plan:
     fetch = fetch or default_fetch
     roots, app_id, branch = _entry_config(fetch(ENTRY_CONFIG_URL, None))
-    return _branch_plan(fetch, roots, app_id, branch, {branch})
+    return _branch_plan(fetch, roots, app_id, branch, {branch}, tags)
 
 
 def _branch_plan(
-    fetch: Fetch, roots: tuple[str, ...], app_id: str, branch: str, seen: set[str]
+    fetch: Fetch,
+    roots: tuple[str, ...],
+    app_id: str,
+    branch: str,
+    seen: set[str],
+    tags: str | Collection[str],
 ) -> directdl.Plan:
     """The plan for ``branch``, from the first of ``roots`` that answers.
 
@@ -343,14 +363,14 @@ def _branch_plan(
                     )
                 except directdl.DirectError:
                     patches = None  # a damaged patch list only means whole objects (#1961)
-                return plan_from_xml(xml, root, version, patches=patches)
+                return plan_from_xml(xml, root, version, patches=patches, tags=tags)
             next_roots, next_app_id, next_branch = nxt
             if next_branch in seen:
                 raise directdl.DirectError(f"branch configs loop back to {next_branch}")
             if len(seen) + 1 > MAX_BRANCH_HOPS + 1:
                 raise directdl.DirectError("branch configs hand on too many times")
             return _branch_plan(
-                fetch, next_roots, next_app_id, next_branch, seen | {next_branch}
+                fetch, next_roots, next_app_id, next_branch, seen | {next_branch}, tags
             )
         except NoAnswer as exc:
             errors.append(exc.error)

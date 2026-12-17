@@ -6,12 +6,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from .. import directdl
+from .. import atomicfile, directdl
 from ..directdl import require_https
 from . import Fetch, default_fetch
 
@@ -63,17 +62,7 @@ def write_voice_config(install_dir: Path | str, voice: str) -> bool:
     if not replaced:
         updated.append(entry)
     payload = newline.join(updated) + newline
-    cfg.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cfg.with_name(f"{cfg.name}.nadare-tmp")
-    tmp.unlink(missing_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(payload.encode("utf-8"))
-        os.replace(tmp, cfg)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    atomicfile.write(cfg, payload, make_parent=True)
     return True
 
 

@@ -22,12 +22,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
+import os as os
 import queue
 import re
 import threading
 import time
-import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -35,8 +34,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from .. import __version__
-from . import maintenance, paths
+from . import atomicfile, download, httpbody, maintenance, paths
 from .logging import get_logger
 
 log = get_logger("news")
@@ -47,7 +45,6 @@ CREDIT = "Artwork and news © their publishers. Nadare is not affiliated."
 CACHE_TTL = 15 * 60
 TIMEOUT = 12
 MAX_BODY = 2 * 1024 * 1024
-USER_AGENT = f"Nadare/{__version__}"
 MAX_NEWS_IMAGES = 8
 
 #: Longest summary kept for one news item; longer text is cut on a word boundary.
@@ -120,7 +117,7 @@ def _request(
     data: Any = None,
 ) -> Any:
     """Issue one streamed, non-redirecting request and always release it."""
-    merged = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    merged = {"User-Agent": download.user_agent(url), "Accept": "application/json"}
     if headers:
         merged.update(headers)
     kwargs: dict[str, Any] = {
@@ -198,44 +195,21 @@ def http_post_json(
     )
 
 
-def _content_length(headers: Any) -> int | None:
-    if headers is None:
-        return None
-    try:
-        raw = headers.get("Content-Length") or headers.get("content-length")
-    except AttributeError:
-        return None
-    if raw is None:
-        return None
-    try:
-        return int(str(raw).strip())
-    except (TypeError, ValueError):
-        return None
-
-
 def _read_capped(resp: Any, cap: int, url: str) -> bytes:
-    """Read a response body, aborting once it would exceed ``cap`` bytes."""
-    declared = _content_length(getattr(resp, "headers", None))
-    if declared is not None and declared > cap:
-        raise NewsError(f"response body too large for {url}")
-    chunks = getattr(resp, "iter_content", None)
-    if callable(chunks):
-        buf = bytearray()
-        for chunk in chunks(chunk_size=65536):
-            if not chunk:
-                continue
-            buf.extend(chunk)
-            if len(buf) > cap:
-                raise NewsError(f"response body too large for {url}")
-        return bytes(buf)
-    body = getattr(resp, "content", b"") or b""
-    if len(body) > cap:
-        raise NewsError(f"response body too large for {url}")
-    return body
+    return httpbody.read_capped(
+        resp, cap, lambda _: NewsError(f"response body too large for {url}")
+    )
 
 
 # ---------------------------------------------------------------------------
 # normalisation
+
+def parse_news_id(pattern: re.Pattern[str], value: Any) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    return text if pattern.match(text) else None
+
 # ---------------------------------------------------------------------------
 #: Tags that start a new paragraph in a feed's HTML description.
 _BLOCK_TAGS = frozenset(
@@ -441,12 +415,7 @@ def write_cache(key: str, result: NewsResult) -> None:
         "items": result.items,
     }
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # A per-writer temp name keeps two concurrent refreshes for one key from
-        # truncating each other's ``.part`` file.
-        part = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.part")
-        part.write_text(json.dumps(payload), encoding="utf-8")
-        os.replace(part, path)
+        atomicfile.write(path, json.dumps(payload), make_parent=True, temp_suffix=".part")
     except OSError as exc:
         log.debug("could not cache news %s: %s", key, exc)
 
@@ -742,6 +711,7 @@ def load(
 
 
 __all__ = [
+    "parse_news_id",
     "CREDIT",
     "CACHE_TTL",
     "IMAGE_TIMEOUT",

@@ -415,7 +415,6 @@ def _build_resizable_dialog(
         dlg = LogsDialog(["bpsr"], profile="bpsr", directory=logs_dir, follow=False)
         buttons = (
             dlg.copy,
-            dlg.save,
             dlg.zip_btn,
             dlg.folder,
             dlg.report_btn,

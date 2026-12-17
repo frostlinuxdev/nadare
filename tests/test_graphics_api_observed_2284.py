@@ -17,6 +17,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
+import pytest
 from _backend_helpers import make_context, write_exe
 from _parts_patch import patch_everywhere
 
@@ -304,7 +305,9 @@ def test_runlog_records_chosen_and_observed_from_maps(tmp_path: Path, monkeypatc
 
     assert backend.launch() == 0
     lines = _observed_lines(events)
-    assert lines == ["graphics_api: chosen dx12 (-force-d3d12), observed dx12 (maps)"]
+    assert lines == [
+        "graphics_api: chosen dx12 (-force-d3d12), observed dx12 (maps, guess from loaded modules)"
+    ]
     # Silent to the player: no status/notice events added for observed API.
     assert not any(e.kind == "status" for e in events)
 
@@ -372,7 +375,9 @@ def test_runlog_automatic_launch_still_writes_observed_line(tmp_path: Path, monk
     _setup_launch(tmp_path, monkeypatch, backend, probe_result="DXVK on Vulkan")
 
     assert backend.launch() == 0
-    assert _observed_lines(events) == ["graphics_api: chosen dx11, observed dx11 (maps)"]
+    assert _observed_lines(events) == [
+        "graphics_api: chosen dx11, observed dx11 (maps, guess from loaded modules)"
+    ]
 
 
 def test_runlog_writes_observed_unknown_and_never_raises_when_unreadable(
@@ -458,7 +463,7 @@ def test_runlog_launcher_path_also_records_observed(tmp_path: Path, monkeypatch)
 
     assert backend.launch() == 0
     assert _observed_lines(events) == [
-        "graphics_api: chosen dx12 (-force-d3d12), observed dx12 (maps)"
+        "graphics_api: chosen dx12 (-force-d3d12), observed dx12 (maps, guess from loaded modules)"
     ]
 
 
@@ -501,7 +506,7 @@ def test_wine_backend_records_observed_api_when_in_table(tmp_path: Path, monkeyp
     backend._launch_wall_start = time.time()
     backend._log_observed_graphics_api()
     assert _observed_lines(events) == [
-        "graphics_api: chosen dx12 (-force-d3d12), observed dx12 (maps)"
+        "graphics_api: chosen dx12 (-force-d3d12), observed dx12 (maps, guess from loaded modules)"
     ]
 
 
@@ -727,7 +732,7 @@ def test_runlog_silver_palace_dx11_is_not_reported_as_dx12_from_maps(
 
     assert backend.launch() == 0
     assert _observed_lines(events) == [
-        "graphics_api: chosen dx11 (-dx11), observed dx11 (maps)"
+        "graphics_api: chosen dx11 (-dx11), observed dx11 (maps, guess from loaded modules)"
     ]
 
 
@@ -753,3 +758,80 @@ def test_classify_maps_d3d12_loader_with_only_dxgi_and_vulkan_is_ambiguous() -> 
         "/usr/lib/libvulkan.so.1",
     )
     assert graphics.classify_maps(maps) == "unknown"
+
+
+def test_silver_palace_fatal_log_overrides_successful_wrapper(tmp_path, monkeypatch):
+    from nadare.core.backends import BackendError
+
+    folder = tmp_path / "game"
+    ctx = make_context(tmp_path, "direct-silverpalace", {
+        "install_dir": str(folder), "prefix": str(tmp_path / "prefix"), "graphics_api": "dx12",
+    })
+    backend = get("direct-silverpalace")(ctx)
+
+    def crash():
+        logs = folder / "SilverPalace/Saved/Logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / "SilverPalace.log").write_text("LogRHI: Using RHI: D3D12\nFatal error!\n")
+
+    exe = _setup_launch(tmp_path, monkeypatch, backend, probe_result="DXVK", on_stream=crash)
+    monkeypatch.setattr(backend, "_direct_start_enabled", lambda: False)
+    monkeypatch.setattr(backend, "_launcher_argv", lambda: [str(exe)])
+    with pytest.raises(BackendError, match="crash"):
+        backend.launch()
+
+
+@pytest.mark.parametrize("choice,line,code,stopped,outcome", [
+    ("dx12", "err: VK_ERROR_DEVICE_LOST", 1, False, "failed"),
+    ("dx12", "err: VK_ERROR_DEVICE_LOST", 0, False, ""),
+    ("dx12", "wine: Unhandled exception: page fault", 5, False, "failed"),
+    ("dx12", "wine: Unhandled exception: page fault", 5, True, ""),
+    ("dx12", "info: Presenter: Actual swapchain properties", 0, False, "fell back"),
+    ("dx11", "info: Creating swapchain (800 x 600), BufferCount = 2", 0, False, "fell back"),
+    ("auto", "err: VK_ERROR_DEVICE_LOST", 1, False, ""),
+    ("dx12", "unrelated", 5, False, ""),
+    ("dx12", "maps", 0, False, ""),
+    ("dx12", "game log", 0, False, "fell back"),
+])
+def test_graphics_outcome(tmp_path, monkeypatch, choice, line, code, stopped, outcome):
+    from nadare.core.config import Config
+    from nadare.core.events import Event
+    from nadare.gui import workers
+
+    cfg = Config.load(tmp_path / "config.json")
+    cfg.add_profile("g", backend="direct-pgr", graphics_api=choice)
+    worker = workers.BackendWorker(cfg, "g", "launch")
+    received = []
+    worker.backend_event.connect(received.append)
+    monkeypatch.setattr(workers.launch_window, "watch", lambda *a, **k: nullcontext())
+
+    def play(backend):
+        worker._on_event(Event("log", line, data={"api_source": line, "observed_api": "dx11"}))
+        if stopped:
+            worker.cancel()
+        return code
+
+    monkeypatch.setattr(workers.launchgate, "play", play)
+    assert worker._run_operation(object()) == code
+    notices = [e for e in received if e.data.get("graphics_choice")]
+    assert len(notices) == int(bool(outcome))
+    if notices:
+        assert outcome in notices[0].message and notices[0].data["graphics_choice"] == choice
+
+
+def test_offer_automatic_requires_confirmation(tmp_path, qtbot, monkeypatch):
+    from types import SimpleNamespace
+
+    from PyQt6.QtWidgets import QMessageBox
+
+    from nadare.core.config import Config
+    from nadare.gui.main_window_parts.operations import OperationsMixin
+
+    cfg = Config.load(tmp_path / "config.json")
+    cfg.add_profile("g", backend="direct-pgr", graphics_api="dx12")
+    window = SimpleNamespace(config=cfg, _current_profile="", _game_title=lambda name: name)
+    for answer in (QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes):
+        monkeypatch.setattr(QMessageBox, "question", lambda *a, result=answer: result)
+        OperationsMixin._offer_automatic(window, "g", "dx12", "Graphics API failed.")
+        expected = "auto" if answer == QMessageBox.StandardButton.Yes else "dx12"
+        assert cfg.profiles["g"]["graphics_api"] == expected

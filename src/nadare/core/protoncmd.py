@@ -217,8 +217,9 @@ def layer_game_env(
 
     Renderer and graphics choices, then the backend's own ``defaults`` (kept when already
     set), monitors, MangoHud, the shader cache, and last the profile's Environment and the
-    caller's ``extra_env``, so a value the user set wins over every layer before it.
-    ``kind`` is ``proton`` or ``wine``.
+    caller's ``extra_env``, so a value the user set wins over every layer before it. A
+    ``WINEDLLOVERRIDES`` value wins one DLL at a time instead: see
+    :func:`nadare.core.process.apply_extra_env`. ``kind`` is ``proton`` or ``wine``.
     """
     env.update(graphics.renderer_env(ctx.profile, kind=kind, environ=env))
     graphics.apply_env(env, ctx, report=info)

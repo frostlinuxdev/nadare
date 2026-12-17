@@ -42,9 +42,17 @@ from ..core import (
     monitors,
     process,
 )
-from ..core.backends import PREFIX_HELP, BackendError, BackendNotInstalled, Option, Status
+from ..core.backends import (
+    LAUNCH_PREFIX,
+    PREFIX_HELP,
+    BackendError,
+    BackendNotInstalled,
+    Option,
+    Status,
+)
 from ..core.config import as_bool, profile_value
 from ..core.events import Cancelled, Event
+from ..core.gameversion import base_version, marker_present
 from ..core.sandboxed import SANDBOX_EXEMPTION_OPTIONS
 from ..core.sources import Fetch, fetch_cancel, patch_list_fetch
 from .direct_background import BackgroundDownloadMixin
@@ -115,12 +123,6 @@ SKIP_INTRO_OPTION = Option(
 )
 
 log = logging.getLogger(__name__)
-
-
-def _base_version_key(version: str) -> tuple[int, ...]:
-    """Numbers of a version's base ("3.8.0+hd-3.8.1" -> (3, 8, 0)); text parts count as 0."""
-    base = str(version).split("+", 1)[0]
-    return tuple(int(part) if part.isdigit() else 0 for part in base.split("."))
 
 
 class DirectBackend(
@@ -238,6 +240,7 @@ class DirectBackend(
             advanced=True,
         ),
         Option("launch_args", "Launch arguments", "args"),
+        LAUNCH_PREFIX,
         autoupdate.OPTION,  # off by default (#2375)
         Option(
             "secure_mode",
@@ -383,17 +386,11 @@ class DirectBackend(
     def _read_predownload_state(self) -> dict[str, Any] | None:
         """The last predownload check, or ``None`` when absent or malformed."""
         try:
-            fd = os.open(self._predownload_state_path(), os.O_RDONLY | os.O_NOFOLLOW)
-        except OSError:
-            return None
-        try:
-            with os.fdopen(fd, "rb") as handle:
-                raw = handle.read(64 * 1024)
-        except OSError:
-            return None
-        try:
+            raw = atomicfile.read_regular_bytes(
+                self._predownload_state_path(), max_bytes=64 * 1024, whole=False
+            )
             payload = json.loads(raw)
-        except (TypeError, ValueError):
+        except (OSError, TypeError, ValueError):
             return None
         if not isinstance(payload, dict):
             return None
@@ -540,14 +537,16 @@ class DirectBackend(
         exact = self._usable_predownload_cache(plan.version)
         if exact is not None or plan.sophon:
             return exact
-        target = _base_version_key(plan.version)
+        target = base_version(plan.version)
+        if target is None:
+            return None
         root = self._predownload_cache_root()
         try:
             names = sorted(entry.name for entry in root.iterdir())
         except OSError:
             return None
-        older = [n for n in names if _base_version_key(n) <= target]
-        for name in sorted(older, key=_base_version_key, reverse=True):
+        older = [(v, n) for n in names if (v := base_version(n)) is not None and v <= target]
+        for _, name in sorted(older, reverse=True):
             cache = self._usable_predownload_cache(name)
             if cache is not None:
                 return cache
@@ -588,13 +587,20 @@ class DirectBackend(
                 log.debug("%s: could not remove %s", self.display_name, entry, exc_info=True)
 
     def _remove_outdated_predownloads(self, plan: directdl.Plan) -> None:
-        """After a sync that used no cache, drop caches no newer than what is now installed.
+        """After a successful sync, drop caches no newer than what is now installed.
 
         Sophon takes only its exact version's ready cache, so a hotfix released after the
         predownload (or a rebuilt manifest) left 10-30 GiB behind until the next one (#1828).
         A cache for a newer version (a repair before the release) stays, with its state.
         """
-        target = _base_version_key(plan.version)
+        target = base_version(plan.version)
+        if target is None:
+            return
+
+        def expired(name: object) -> bool:
+            version = base_version(name)
+            return version is not None and version <= target
+
         root = self._predownload_cache_root()
         try:
             root_info = os.lstat(root)
@@ -606,7 +612,7 @@ class DirectBackend(
             except OSError:
                 entries = []
             for entry in entries:
-                if _base_version_key(entry.name) > target:
+                if not expired(entry.name):
                     continue
                 try:
                     info = os.lstat(entry)
@@ -622,7 +628,7 @@ class DirectBackend(
                 pass
         state = self._read_predownload_state()
         version = state.get("version") if state else None
-        if version and _base_version_key(str(version)) <= target:
+        if expired(version):
             try:
                 self._predownload_state_path().unlink(missing_ok=True)
             except OSError:
@@ -651,7 +657,7 @@ class DirectBackend(
     def predownload(self) -> dict[str, Any]:
         """Fetch the next version into its cache while the game stays playable."""
         self.ctx.cancel.raise_if_cancelled()
-        self._require_storage()
+        self._require_download_storage()
         self._refuse_if_steam_managed()
         if self.predownload_factory is None:
             raise BackendError(f"{self.display_name} has no predownload")
@@ -726,6 +732,30 @@ class DirectBackend(
             additions["predownload_ready"] = self._predownload_ready(state)
         return additions, version, early
 
+    def _prepare_sync(
+        self, plan: directdl.Plan, workers: int, chunk_cache: Path | None = None
+    ) -> tuple[bool, bool, dict[str, Any], tuple[str, str] | None]:
+        marker = self._install_marker_path()
+        # An install that finished before (a version recorded, no marker) stays usable if an update
+        # fails before replacing anything. Once a file was replaced (there is no rollback), the
+        # marker stays and the page says RESUME, not that the old version still works (#856).
+        record = self._read_version_file()
+        was_marked = marker_present(marker)
+        was_complete = not was_marked and record is not None
+        trusted = self._trusted_installed_files(was_complete, record)
+        trust_kw: dict[str, Any] = {"trusted": trusted} if trusted else {}
+        # Say what this sync is, so a restart after it stops can too (#831); resuming an
+        # interrupted update keeps its old version and aims at the current one.
+        earlier = None if was_complete else self._interrupted_update()
+        update = None
+        if was_complete:
+            update = (str(record["version"]), str(plan.version))
+        elif earlier is not None:
+            update = (earlier[0], str(plan.version))
+        self._check_background_update(plan, update, workers, chunk_cache, trusted)
+        self._write_install_marker(update)
+        return was_marked, was_complete, trust_kw, update
+
     def _sync_direct(self) -> dict[str, Any]:
         self._refuse_if_running("installing, updating or repairing it")
         self._refuse_if_no_space()  # cached publisher figures (#1966)
@@ -744,24 +774,7 @@ class DirectBackend(
             self.ctx.emit(Event("step", f"{self.display_name}: {note}"))
         workers = directdl.worker_cap(plan, profile_value(self.ctx.profile, "download_workers"))
         marker = self._install_marker_path()
-        # An install that finished before (a version recorded, no marker) stays usable if an update
-        # fails before replacing anything. Once a file was replaced (there is no rollback), the
-        # marker stays and the page says RESUME, not that the old version still works (#856).
-        record = self._read_version_file()
-        was_marked = marker.exists() or marker.is_symlink()
-        was_complete = not was_marked and record is not None
-        trusted = self._trusted_installed_files(was_complete, record)
-        trust_kw: dict[str, Any] = {"trusted": trusted} if trusted else {}
-        # Say what this sync is, so a restart after it stops can too (#831); resuming an
-        # interrupted update keeps its old version and aims at the current one.
-        earlier = None if was_complete else self._interrupted_update()
-        update = None
-        if was_complete:
-            update = (str(record["version"]), str(plan.version))
-        elif earlier is not None:
-            update = (earlier[0], str(plan.version))
-        self._check_background_update(plan, update, workers, chunk_cache, trusted)
-        self._write_install_marker(update)
+        _, was_complete, trust_kw, update = self._prepare_sync(plan, workers, chunk_cache)
         from ..core.events import Event
 
         changed = threading.Event()
@@ -850,10 +863,7 @@ class DirectBackend(
         # Version first: a crash in between leaves "interrupted", not stale-complete (#2322).
         self._record_synced_version(plan)
         marker.unlink(missing_ok=True)
-        if chunk_cache is not None:
-            self._clear_predownload_cache()
-        else:
-            self._remove_outdated_predownloads(plan)
+        self._remove_outdated_predownloads(plan)
         self._remove_retired(plan, retired)
         if update is not None and update[0] and update[0] != update[1]:
             # What came over the network; a predownloaded file is not counted (#1830).
@@ -1086,7 +1096,7 @@ class DirectBackend(
     # ---- lifecycle (same shape as Stella Sora's) --------------------------
     def install(self) -> None:
         self.ctx.cancel.raise_if_cancelled()
-        self._require_storage()
+        self._require_download_storage()
         self.ctx.set(INSTALLED_PREFIX_KEY, str(self.prefix()))
         self._ensure_default_runner(strict=False)
         self._creating_prefix = True
@@ -1102,7 +1112,7 @@ class DirectBackend(
 
     def update(self) -> None:
         self.ctx.cancel.raise_if_cancelled()
-        self._require_storage()
+        self._require_download_storage()
         target = self.direct_target()
         if target is None or not target.is_file():
             raise BackendNotInstalled(f"{self.display_name} is not installed")

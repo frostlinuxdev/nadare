@@ -77,6 +77,8 @@ def _closed_with_launch(tmp_path, qapp, monkeypatch):
 
 def test_failed_launch_after_close_quits(tmp_path, qapp, monkeypatch):
     monkeypatch.setattr(mw.QMessageBox, "warning", lambda *a, **k: 0)
+    # Another game's failure is a box with an Open logs button (#2503): close it.
+    monkeypatch.setattr(mw.QMessageBox, "exec", lambda self: 0)
     window, quits = _closed_with_launch(tmp_path, qapp, monkeypatch)
     try:
         window.controller.failed.emit("game", "launch", "the game could not start")

@@ -17,7 +17,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from ..core.news import NewsError, NewsResult, http_get_json, https_on
+from ..core.news import NewsError, NewsResult, http_get_json, https_on, parse_news_id
 
 API = "https://web-news.gryphline.com/api/bulletin"
 QUERY = "lang=en-us&code=arknights_endfield_official&page=1&pageSize=8"
@@ -32,13 +32,6 @@ _CATEGORIES = {
     "news": "News",
 }
 _ID_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
-
-
-def _news_id(value: Any) -> str | None:
-    if value is None or isinstance(value, bool):
-        return None
-    text = str(value).strip()
-    return text if _ID_RE.match(text) else None
 
 
 def _published_at(value: Any) -> int:
@@ -78,7 +71,7 @@ def fetch_endfield_news(get_json: Callable[..., Any] | None = None) -> NewsResul
         for raw in rows:
             if not isinstance(raw, dict):
                 continue
-            news_id = _news_id(raw.get("cid"))
+            news_id = parse_news_id(_ID_RE, raw.get("cid"))
             title = str(raw.get("title") or "").strip()
             if not news_id or not title:
                 continue

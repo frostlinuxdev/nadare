@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ..core import maintenance
-from ..core.news import NewsError, NewsResult, http_get_json
+from ..core.news import NewsError, NewsResult, http_get_json, parse_news_id
 
 API = "https://webapi.browndust2.com/api/notices?locale=en-us&page=0&limit=12"
 ARTICLE = "https://www.browndust2.com/en-us/news/view?id={id}"
@@ -30,13 +30,6 @@ _CATEGORIES = {
     "event": "Event",
     "patch": "Patch",
 }
-
-
-def _news_id(value: Any) -> str | None:
-    if value is None or isinstance(value, bool):
-        return None
-    text = str(value).strip()
-    return text if _ID_RE.match(text) else None
 
 
 def _published_at(value: Any) -> int:
@@ -69,7 +62,7 @@ def fetch_bd2_news(get_json: Callable[..., Any] | None = None) -> NewsResult:
     for raw in rows:
         if not isinstance(raw, dict):
             continue
-        news_id = _news_id(raw.get("id"))
+        news_id = parse_news_id(_ID_RE, raw.get("id"))
         title = str(raw.get("subject") or "").strip()
         if not news_id or not title:
             continue

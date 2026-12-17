@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import atomicfile, download
+from .download import sha256_file as _sha256_file
 
 log = logging.getLogger(__name__)
 
@@ -140,14 +141,6 @@ def is_pe64_x86_64_file(path: Path) -> bool:
 
 
 # --------------------------------------------------------------------------- file helpers
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _same_file(src: Path, dst: Path) -> bool:
@@ -522,13 +515,14 @@ def overrides_for_tool(tool: Any) -> tuple[str, ...]:
     return tuple(f"{name}=n,b" for name in getattr(tool, "native_dlls", ()))
 
 
+def _dll_key(name: str) -> str:
+    """One DLL name as Wine compares it: lower case, no ``.dll``."""
+    return name.strip().lower().removesuffix(".dll")
+
+
 def _override_dll_names(entry: str) -> set[str]:
     lhs = entry.split("=", 1)[0]
-    return {
-        part.strip().lower().removesuffix(".dll")
-        for part in lhs.split(",")
-        if part.strip()
-    }
+    return {_dll_key(part) for part in lhs.split(",") if part.strip()}
 
 
 def merge_winedlloverrides(existing: str, overrides: Sequence[str]) -> str:
@@ -546,6 +540,38 @@ def merge_winedlloverrides(existing: str, overrides: Sequence[str]) -> str:
             continue
         parts.append(cleaned)
         seen.update(names)
+    return ";".join(parts)
+
+
+def _override_entry_parts(entry: str) -> tuple[list[str], str | None]:
+    """The DLL names of one ``WINEDLLOVERRIDES`` entry as written, and its mode or ``None``."""
+    lhs, sep, rhs = entry.partition("=")
+    names = [part.strip() for part in lhs.split(",") if part.strip()]
+    return names, (rhs.strip() if sep else None)
+
+
+def merge_player_winedlloverrides(existing: str, wanted: str) -> str:
+    """Merge a player's ``WINEDLLOVERRIDES`` into Nadare's, the player's DLLs winning.
+
+    A DLL named on both sides keeps the player's mode; Nadare's other DLLs stay, and an
+    entry naming several DLLs is split so only the DLLs the player named leave it. The
+    player's entries follow Nadare's, as a later entry wins in Wine. An empty ``wanted``
+    returns ``existing`` unchanged.
+    """
+    incoming = [p.strip() for p in wanted.split(";") if p.strip()]
+    if not incoming:
+        return existing
+    claimed: set[str] = set()
+    for entry in incoming:
+        claimed.update(_override_dll_names(entry))
+    parts: list[str] = []
+    for entry in (p.strip() for p in existing.split(";") if p.strip()):
+        names, mode = _override_entry_parts(entry)
+        kept = [name for name in names if _dll_key(name) not in claimed]
+        if not kept:
+            continue
+        parts.append(f"{','.join(kept)}={mode}" if mode is not None else ",".join(kept))
+    parts.extend(incoming)
     return ";".join(parts)
 
 

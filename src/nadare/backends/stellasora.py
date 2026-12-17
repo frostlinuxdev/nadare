@@ -24,7 +24,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..core import graphics, mangohud, monitors
-from ..core.backends import PREFIX_HELP, Option
+from ..core.backends import LAUNCH_PREFIX, PREFIX_HELP, Option
 from ..core.sandboxed import SANDBOX_EXEMPTION_OPTIONS
 from .arknights import ArknightsBackend
 from .arknights_news import IMAGE_HOSTS, fetch_stellasora_news
@@ -102,6 +102,7 @@ class StellaSoraBackend(GraphicsApiMixin, ArknightsBackend):
             advanced=True,
         ),
         Option("launch_args", "Launch arguments", "args"),
+        LAUNCH_PREFIX,
         Option(
             "secure_mode",
             "Sandbox",

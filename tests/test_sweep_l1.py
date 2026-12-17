@@ -14,12 +14,6 @@ from nadare.core.config import Config
 
 REPO = Path(__file__).resolve().parents[1]
 
-#: These pin the wording of the longer docs (README/TESTERS/TESTING). Some checkouts
-#: carry shorter docs and no TESTING.md, so they skip there.
-maintainer_docs = pytest.mark.skipif(
-    not (REPO / "TESTING.md").exists(), reason="the longer docs are not in this checkout"
-)
-
 
 def _config(tmp_path: Path, *profiles: tuple[str, dict]) -> tuple[Config, Path]:
     path = tmp_path / "config.json"
@@ -155,14 +149,11 @@ def test_missing_explicit_config_exits_two_with_its_path(tmp_path, capsys) -> No
 # ---------------------------------------------------------------------------
 # #341 F-12 / #340 F-07: tester guide matches the static AppImage runtime
 # ---------------------------------------------------------------------------
-@maintainer_docs
-def test_tester_guide_and_testing_agree_about_fuse() -> None:
+def test_tester_guide_describes_fuse() -> None:
     testers = (REPO / "docs" / "TESTERS.md").read_text(encoding="utf-8")
-    testing = (REPO / "TESTING.md").read_text(encoding="utf-8")
 
     assert "need FUSE 2" not in testers
     assert "libfuse2" in testers and "fusermount" in testers
-    assert "libfuse2" in testing and "fusermount" in testing
     # #340 F-07: pages the artifacts the project actually publishes.
     assert "an x86_64 AppImage and a Flatpak" in testers
     assert "no Flatpak or" not in testers
@@ -171,7 +162,6 @@ def test_tester_guide_and_testing_agree_about_fuse() -> None:
 # ---------------------------------------------------------------------------
 # #341 F-13: README and TESTERS agree that AMD has been verified
 # ---------------------------------------------------------------------------
-@maintainer_docs
 def test_readme_and_testers_agree_about_amd() -> None:
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     testers = (REPO / "docs" / "TESTERS.md").read_text(encoding="utf-8")

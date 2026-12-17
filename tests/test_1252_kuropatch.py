@@ -226,3 +226,20 @@ def test_delete_retired_leaves_anything_that_is_not_a_plain_file(tmp_path):
     (root / "dir.pak").mkdir()
     assert kuropatch.delete_retired(root, ("pipe.pak", "dir.pak")) == 0
     assert (root / "pipe.pak").exists() and (root / "dir.pak").is_dir()
+
+
+def test_patch_hashers_open_without_blocking_on_pipes(tmp_path, monkeypatch):
+    from nadare.core import lastdiff
+
+    original = os.open
+    path = tmp_path / "input"
+    os.mkfifo(path)
+
+    def check_flags(name, flags, *args, **kwargs):
+        if name == path:
+            assert flags & os.O_NONBLOCK
+        return original(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", check_flags)
+    for module in (kuropatch, lastdiff):
+        assert module._md5_of(path, None) is None

@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from . import atomicfile, paths
+from .download import sha256_file as _sha256
 
 STATE_FILE = "umu-platform-check.json"
 #: pressure-vessel locks this file; its contents are not the listed ones and nothing runs it.
@@ -65,14 +66,6 @@ def _entries(path: Path) -> list[tuple[str, dict[str, str]]]:
                     words[flag] = ""
             rows.append((_unescape(first[2:]), words))
     return rows
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb", buffering=0) as fh:
-        for block in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _top_rows(runtime: Path, platform: Path) -> dict[str, dict[str, str]] | None:

@@ -33,8 +33,8 @@ from typing import Any
 from ..core import (
     atomicfile,
     directdl,
+    gamelogs,
     graphicsapi,
-    process,
     silverpalace_direct,
     silverpalace_launcher,
     stopstate,
@@ -48,7 +48,7 @@ from ..core.strinova_launcher import version_key
 from . import graphics_api
 from .direct import DirectBackend, game_subdir, publish_game_exports
 from .graphics_api import GraphicsApiMixin
-from .launcher_guard import PublisherLauncherGuard
+from .launcher_guard import LauncherVersionGuard
 from .wine import profile_setting
 from .winegame import OlderFileList
 
@@ -83,7 +83,7 @@ DIRECT_FAILED_NOTICE = (
 )
 
 
-class SilverPalaceBackend(GraphicsApiMixin, PublisherLauncherGuard, DirectBackend):
+class SilverPalaceBackend(GraphicsApiMixin, LauncherVersionGuard, DirectBackend):
     kind = "direct-silverpalace"
     game_tag = silverpalace.GAME_TAG
     display_name = "Silver Palace"
@@ -175,6 +175,15 @@ class SilverPalaceBackend(GraphicsApiMixin, PublisherLauncherGuard, DirectBacken
                 len(left.keep_paths) - len(plan.keep_paths),
             )
         return left
+
+    def _missing_notice(self, missing: list[str], summary: str) -> str:
+        if all(path.startswith(silverpalace.GAME_PACKS_DIR) for path in missing):
+            return summary + (
+                "The game's own update may have been interrupted after removing these files. "
+                "Press Play to let it finish. "
+                "The game may replace files restored by Repair or Update."
+            )
+        return super()._missing_notice(missing, summary)
 
     def _missing_files_to_name(self, missing: list[str]) -> list[str]:
         found = silverpalace.read_patched_version(self.install_dir())
@@ -268,19 +277,6 @@ class SilverPalaceBackend(GraphicsApiMixin, PublisherLauncherGuard, DirectBacken
             "they are not kept after the game closes"
         )
 
-    def _adopt_after_launcher_exit(self, *, own_operation: bool = False) -> str | None:
-        try:
-            return self._adopt_launcher_version(own_operation=own_operation)
-        except Exception as exc:  # noqa: BLE001 - bookkeeping must never fail a launch
-            log.debug("%s: could not read the launcher's version: %s", self.display_name, exc)
-            return None
-
-    def _refresh_published_version(self) -> None:
-        # A timed Play probe may outlive its caller. Only the page adopts local files.
-        if not self.ctx.version_only:
-            self._adopt_after_launcher_exit()
-        super()._refresh_published_version()
-
     def _installed_version(self) -> str | None:
         # Version.txt can advance for a pack-only patch (#2405). Only the record and
         # the launcher's game.conf.dat describe the installed game binaries.
@@ -338,11 +334,6 @@ class SilverPalaceBackend(GraphicsApiMixin, PublisherLauncherGuard, DirectBacken
             return {"outcome": "nothing_to_verify", "quick": quick, "message": message}
         return super().verify(quick=quick)
 
-    def repair(self) -> None:
-        # A launcher update not yet recorded would let Repair put the older files back.
-        self._adopt_after_launcher_exit(own_operation=True)
-        super().repair()
-
     def _nothing_installed(self) -> bool:
         """No game and no sync of Nadare's to resume: the page offers Install.
 
@@ -392,45 +383,6 @@ class SilverPalaceBackend(GraphicsApiMixin, PublisherLauncherGuard, DirectBacken
         if known is None or have is None or have <= known:
             return None
         return found
-
-    def _launcher_busy(self, *, own_operation: bool = False) -> bool:
-        # Update and Repair adopt inside their own operation; only another one counts then.
-        return (
-            (not own_operation and process.operation_in_progress(self.ctx.name))
-            or self._launcher_running()
-            or self._running_elsewhere()
-        )
-
-    def _adopt_launcher_version(self, *, own_operation: bool = False) -> str | None:
-        """Record the version the launcher updated the game to; ``None`` when nothing changed.
-
-        Left alone while the launcher is open (it may still be patching) or a Nadare
-        operation runs; the next Play or the launcher's exit reads it again.
-        """
-        newer = self._launcher_version_ahead()
-        if newer is None or self._launcher_busy(own_operation=own_operation):
-            return None
-        try:
-            with directdl.install_lock(self.install_dir()):
-                busy = self._launcher_busy(own_operation=own_operation)
-                if self._launcher_version_ahead() != newer or busy:
-                    return None
-                # The published launch arguments belonged to the older version.
-                self._write_version_file(newer, self.game_tag)
-                try:
-                    self._move_latest_forward(newer)
-                except OSError as exc:
-                    log.debug("%s: published version not moved: %s", self.display_name, exc)
-        except directdl.DirectError:
-            return None
-        except OSError as exc:
-            log.debug("%s: could not record the launcher's version: %s", self.display_name, exc)
-            return None
-        self.info(
-            f"{self.display_name}: the publisher's launcher updated the game to {newer}; "
-            "Nadare now records that version"
-        )
-        return newer
 
     def _move_latest_forward(self, version: str) -> None:
         """Keep the page from offering an older published version as an update."""
@@ -528,7 +480,29 @@ class SilverPalaceBackend(GraphicsApiMixin, PublisherLauncherGuard, DirectBacken
 
     def _run_direct_launch(self) -> int:
         """One Play attempt with whichever argv :meth:`_direct_argv` builds now."""
-        return super()._launch_direct()
+        code = super()._launch_direct()
+        if not code and not self.ctx.cancel.cancelled and self._game_logged_crash():
+            raise BackendError(
+                "Silver Palace reported a crash in its game log despite a zero runner exit."
+            )
+        return code
+
+    def _game_logged_crash(self) -> bool:
+        """A wrapper can succeed even when Unreal reports a fatal error (#2524)."""
+        started = getattr(self, "_launch_wall_start", None)
+        if started is None:
+            return False
+        try:
+            for item in gamelogs.find(self.install_dir(), self.prefix()):
+                if item.mtime < started or item.path.name.lower() != "silverpalace.log":
+                    continue
+                with item.path.open("rb") as handle:
+                    handle.seek(max(0, handle.seek(0, 2) - 65536))
+                    tail = handle.read(65536).lower()
+                return b"fatal error!" in tail or b"unhandled exception:" in tail
+        except OSError:
+            pass
+        return False
 
     def _handoff_argv(self, target: Path) -> list[str]:
         """The helper command that recreates the launcher's launch handoff."""
@@ -675,21 +649,26 @@ class SilverPalaceBackend(GraphicsApiMixin, PublisherLauncherGuard, DirectBacken
             self.info(f"{self.display_name}: left the game's Engine.ini alone ({reason})")
 
     def _direct_argv(self, target: Path) -> list[str]:
-        self._apply_engine_rhi()
         if self._uses_profile_program():
             # The user's own choice of program: the Graphics API switch still applies.
             return super()._direct_argv(target)
-        if getattr(self, "_direct_mode", "launcher") != "direct":
-            return self._launcher_argv()
-        try:
-            return graphics_api.apply_choice(self, self._handoff_argv(target))
-        except (silverpalace_direct.HandoffError, OSError) as exc:
-            self.info(
-                f"{self.display_name}: the direct start is unavailable ({exc}); "
-                "opening the publisher's launcher"
-            )
-            self._direct_mode = "launcher"
-            return self._launcher_argv()
+        if getattr(self, "_direct_mode", "launcher") == "direct":
+            try:
+                argv = graphics_api.apply_choice(self, self._handoff_argv(target))
+            except (silverpalace_direct.HandoffError, OSError) as exc:
+                self.info(
+                    f"{self.display_name}: the direct start is unavailable ({exc}); "
+                    "opening the publisher's launcher"
+                )
+                self._direct_mode = "launcher"
+            else:
+                for arg in argv:
+                    if arg.lower() in graphicsapi.known_flags(self.kind):
+                        self.info(f"{self.display_name}: passed {arg} to the game")
+                        break
+                return argv
+        self._apply_engine_rhi()
+        return self._launcher_argv()
 
     def _launcher_argv(self) -> list[str]:
         folder = self._prepare_folder()

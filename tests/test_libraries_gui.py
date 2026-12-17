@@ -1033,3 +1033,18 @@ def test_prefix_offer_shows_what_will_be_reused(env, qapp):
     _settle(qapp)
     assert len(asked) == 1 and "Wine prefix" in asked[0]
     assert cfg.profiles["bd2"]["prefix"] == str(prefix)
+
+
+def test_find_games_requires_arknights_game_executable(env):
+    from nadare.backends.arknights import ArknightsBackend
+    from nadare.gui.libraries_panel import _look_for_games
+
+    cfg, home, _ = env
+    folder = home / "Games" / "Arknights_EN"
+    folder.mkdir(parents=True)
+    (folder / "game launcher.exe").touch()
+    (folder / "Arknights_EN_Gamelauncher.exe").touch()
+    assert not _look_for_games(cfg, [folder.parent]).guessed
+    (folder / ArknightsBackend.direct_exe).touch()
+    game, = _look_for_games(cfg, [folder.parent]).guessed
+    assert game.kind == ArknightsBackend.kind and game.complete

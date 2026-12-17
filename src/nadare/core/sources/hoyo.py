@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from .. import directdl, hoyovoices, paths, sophon
+from .. import atomicfile, directdl, hoyovoices, paths, sophon
 from ..events import Cancelled
 from . import Fetch, default_fetch, ungzip
 
@@ -446,23 +446,10 @@ def read_blacklist(install_dir: Path | str, relative: str) -> frozenset[str] | N
     if not install_dir or not relative:
         return None
     try:
-        fd = os.open(
-            Path(install_dir) / relative,
-            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+        raw = atomicfile.read_regular_bytes(
+            Path(install_dir) / relative, max_bytes=_MAX_BLACKLIST_BYTES
         )
     except OSError:
-        return None  # a player who deleted nothing has no file: nothing to say
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BLACKLIST_BYTES:
-            return None
-        raw = os.read(fd, _MAX_BLACKLIST_BYTES + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-    if len(raw) > _MAX_BLACKLIST_BYTES:
-        log.info("ignoring %s: it is larger than %d bytes", relative, _MAX_BLACKLIST_BYTES)
         return None
     text = raw.decode("utf-8-sig", errors="replace")
     excluded: set[str] = set()

@@ -550,3 +550,42 @@ def test_gfl2_new_install_shows_jp_default_and_saves_explicit_choice(tmp_path, q
     finally:
         page.deleteLater()
         qapp.processEvents()
+
+
+def test_nte_voice_choice(tmp_path, qapp):
+    config = _config(tmp_path, "direct-nte")
+    page = SettingsPage()
+    try:
+        page.load(config, "sample")
+        choice = page.option_widget("nte_voice_packs")
+        assert choice.currentData() == "en"
+        choice.setCurrentIndex(choice.findData("ja"))
+        page.save()
+        assert config.profile("sample")["nte_voice_packs"] == "ja"
+    finally:
+        page.deleteLater()
+        qapp.processEvents()
+
+
+def test_launch_prefix_is_per_game_and_next_to_arguments(tmp_path, qapp):
+    for kind in kinds():
+        keys = [option.key for option in get(kind).options]
+        if "launch_args" in keys:
+            assert keys[keys.index("launch_args") + 1] == "launch_prefix", kind
+    config = _config(tmp_path, "wine")
+    config.add_profile("other", backend="wine")
+    page = SettingsPage()
+    try:
+        page.load(config, "sample")
+        page.show_advanced.setChecked(True)
+        text = "game-performance %command%"
+        page.option_widget("launch_prefix").setText(text)
+        page.save()
+        assert "environment variables" not in page.options_note.text()
+        page.load(config, "other")
+        assert page.option_widget("launch_prefix").text() == ""
+        page.load(config, "sample")
+        assert page.option_widget("launch_prefix").text() == text
+    finally:
+        page.deleteLater()
+        qapp.processEvents()

@@ -456,6 +456,24 @@ def app_icon() -> QIcon:
     return icon
 
 
+def monochrome_icon(mode: str) -> QIcon:
+    """The Nadare mark in one colour, for desktops with symbolic panel icons.
+
+    ``light`` is white (for dark panels), ``dark`` is black (for light panels).
+    Every non-transparent pixel takes the colour; the mark's alpha stays the same.
+    """
+    tint = QColor(255, 255, 255) if mode == "light" else QColor(0, 0, 0)
+    icon = QIcon()
+    for size in (16, 22, 24, 32, 48, 64):
+        pixmap = brand_pixmap(size)
+        painter = QPainter(pixmap)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(pixmap.rect(), tint)
+        painter.end()
+        icon.addPixmap(pixmap)
+    return icon
+
+
 #: ``state`` variants understood by the ``QLabel#Pill`` selectors.
 BADGE_STATES = {
     "running": ("good", "PLAYING"),

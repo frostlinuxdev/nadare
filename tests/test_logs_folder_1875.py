@@ -137,12 +137,15 @@ def test_settings_shows_selectable_flatpak_host_log_path_and_open_button(
         page.logs_button.click()
         assert requested == ["Blue Archive"]
 
-        # Neighbouring case: app-only Settings still hides the per-game Open logs button
-        # while showing the general Flatpak host logs path.
+        # Neighbouring case: app-only Settings keeps Open logs visible and points to the
+        # general Flatpak host logs path while hiding Uninstall/remove (#2503).
         page.load_app_only(config)
-        assert page.logs_button.isHidden()
+        assert not page.logs_button.isHidden()
+        assert page.remove_button.isHidden()
         assert str(paths.logs_dir()) in page.note.text()
         assert str(expected) not in page.note.text()
+        assert str(paths.logs_dir()) in page.logs_button.toolTip()
+        assert str(expected) not in page.logs_button.toolTip()
     finally:
         page.deleteLater()
         qapp.processEvents()

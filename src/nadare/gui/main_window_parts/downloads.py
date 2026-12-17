@@ -62,7 +62,7 @@ def _eta_text(remaining: float, rate: float | None) -> str:
 
 
 def _runner_title(runner_id: str, tag: str) -> str:
-    """``dwproton`` + ``dwproton-11.0-17`` -> ``DW-Proton 11.0-17``."""
+    """``dwproton`` + ``dwproton-11.0-19`` -> ``DW-Proton 11.0-19``."""
     spec = core_runners.RUNNERS.get(runner_id)
     name = spec.name if spec is not None else runner_id.capitalize()
     short = tag
@@ -141,6 +141,15 @@ class RunnerDownloadsMixin:
         if not runner_id or not tag:
             return False
 
+        # Prefetch handles its own results. Play can last hours after the download (#2488).
+        if (
+            isinstance(source, str)
+            and event.kind == "done"
+            and data.get("runner_finished")
+            and data.get("tested")
+            and data.get("path")
+        ):
+            self._maybe_offer_runner_cleanup(str(data["path"]))
         key = f"runner:{tag}"
         if (token is not None and token.cancelled) or (
             source in self._runner_ignored.get(key, set())

@@ -9,7 +9,9 @@ Never imports Qt or backends; safe to run off the GUI thread.
 
 from __future__ import annotations
 
+import json
 import os
+import stat
 import threading
 import time
 from collections.abc import Mapping
@@ -17,10 +19,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from . import flatpakfs, paths
+from . import flatpakfs, folderproof, pairedstorage, paths
 from .backends import BackendError, Status
 
-Reason = Literal["missing_folder", "flatpak_permission"]
+Reason = Literal[
+    "missing_folder",
+    "flatpak_permission",
+    "inaccessible",
+    "linked_folder",
+    "swapped_folder",
+    "replaced_folder",
+]
 PathKind = Literal["install_dir", "prefix", "path"]
 
 #: Kernel mount table (monkeypatched in tests).
@@ -209,13 +218,27 @@ def _is_missing_or_empty(path: Path) -> bool:
 
 
 def mark_removed_here(profile: dict[str, Any], path: str | os.PathLike[str]) -> None:
-    """Allow a fresh install here without exempting future installs (#2482)."""
+    """Allow a fresh install here without exempting future installs (#2482, #2517)."""
     text = str(_normalize(path))
+    missing_or_empty = _is_missing_or_empty(Path(text))
     installed = profile.get(INSTALLED_PATHS_KEY)
-    if isinstance(installed, dict) and _is_missing_or_empty(Path(text)):
+    if isinstance(installed, dict) and missing_or_empty:
         for key, value in list(installed.items()):
             if isinstance(value, str) and value.strip() and str(_normalize(value)) == text:
                 del installed[key]
+    # For a paired profile, also clear the removed half's pair proof so clicking Reinstall
+    # does not loop back to missing_folder (#2517).
+    if missing_or_empty and pairedstorage.is_paired(profile):
+        raw_layout = profile.get(pairedstorage.LAYOUT_KEY)
+        halves = raw_layout.get("halves") if isinstance(raw_layout, dict) else None
+        if isinstance(halves, dict):
+            for role in pairedstorage.ROLES:
+                entry = halves.get(role)
+                if not isinstance(entry, dict):
+                    continue
+                rec = entry.get("path")
+                if isinstance(rec, str) and rec.strip() and str(_normalize(rec)) == text:
+                    entry.pop("proof", None)
     marks = profile.get(REMOVED_HERE_KEY)
     marks = [m for m in marks if isinstance(m, str)] if isinstance(marks, list) else []
     if text not in marks:
@@ -417,6 +440,263 @@ def _drive_looks_gone(target: Path) -> bool:
     return True
 
 
+def _read_manifest_pair_info(wrapper: Path) -> tuple[str | None, str | None] | None:
+    """Read ``(role, pair_id)`` from a schema-2 ``nadare-game.json`` without following links."""
+    manifest = wrapper / "nadare-game.json"
+    if manifest.is_symlink():
+        return None
+    try:
+        fd = os.open(manifest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        raw = os.read(fd, 16 * 1024 + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(raw) > 16 * 1024:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        return None
+    if not isinstance(data, dict) or data.get("schema") != 2:
+        return None
+    role = data.get("role") if isinstance(data.get("role"), str) else None
+    pair_id = data.get("pair_id") if isinstance(data.get("pair_id"), str) else None
+    return role, pair_id
+
+
+def _paths_overlap(a: Path, b: Path) -> bool:
+    try:
+        ra, rb = a.resolve(), b.resolve()
+    except OSError:
+        ra, rb = _normalize(a), _normalize(b)
+    return ra == rb or ra in rb.parents or rb in ra.parents
+
+
+def _inaccessible_dir(target: Path) -> bool:
+    """True when ``target`` exists as a directory but cannot be read or entered."""
+    try:
+        info = os.lstat(target)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    return not os.access(target, os.R_OK | os.X_OK)
+
+
+def _check_paired_storage(
+    profile: Mapping[str, Any],
+    layout: pairedstorage.PairedLayout,
+    *,
+    install_dir: str | os.PathLike[str] | None,
+    prefix: str | os.PathLike[str] | None,
+    for_removal: bool,
+) -> StorageProblem | None:
+    """Verify both recorded halves of a paired profile before any write or delete (#2517)."""
+    rec_install = _normalize(layout.install.path)
+    rec_prefix = _normalize(layout.prefix.path)
+    rec_install_folder = _normalize(layout.install.folder) if layout.install.folder else None
+    rec_prefix_folder = _normalize(layout.prefix.folder) if layout.prefix.folder else None
+
+    inst_arg = _normalize(install_dir) if install_dir and os.fspath(install_dir) else None
+    pref_arg = _normalize(prefix) if prefix and os.fspath(prefix) else None
+
+    # When removal.tree_safety checks an extra path (e.g. a prefix backup) outside the two
+    # halves, still run check_path on it, AND always validate both halves below (#2517).
+    single_target: Path | None = None
+    if for_removal and ((inst_arg is None) != (pref_arg is None)):
+        single_target = inst_arg or pref_arg
+        if (
+            single_target is not None
+            and not _paths_overlap(single_target, rec_install)
+            and not _paths_overlap(single_target, rec_prefix)
+        ):
+            extra_problem = check_path(single_target, kind="path", for_removal=for_removal)
+            if extra_problem is not None:
+                return extra_problem
+
+    check_install = rec_install if single_target is not None else (inst_arg or rec_install)
+    check_prefix = rec_prefix if single_target is not None else (pref_arg or rec_prefix)
+    if _paths_overlap(check_install, check_prefix):
+        return StorageProblem(
+            reason="swapped_folder",
+            path=check_install,
+            kind="install_dir",
+            message=(
+                f"Game folder and Wine prefix point to the same location ({check_install}). "
+                "Check both paths before continuing."
+            ),
+        )
+
+    specs: list[
+        tuple[
+            pairedstorage.Half,
+            PathKind,
+            Path,
+            Path | None,
+            dict[str, Any] | None,
+        ]
+    ] = [
+        (
+            layout.install,
+            "install_dir",
+            rec_install,
+            rec_install_folder,
+            layout.prefix.proof,
+        ),
+        (
+            layout.prefix,
+            "prefix",
+            rec_prefix,
+            rec_prefix_folder,
+            layout.install.proof,
+        ),
+    ]
+
+    installed = profile.get(INSTALLED_PATHS_KEY)
+    raw_marks = profile.get(REMOVED_HERE_KEY)
+    owned_paths = profile.get("owned_paths")
+    removed_marks = {
+        str(_normalize(m))
+        for m in (raw_marks if isinstance(raw_marks, list) else ())
+        if isinstance(m, str) and m.strip()
+    }
+
+    present_non_empty: dict[pairedstorage.Role, bool] = {}
+    for half, kind, target, wrapper, other_proof in specs:
+        role = half.role
+        proof = half.proof
+        problem = check_path(target, kind=kind, for_removal=for_removal)
+        if problem is not None:
+            return problem
+        # #2517 Before the first sync there may be no proof. Compare the original
+        # resolved path to catch a redirect above the wrapper, even for a fresh install.
+        original = owned_paths.get(kind) if isinstance(owned_paths, Mapping) else None
+        redirected = (
+            not half.owned
+            and isinstance(original, str)
+            and profile[pairedstorage.LAYOUT_KEY]["halves"][role].get("owned") is True
+            and _normalize(original) != paths.real(target)
+        )
+        if redirected or target.is_symlink() or (wrapper is not None and wrapper.is_symlink()):
+            return StorageProblem(
+                reason="linked_folder",
+                path=target,
+                kind=kind,
+                message=(
+                    f"Folder is a link ({target}). Nadare will not write to or delete "
+                    "through a symlinked game folder or prefix."
+                ),
+            )
+        if _inaccessible_dir(target):
+            return StorageProblem(
+                reason="inaccessible",
+                path=target,
+                kind=kind,
+                message=f"Cannot access folder {target}: check drive permissions.",
+            )
+        other_role = (
+            pairedstorage.ROLE_PREFIX
+            if role == pairedstorage.ROLE_INSTALL
+            else pairedstorage.ROLE_INSTALL
+        )
+        if wrapper is not None and wrapper.is_dir() and not wrapper.is_symlink():
+            info = _read_manifest_pair_info(wrapper)
+            if info is not None:
+                m_role, m_pair_id = info
+                if m_role == other_role:
+                    return StorageProblem(
+                        reason="swapped_folder",
+                        path=target,
+                        kind=kind,
+                        message=(
+                            f"Game folder and Wine prefix appear swapped ({target}). "
+                            "Check both drives before continuing."
+                        ),
+                    )
+                if m_pair_id is not None and m_pair_id != layout.pair_id:
+                    return StorageProblem(
+                        reason="replaced_folder",
+                        path=target,
+                        kind=kind,
+                        message=(
+                            f"Folder belongs to a different game ({target}). "
+                            "Check its contents before continuing."
+                        ),
+                    )
+        is_dir = False
+        try:
+            is_dir = target.is_dir()
+        except OSError:
+            is_dir = False
+        unavailable = _unavailable(target)
+        # Check proof only when the folder is actually present and non-empty: an empty mount
+        # point after unplugging a drive is reported as missing_folder, not replaced_folder.
+        # Pair proofs use matches_remountable so ntfs-3g/USB st_dev changes do not false-refuse.
+        if not unavailable:
+            # A file at either path is also a replacement. Never let an uninstall
+            # delete the partner just because this half cannot hold a proof (#2517).
+            if not is_dir or (proof is not None and not pairedstorage.verify_half_proof(half)):
+                if other_proof is not None and folderproof.matches_remountable(
+                    target, "pair", other_proof
+                ):
+                    return StorageProblem(
+                        reason="swapped_folder",
+                        path=target,
+                        kind=kind,
+                        message=(
+                            f"Game folder and Wine prefix appear swapped ({target}). "
+                            "Check both drives before continuing."
+                        ),
+                    )
+                return StorageProblem(
+                    reason="replaced_folder",
+                    path=target,
+                    kind=kind,
+                    message=(
+                        f"Folder was replaced outside Nadare ({target}). "
+                        "Check its contents before continuing."
+                    ),
+                )
+        present_non_empty[role] = not unavailable
+
+    # Judge each half on its OWN install evidence (installed_paths[kind] or its own proof),
+    # honor REMOVED_HERE_KEY, and always refuse when either half's drive looks gone (#2517).
+    for half, kind, target, _wrapper, _other_proof in specs:
+        role = half.role
+        if present_non_empty.get(role, False):
+            continue
+        recorded_inst = installed.get(kind) if isinstance(installed, Mapping) else None
+        half_installed = (
+            isinstance(recorded_inst, str)
+            and bool(recorded_inst.strip())
+            and _normalize(recorded_inst) == target
+        )
+        half_removed_here = str(target) in removed_marks
+        # A confirmed deletion clears its proof. A surviving or newer proof must
+        # take priority over a stale Reinstall confirmation (#2517).
+        if half.proof is not None or (half_installed and not half_removed_here):
+            return StorageProblem(
+                reason="missing_folder",
+                path=target,
+                kind=kind,
+                message=f"Folder missing: connect the drive, or Reinstall ({target}).",
+            )
+        if _drive_looks_gone(target):
+            return StorageProblem(
+                reason="missing_folder",
+                path=target,
+                kind=kind,
+                message=f"Drive not connected: connect the drive for {target}.",
+            )
+    return None
+
+
 def check_profile_storage(
     profile: Mapping[str, Any],
     *,
@@ -427,6 +707,12 @@ def check_profile_storage(
     for_removal: bool = False,
 ) -> StorageProblem | None:
     """Check a profile's game folder and Wine prefix for missing/unmounted storage."""
+    layout = pairedstorage.active_layout(profile)
+    if layout is not None:
+        return _check_paired_storage(
+            profile, layout, install_dir=install_dir, prefix=prefix, for_removal=for_removal
+        )
+
     checks: list[tuple[PathKind, str | os.PathLike[str]]] = []
     if install_dir is not None and os.fspath(install_dir):
         checks.append(("install_dir", install_dir))
@@ -517,6 +803,14 @@ def check_backend(backend: Any) -> StorageProblem | None:
     )
 
 
+def installed_root(backend: Any) -> Path:
+    require_backend(backend)
+    root = Path(backend.install_dir())
+    if not root.is_dir():
+        raise BackendError("the game is not installed")
+    return root.resolve()
+
+
 def require_backend(backend: Any) -> None:
     """Raise :class:`BackendError` when ``backend``'s game folder or prefix is unavailable."""
     problem = check_backend(backend)
@@ -535,6 +829,7 @@ def guard_install(backend: Any) -> None:
 
 
 __all__ = [
+    "installed_root",
     "INSTALLED_PATHS_KEY",
     "REMOVED_HERE_KEY",
     "CACHE_TTL",

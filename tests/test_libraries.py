@@ -988,3 +988,22 @@ def test_replaced_root_and_old_install_depth(env):
     (home / "elsewhere").rename(lib)
     (game,) = libraries.find_unmarked(cfg, lib, [SPEC])
     assert game.install_dir == install
+
+
+def test_manual_readd_recovers_both_matching_trees(env):
+    from nadare.core import removal
+
+    cfg, home = env
+    game = _library_game(home / "Games", install_id=libraries.install_id(cfg),
+                         prefix="prefix", made_by_nadare=["install", "prefix"])
+    (game / "prefix/drive_c").mkdir(parents=True)
+    values = dict(backend=KIND, install_dir=str(game / "install"), prefix=str(game / "prefix"))
+    cfg.add_profile("bd2", **values)
+    safe = {t.key for t in removal.removable_trees(cfg, "bd2") if t.safe}
+    assert safe == {"install_dir", "prefix"}
+    assert cfg.profiles["bd2"]["owned_dirs"] == [str(game)]
+    values["prefix"] = str(home / "other")
+    assert not cfg.add_profile("bd2", **values).get("owned_trees")
+    (game / libraries.MANIFEST_NAME).unlink()
+    values["prefix"] = str(game / "prefix")
+    assert not cfg.add_profile("bd2", **values).get("owned_trees")

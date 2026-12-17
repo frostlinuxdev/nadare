@@ -112,15 +112,6 @@ def indicators_cache_path() -> Path:
     return paths.cache_dir() / "safety" / "iocs.json"
 
 
-def _unique(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate field")
-        result[key] = value
-    return result
-
-
 def parse_indicators(doc: Any) -> tuple[list[Indicator], int]:
     """Valid indicators from a version 1 document, and how many rows were skipped."""
     indicators, skipped, _serial = _parse_document(doc)
@@ -242,7 +233,7 @@ def _verified_list(envelope: Any) -> tuple[list[Indicator], int, str]:
         target = Path(folder) / "iocs.json"
         target.write_bytes(raw)
         releasesig.verify_detached(target, signature)
-    doc = json.loads(body, object_pairs_hook=_unique)
+    doc = json.loads(body, object_pairs_hook=indexfetch.unique_fields)
     indicators, _skipped, serial = _parse_document(doc)
     return indicators, serial, hashlib.sha256(raw).hexdigest()
 

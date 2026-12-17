@@ -134,3 +134,49 @@ def test_no_predownload(tmp_path):
     backend = _backend(ArknightsBackend, tmp_path, ak.KIND)
     with pytest.raises(BackendError, match="has no predownload"):
         backend.predownload()
+
+
+def _installed_manifest_game(cls, tmp_path, monkeypatch):
+    backend = _backend(cls, tmp_path, cls.game_tag, {"auto_update": True})
+    backend.install_dir().mkdir(parents=True)
+    backend._write_version_file("1.0", backend.game_tag)
+    file = direct.directdl.RemoteFile(
+        "game", "https://example.invalid/game", size=1, crc64=yostar.crc64(b"x")
+    )
+    plan = direct.directdl.Plan(backend.game_tag, "2.0", files=(file,))
+    monkeypatch.setattr(backend, "plan", lambda: plan)
+    monkeypatch.setattr(backend, "_refuse_if_running", lambda *a: None)
+    return backend
+
+
+def test_automatic_manifest_update_reserves_space(tmp_path, monkeypatch):
+    from nadare.backends.azurpromilia import AzurPromiliaBackend
+    from nadare.backends.hbr import HbrBackend
+    from nadare.core import diskspace
+
+    monkeypatch.setattr(diskspace, "free_bytes", lambda *a: 2**30)
+    monkeypatch.setattr(direct.directdl, "sync", lambda *a, **kw: pytest.fail("started sync"))
+    for cls in (HbrBackend, AzurPromiliaBackend):
+        backend = _installed_manifest_game(cls, tmp_path, monkeypatch)
+        with (
+            pytest.raises(BackendError, match="Not enough free space"),
+            backend.automatic_download(),
+        ):
+            backend._sync_direct()
+
+
+@pytest.mark.parametrize("cls", [ArknightsBackend, StellaSoraBackend])
+def test_interrupted_manifest_update_keeps_original_version(cls, tmp_path, monkeypatch):
+    from nadare.core.events import Cancelled
+
+    backend = _installed_manifest_game(cls, tmp_path, monkeypatch)
+
+    def stop(*args, changed, **kwargs):
+        changed.set()
+        raise Cancelled()
+
+    monkeypatch.setattr(direct.directdl, "sync", stop)
+    for _ in range(2):
+        with pytest.raises(Cancelled):
+            backend._sync_direct()
+        assert backend._interrupted_update() == ("1.0", "2.0")

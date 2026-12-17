@@ -224,3 +224,64 @@ def test_active_row_follows_open_game(window):
     window.open_game("beta")
     assert window.sidebar_games.row("beta").property("active") == "true"
     assert window.sidebar_games.row("alpha").property("active") == "false"
+
+
+def test_nikke_wide_logo_keeps_both_ends_in_the_sidebar(tmp_path, qapp):
+    from PyQt6.QtGui import QColor, QImage
+
+    from nadare.gui.sidebar import SidebarGames, icon_pixmap
+
+    logo = QImage(120, 30, QImage.Format.Format_RGB32)
+    logo.fill(QColor("white"))
+    for y in range(30):
+        for x in range(30):
+            logo.setPixelColor(x, y, QColor("red"))
+            logo.setPixelColor(119 - x, y, QColor("blue"))
+    path = tmp_path / "wide.png"
+    assert logo.save(str(path))
+    profile = {"backend": "launcher-nikke", "title": "NIKKE", "logo": str(path)}
+    side = SidebarGames()
+    side.set_profiles({"nikke": profile})
+    side._images.wait()
+    for pixmap in (side.row("nikke").icon.pixmap(), icon_pixmap(profile, "NIKKE")):
+        image = pixmap.toImage()
+        assert image.pixelColor(3, 14) == QColor("red")
+        assert image.pixelColor(24, 14) == QColor("blue")
+
+
+@pytest.mark.parametrize("key", [None, Qt.Key.Key_Menu, Qt.Key.Key_F10])
+def test_row_context_menu(qtbot, key):
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QContextMenuEvent
+    from PyQt6.QtWidgets import QMenu
+
+    from nadare.gui.sidebar import SidebarGames
+
+    games = SidebarGames()
+    qtbot.addWidget(games)
+    pinned = key is not None
+    status = Status("not_installed" if pinned else "installed")
+    games.set_profiles({"g": {"favourite": pinned}}, {"g": status})
+    row = games.row("g")
+    opened = []
+    if key:
+        qtbot.keyClick(row, key, Qt.KeyboardModifier.ShiftModifier if key == Qt.Key.Key_F10
+                       else Qt.KeyboardModifier.NoModifier)
+    else:
+        QApplication.sendEvent(row, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint()))
+    menu = games.findChild(QMenu)
+    assert menu and menu.isVisible()
+    assert menu.testAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    expected = [] if pinned else [("Play", "play_game", ("g",))]
+    expected.extend([
+        ("Open", "open_game", ("g",)),
+        ("Uninstall or remove…", "remove_game", ("g",)),
+        ("Remove from favourites" if pinned else "Add to favourites",
+         "favourite_toggled", ("g", not pinned)),
+    ])
+    for action, (title, signal, args) in zip(menu.actions(), expected, strict=True):
+        assert action.text() == title
+        getattr(games, signal).connect(lambda *values, name=signal: opened.append((name, values)))
+        action.trigger()
+        assert opened.pop() == (signal, args)
+    menu.close()
