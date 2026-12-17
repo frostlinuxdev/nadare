@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from . import flatpakfs, folderproof, location, paths, prefixguard, storage
+from . import flatpakfs, folderproof, location, pairedstorage, paths, prefixguard, storage
 from .config import valid_profile_name
 from .libraries import MANIFEST_NAME, MANIFEST_TMP_NAME, default_root, game_folder_name
 from .shadercache import VERSIONS_FILE
@@ -117,6 +117,24 @@ def _link_inside_own_folders(literal: Path, profile: Mapping[str, Any]) -> bool:
     return False
 
 
+def check_move_storage(profile: Mapping[str, Any]) -> None:
+    """An empty recorded tree can mean an unplugged drive, even on a prefix-only move."""
+    # As in removal._storage_problem, a default path may only be in the install record.
+    recorded = profile.get(storage.INSTALLED_PATHS_KEY)
+    if not isinstance(recorded, Mapping):
+        return
+    problem = storage.check_profile_storage(
+        profile,
+        install_dir=location._setting(profile, "install_dir")
+        or location._setting(recorded, "install_dir"),
+        prefix=location._setting(profile, "prefix")
+        or location._setting(profile, "wineprefix")
+        or location._setting(recorded, "prefix"),
+    )
+    if problem:
+        raise RelinkError(problem.message)
+
+
 def check_movable(
     profile: dict[str, Any],
     *,
@@ -130,6 +148,7 @@ def check_movable(
 
     Called before anything is moved, so a move never ends in a profile Nadare cannot update.
     """
+    check_move_storage(profile)
     text = str(location._setting(profile, "prefix") or "")
     if not text:
         raise RelinkError("This game has no prefix set, so there is nothing to move.")
@@ -219,7 +238,16 @@ PROFILE_PATHS = {
     ), "ownership"),
     # Config.save also rebuilds this derived record. Journals must retain original paths.
     location.RECORD_KEY: "derived",
-    **dict.fromkeys(("move_in_progress", "move_originals_pending", "removal_pending"), "journal"),
+    pairedstorage.LAYOUT_KEY: "derived",
+    **dict.fromkeys(
+        (
+            "move_in_progress",
+            "move_originals_pending",
+            "removal_pending",
+            "paired_move_in_progress",
+        ),
+        "journal",
+    ),
     storage.REMOVED_HERE_KEY: "discard",  # a missing-drive exception belongs to one place
     "extra": "settings",
     **dict.fromkeys((
@@ -228,7 +256,7 @@ PROFILE_PATHS = {
     ), "program"),
     # Never reinterpret arguments, grant new sandbox access, or move unfinished rebuilds.
     **dict.fromkeys((
-        "launch_args", "installer_args", "extra_env", "legacy", "prefix_rebuild",
+        "launch_args", "launch_prefix", "installer_args", "extra_env", "legacy", "prefix_rebuild",
         "sandbox_bind", "sandbox_read_only", "sandbox_symlinks", "sandbox_tmpfs",
     ), "guard"),
 }
@@ -524,7 +552,7 @@ def free_home(library: str | Path, name: str, profiles: Mapping[str, Any]) -> Pa
     return free_folder(_absolute(library) / "Nadare", name, profiles)
 
 
-def check_place(path: str | Path, *, library: bool = False) -> None:
+def check_place(path: str | Path, *, library: bool = False, moved: bool = False) -> None:
     """Refuse a place the shared rule or the Flatpak forbids (#1229); every path-taking flow.
 
     ``library``: ``path`` is a library (the top of a drive is fine there).
@@ -536,6 +564,12 @@ def check_place(path: str | Path, *, library: bool = False) -> None:
     out_of_reach = flatpakfs.unreachable_reason(target)
     if out_of_reach:
         raise RelinkError(out_of_reach)
+    # A completed move must still be recorded. Only probe when choosing the destination.
+    if not moved:
+        folder = target / "Nadare" if library else target
+        problem = prefixguard.destination_problem(folder, library=library)
+        if problem:
+            raise RelinkError(problem)
 
 
 def check_library_target(library: str | Path) -> None:
@@ -695,7 +729,7 @@ def plan_relink(
     another game already uses.
     """
     new = _absolute(new_prefix)
-    check_place(new)
+    check_place(new, moved=made_by_nadare)
     if not new.is_dir() or not _has_drive_c(new):
         raise RelinkError(
             f"{new} does not look like a Wine prefix (no drive_c folder). "

@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import copy
 import os
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt, QThreadPool, pyqtSignal
 from PyQt6.QtWidgets import (
+    QComboBox,
     QDialog,
     QFileDialog,
     QFormLayout,
@@ -31,156 +31,42 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core import backends, flatpakfs, fstype, libraries, paths, prefixguard, relink
+from ..core import (
+    backends,
+    flatpakfs,
+    fstype,
+    libraries,
+    pairedstorage,
+    paths,
+    prefixguard,
+    relink,
+)
 from ..core.backends import BackendError
+from ..core.catalogspecs import _CATALOG as _CATALOG
+from ..core.catalogspecs import (
+    CATALOG,
+    PREFIX_KINDS,
+    PREFIX_ONLY_KINDS,
+    GameType,
+    game_spec,
+    game_specs,
+)
+from ..core.catalogspecs import _catalog as _catalog
 from ..core.config import MAX_PROFILE_NAME, Config, valid_profile_name
 from ..core.directkinds import (
-    CATALOG_KINDS,
-    DIRECT_WIZARD,
     HELD_BACK_KINDS,
     HOYO_KINDS,
     LAUNCHER_KINDS,
-    LAUNCHER_WIZARD,
     NATIVE_KINDS,
-    NATIVE_WIZARD,
-    TIER_HELP,
-    direct_help,
     gated_off_kinds,
     hoyo_visible,
-    tier_of,
 )
 from ..core.paths import inside as _inside
 from ..core.profilenames import short_name
-from .dialog_layout import fit_dialog, make_scroll_body
+from . import i18n
+from .dialog_layout import WrappedCheckBox, fit_dialog, make_scroll_body
 from .theme import apply_theme
 from .workers import CallTask
-
-
-@dataclass(frozen=True)
-class GameType:
-    """One selectable backend in the wizard."""
-
-    title: str
-    kind: str
-    group: str = "Games"
-    install_subdir: str = ""
-    #: Folder (under the prefix) that holds ``install_subdir``.
-    install_root: str = "drive_c/YostarGames"
-    exes: tuple[str, ...] = ()
-    #: Short tag shown after the title in the list (e.g. "Experimental").
-    badge: str = ""
-    #: Tooltip explaining the badge.
-    badge_help: str = ""
-    #: Longer name for the wizard list, when the profile title should stay short.
-    display: str = ""
-
-
-def _legacy_game(title: str, kind: str, **kwargs: Any) -> GameType:
-    tier = tier_of(kind)
-    return GameType(title, kind, badge=tier, badge_help=TIER_HELP[tier], **kwargs)
-
-
-_CATALOG: tuple[GameType, ...] = (
-    _legacy_game("Chaos Zero Nightmare", "stove-czn"),
-    _legacy_game(
-        "Arknights",
-        "arknights-yostar",
-        install_subdir="Arknights_EN",
-        exes=(
-            "Arknights.exe",
-            "Arknights_EN_Gamelauncher.exe",
-            "game launcher.exe",
-            "Arknights_EN.exe",
-        ),
-    ),
-    _legacy_game(
-        "Stella Sora",
-        "stellasora-yostar",
-        install_subdir="StellaSora_EN",
-        exes=("StellaSora.exe",),
-    ),
-    _legacy_game(
-        "Heaven Burns Red",
-        "hbr-yostar",
-        install_subdir="HeavenBurnsRed_EN",
-        exes=("HeavenBurnsRed.exe",),
-    ),
-    _legacy_game(
-        "Azur Promilia (JP)",
-        "azurpromilia-jp-yostar",
-        install_subdir="AZUPRO_JP",
-        exes=("AzurPromiliaJP.exe",),
-    ),
-    *(
-        GameType(
-            title,
-            kind,
-            install_subdir=subdir,
-            install_root=root,
-            exes=(exe,),
-            badge=tier_of(kind),
-            badge_help=f"{direct_help(kind)} {TIER_HELP[tier_of(kind)]}",
-        )
-        for kind, title, root, subdir, exe in DIRECT_WIZARD
-    ),
-    *(
-        GameType(
-            title,
-            kind,
-            install_subdir=subdir,
-            install_root=root,
-            exes=(exe,),
-            badge=tier_of(kind),
-            badge_help=(
-                "Runs the publisher's own launcher under Wine/Proton. "
-                + TIER_HELP[tier_of(kind)]
-                + " Anti-cheat or launcher updates can break it."
-            ),
-        )
-        for kind, title, root, subdir, exe in LAUNCHER_WIZARD
-    ),
-    *(
-        GameType(
-            title,
-            kind,
-            install_subdir=subdir,
-            install_root=root,
-            exes=(exe,),
-            badge=tier_of(kind),
-            badge_help=(
-                "The game's official Linux build, downloaded from the publisher. "
-                + TIER_HELP[tier_of(kind)]
-                + " It updates itself."
-            ),
-        )
-        for kind, title, root, subdir, exe in NATIVE_WIZARD
-    ),
-)
-
-
-def _catalog() -> tuple[GameType, ...]:
-    """Return the full wizard catalog before availability filtering."""
-    return _CATALOG
-
-
-CATALOG = _catalog()
-
-
-#: Kinds that run through a Wine/Proton prefix (so the wizard offers a prefix).
-PREFIX_KINDS = frozenset(
-    {
-        "arknights-yostar",
-        "stellasora-yostar",
-        "hbr-yostar",
-        "azurpromilia-jp-yostar",
-        "stove-czn",
-        *CATALOG_KINDS,
-    }
-)
-
-#: Prefix kinds whose whole install lives inside the Wine prefix (no separate
-#: game folder), so a picked "install folder" is really the prefix.
-PREFIX_ONLY_KINDS = frozenset({"stove-czn"})
 
 
 def available_catalog() -> tuple[GameType, ...]:
@@ -189,7 +75,7 @@ def available_catalog() -> tuple[GameType, ...]:
     missing = set(backends.unavailable()) | HELD_BACK_KINDS | gated_off_kinds()
     if not hoyo_visible():
         missing |= HOYO_KINDS
-    return tuple(g for g in _catalog() if g.kind not in missing)
+    return tuple(g for g in CATALOG if g.kind not in missing)
 
 
 #: Characters kept by :func:`_slugify` (ASCII letters/digits only, so a
@@ -203,22 +89,6 @@ def _slugify(text: str) -> str:
     while "--" in slug:
         slug = slug.replace("--", "-")
     return slug[:MAX_PROFILE_NAME].strip("-")
-
-
-def game_spec(game: GameType) -> libraries.GameSpec:
-    """How ``game`` looks on disk, for finding it in a library."""
-    return libraries.GameSpec(
-        kind=game.kind,
-        title=game.title,
-        exes=game.exes,
-        install_root=game.install_root,
-        install_subdir=game.install_subdir,
-    )
-
-
-def game_specs() -> list[libraries.GameSpec]:
-    """Every catalog game, for Find games."""
-    return [game_spec(game) for game in CATALOG]
 
 
 def _folder_name(title: str) -> str:
@@ -246,26 +116,6 @@ def _absolute(path: str | Path) -> str:
     if ".." in Path(text).parts:
         return os.path.realpath(text)
     return os.path.normpath(text)
-
-
-def _cannot_create(path: str | Path) -> bool:
-    """True when ``path`` exists but cannot be written, or cannot be created at all.
-
-    A folder that does not exist yet is allowed when its nearest existing ancestor is a
-    writable folder (the install creates the chain later).
-    """
-    probe = Path(path).expanduser()
-    try:
-        while not probe.exists():
-            parent = probe.parent
-            if parent == probe:
-                return True
-            probe = parent
-        if not probe.is_dir():
-            return True
-        return not os.access(probe, os.W_OK | os.X_OK)
-    except OSError:
-        return True
 
 
 def _holds_game(game: GameType, folder: Path) -> bool:
@@ -361,6 +211,9 @@ class AddGameDialog(QDialog):
         #: Reusable copies the background detection found, by folder (#1207 b150).
         self._reuse_cache: dict[str, Any] = {}
         self._free_generation = 0
+        self._split_free_cache: dict[str, str] = {}
+        self._split_probe: Any = None
+        self._split_custom_prefix_root: Path | None = None
 
         self.setWindowTitle("Add game")
         self.setMinimumWidth(560)
@@ -435,6 +288,56 @@ class AddGameDialog(QDialog):
         self.folder_free.setObjectName("Muted")
         self.folder_free.setWordWrap(True)
         form.addRow("", self.folder_free)
+
+        # Offered only for direct-* games when the chosen drive is writable but cannot hold a
+        # Wine prefix (#2517): keeps game files there and puts the prefix on a Linux drive.
+        self.split_box = QWidget()
+        split_layout = QVBoxLayout(self.split_box)
+        split_layout.setContentsMargins(0, 4, 0, 4)
+        split_layout.setSpacing(6)
+        self.split_checkbox = WrappedCheckBox()
+        self.split_checkbox.toggled.connect(self._on_split_toggled)
+        split_layout.addWidget(self.split_checkbox)
+        split_lib_row = QHBoxLayout()
+        split_lib_row.setContentsMargins(0, 0, 0, 0)
+        split_lib_row.setSpacing(8)
+        self.split_prefix_combo = QComboBox()
+        self.split_prefix_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.split_prefix_combo.setMinimumContentsLength(12)
+        self.split_prefix_combo.currentIndexChanged.connect(self._on_split_prefix_changed)
+        split_lib_row.addWidget(self.split_prefix_combo, 1)
+        self.split_prefix_browse = QPushButton(i18n.tr("Choose Linux folder…"))
+        self.split_prefix_browse.setObjectName("GhostButton")
+        self.split_prefix_browse.setAutoDefault(False)
+        self.split_prefix_browse.clicked.connect(self._browse_split_prefix)
+        split_lib_row.addWidget(self.split_prefix_browse)
+        split_layout.addLayout(split_lib_row)
+        self.split_install_info = QLabel("")
+        self.split_install_info.setObjectName("Muted")
+        self.split_install_info.setWordWrap(True)
+        self.split_install_info.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        split_layout.addWidget(self.split_install_info)
+        self.split_prefix_info = QLabel("")
+        self.split_prefix_info.setObjectName("Muted")
+        self.split_prefix_info.setWordWrap(True)
+        self.split_prefix_info.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        split_layout.addWidget(self.split_prefix_info)
+        self.split_note = QLabel("")
+        self.split_note.setObjectName("Muted")
+        self.split_note.setWordWrap(True)
+        self.split_note.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.split_note.setVisible(False)
+        split_layout.addWidget(self.split_note)
+        self.split_box.setVisible(False)
+        form.addRow("", self.split_box)
 
         self.prefix_row = QWidget()
         prefix_layout = QHBoxLayout(self.prefix_row)
@@ -654,6 +557,7 @@ class AddGameDialog(QDialog):
             else:
                 self.prefix.clear()
         self._update_size_hint()
+        self._refresh_split_offer()
         self._detect_async()
 
     def _toggle_location(self) -> None:
@@ -674,6 +578,7 @@ class AddGameDialog(QDialog):
             if game is not None and game.kind in PREFIX_KINDS:
                 self.prefix.setText(self._matching_prefix(self.folder.text()))
         self._update_prefix_summary()
+        self._refresh_split_offer()
         self._update_free_space_async()
 
     def _toggle_prefix(self) -> None:
@@ -699,8 +604,8 @@ class AddGameDialog(QDialog):
         advanced = getattr(self, "_prefix_open", False)
         editable_prefix = game is not None and not game.kind.startswith("direct-")
         prefix_shown = show and uses_prefix and editable_prefix and (prefix_only or advanced)
-        form.setRowVisible(2, prefix_shown)  # Wine prefix
-        form.setRowVisible(3, prefix_shown)
+        form.setRowVisible(self.prefix_row, prefix_shown)  # Wine prefix
+        form.setRowVisible(self.prefix_free, prefix_shown)
         if hasattr(self, "prefix_toggle"):
             prefix_controls = show and uses_prefix and editable_prefix and not prefix_only
             self.prefix_summary.setVisible(prefix_controls)
@@ -717,6 +622,245 @@ class AddGameDialog(QDialog):
         self._apply_prefix_label(prefix_only)
         self.location_toggle.setText(
             "Use the default location" if self._location_open else "Choose where to install…"
+        )
+        if hasattr(self, "split_box"):
+            self._refresh_split_offer()
+
+    # ---- paired storage split offer (#2517) ---------------------------------
+    def set_split_prefix_library(self, path: str | Path) -> None:
+        """Select a specific Linux folder/library for the split Wine prefix (#2517)."""
+        custom = Path(libraries.library_of(path)).expanduser()
+        self._split_custom_prefix_root = custom
+        if hasattr(self, "split_prefix_combo"):
+            label = libraries.display_path(custom)
+            data = (str(custom), False)
+            idx = self.split_prefix_combo.findData(data)
+            self.split_prefix_combo.blockSignals(True)
+            if idx < 0:
+                self.split_prefix_combo.insertItem(0, label, data)
+                idx = 0
+            self.split_prefix_combo.setCurrentIndex(idx)
+            self.split_prefix_combo.blockSignals(False)
+            self._update_split_details()
+        self._detect_async()
+
+    def _browse_split_prefix(self) -> None:
+        start = str(self._split_custom_prefix_root or Path.home())
+        chosen = QFileDialog.getExistingDirectory(
+            self, i18n.tr("Choose a Linux folder for the Wine prefix"), start
+        )
+        if chosen:
+            self.set_split_prefix_library(chosen)
+
+    def _on_split_toggled(self, _checked: bool) -> None:
+        self._update_split_details()
+
+    def _on_split_prefix_changed(self, _index: int) -> None:
+        self._update_split_details()
+
+    def _selected_split_prefix_root(self) -> tuple[Path | None, bool]:
+        if not hasattr(self, "split_prefix_combo"):
+            return None, False
+        data = self.split_prefix_combo.currentData()
+        if isinstance(data, tuple) and len(data) == 2:
+            return Path(data[0]), bool(data[1])
+        return None, False
+
+    def _hide_split_offer(self) -> None:
+        if not hasattr(self, "split_box"):
+            return
+        self.split_box.setVisible(False)
+        self.split_checkbox.checkbox.blockSignals(True)
+        self.split_checkbox.setChecked(False)
+        self.split_checkbox.checkbox.blockSignals(False)
+
+    def _refresh_split_offer(self) -> None:
+        """Update split-offer visibility from cached async probe results (never blocks GUI)."""
+        if not hasattr(self, "split_box"):
+            return
+        game = self._selected_game()
+        folder = self.folder.text().strip()
+        if (
+            game is None
+            or not folder
+            or not self._folder_touched
+            or not pairedstorage.is_split_eligible(game.kind)
+        ):
+            self._hide_split_offer()
+            return
+        probe = self._split_probe
+        if probe is not None and probe[0] == game.kind and probe[1] == folder:
+            self._apply_split_probe(probe[2], probe[3], probe[4])
+        else:
+            self._hide_split_offer()
+
+    def _apply_split_probe(
+        self,
+        is_game_only: bool,
+        options: list[tuple[str, Path, bool]],
+        default_err: str | None,
+    ) -> None:
+        if not hasattr(self, "split_box"):
+            return
+        if not is_game_only:
+            self._hide_split_offer()
+            return
+
+        merged = list(options)
+        if self._split_custom_prefix_root is not None:
+            custom = self._split_custom_prefix_root
+            if not any(opt[1] == custom for opt in merged):
+                merged.insert(0, (libraries.display_path(custom), custom, False))
+
+        prev_data = self.split_prefix_combo.currentData()
+        self.split_prefix_combo.blockSignals(True)
+        self.split_prefix_combo.clear()
+        for label, root, is_def in merged:
+            self.split_prefix_combo.addItem(label, (str(root), is_def))
+        if self._split_custom_prefix_root is not None:
+            idx = self.split_prefix_combo.findData((str(self._split_custom_prefix_root), False))
+            if idx >= 0:
+                self.split_prefix_combo.setCurrentIndex(idx)
+        elif prev_data is not None:
+            idx = self.split_prefix_combo.findData(prev_data)
+            if idx >= 0:
+                self.split_prefix_combo.setCurrentIndex(idx)
+        self.split_prefix_combo.blockSignals(False)
+
+        if default_err and not merged:
+            self.split_note.setText(
+                i18n.tr(
+                    "The Default library cannot hold the Wine prefix right now ({reason}). "
+                    "Choose a Linux folder for the prefix.",
+                    reason=default_err,
+                )
+            )
+            self.split_note.setVisible(True)
+        elif default_err:
+            self.split_note.setText(
+                i18n.tr(
+                    "The Default library cannot hold the Wine prefix ({reason}); "
+                    "using another Linux library.",
+                    reason=default_err,
+                )
+            )
+            self.split_note.setVisible(True)
+        else:
+            self.split_note.setText("")
+            self.split_note.setVisible(False)
+
+        self.split_box.setVisible(True)
+        self._update_split_details()
+
+    def _plan_split_paths(
+        self,
+        game: GameType,
+        folder: str,
+        name: str,
+        *,
+        cached_reuse_only: bool = False,
+    ) -> tuple[Path | None, Path, Path, Path, bool, libraries.Candidate | None]:
+        """Plan split install/prefix paths and reuse state (#2517)."""
+        chosen = Path(_absolute(folder))
+        if _holds_game(game, chosen):
+            # Existing Windows game folder picked directly: keep it in place, unowned (#2517 A-7).
+            install_home: Path | None = None
+            install_dir = chosen
+            reused: libraries.Candidate | None = None
+        else:
+            library = libraries.library_of(chosen)
+            reuse = self._reusable(
+                game,
+                library / "Nadare" / _folder_name(game.title),
+                cached_only=cached_reuse_only,
+            )
+            if reuse is not None and reuse.install_dir is not None:
+                install_home = reuse.game_dir
+                install_dir = reuse.install_dir
+                reused = reuse
+            else:
+                install_home = relink.free_folder(
+                    library / "Nadare", _folder_name(game.title), self.config.profiles
+                )
+                install_dir = install_home / "install"
+                reused = None
+        prefix_root, is_def = self._selected_split_prefix_root()
+        if prefix_root is None:
+            prefix_root = self._root()
+            is_def = True
+        if is_def:
+            prefix_home = prefix_root / name
+        else:
+            base = prefix_root / "Nadare"
+            title = _folder_name(game.title)
+            # Re-adding both locally made halves must keep the existing saves (#2517).
+            # A different pair, foreign manifest or claimed folder is never a match.
+            partner = (
+                self._reusable(game, base / title, cached_only=cached_reuse_only)
+                if reused is not None and reused.pair_id and "install" in libraries.made_here(
+                    self.config, reused
+                )
+                else None
+            )
+            if (
+                partner is not None
+                and reused is not None
+                and partner.pair_id == reused.pair_id
+                and "prefix" in libraries.made_here(self.config, partner)
+            ):
+                prefix_home = partner.game_dir
+            else:
+                prefix_home = relink.free_folder(base, title, self.config.profiles)
+        prefix_dir = prefix_home / "prefix"
+        return install_home, install_dir, prefix_home, prefix_dir, is_def, reused
+
+    def _update_split_details(self) -> None:
+        if not hasattr(self, "split_box") or self.split_box.isHidden():
+            return
+        game = self._selected_game()
+        folder = self.folder.text().strip()
+        if game is None or not folder:
+            return
+        name = self.name.text().strip() or self._default_name(game.title, game.kind)
+        prefix_root, is_def = self._selected_split_prefix_root()
+        lib_label = (
+            i18n.tr("Default library")
+            if is_def
+            else (
+                libraries.display_path(prefix_root)
+                if prefix_root is not None
+                else i18n.tr("a Linux folder")
+            )
+        )
+        self.split_checkbox.setText(
+            i18n.tr(
+                "Keep game files here, put the Wine prefix on {library}",
+                library=lib_label,
+            )
+        )
+        _ih, install_dir, _ph, prefix_dir, _is_def, _reused = self._plan_split_paths(
+            game, folder, name, cached_reuse_only=True
+        )
+        inst_free = (
+            self._split_free_cache.get(str(install_dir))
+            or self._split_free_cache.get(folder)
+            or self.folder_free.text().strip()
+            or i18n.tr("free space unknown")
+        )
+        pref_free = (
+            (
+                self._split_free_cache.get(str(prefix_root))
+                or self._split_free_cache.get(str(prefix_dir))
+                or i18n.tr("free space unknown")
+            )
+            if prefix_root is not None
+            else i18n.tr("choose a Linux folder")
+        )
+        self.split_install_info.setText(
+            i18n.tr("Game files: {path} ({free})", path=str(install_dir), free=inst_free)
+        )
+        self.split_prefix_info.setText(
+            i18n.tr("Wine prefix: {path} ({free})", path=str(prefix_dir), free=pref_free)
         )
 
     def _apply_prefix_label(self, prefix_only: bool) -> None:
@@ -841,7 +985,7 @@ class AddGameDialog(QDialog):
         self.prefix_free.setText(prefix_hint)
 
     def _detect_async(self) -> None:
-        """Check reusable library folders and free space on a worker thread (#102)."""
+        """Check reusable library folders, split drive probes, and free space off GUI thread."""
         self._detect_generation += 1
         generation = self._detect_generation
         folder = self.folder.text().strip()
@@ -853,6 +997,9 @@ class AddGameDialog(QDialog):
             else []
         )
         config, spec = self.config, game_spec(game) if game is not None else None
+        folder_touched = self._folder_touched
+        default_root = self._root()
+        custom_prefix = self._split_custom_prefix_root
 
         def run() -> tuple:
             hints = (self._free_hint(folder), self._free_hint(prefix))
@@ -862,7 +1009,60 @@ class AddGameDialog(QDialog):
                     reuse[str(candidate)] = libraries.reusable_folder(config, candidate, spec)
                 except Exception:  # noqa: BLE001 - a hint only; Add looks again itself
                     reuse[str(candidate)] = None
-            return folder, prefix, hints, reuse
+
+            split_free: dict[str, str] = {}
+            split_probe: (
+                tuple[str, str, bool, list[tuple[str, Path, bool]], str | None] | None
+            ) = None
+            if (
+                game is not None
+                and folder
+                and folder_touched
+                and pairedstorage.is_split_eligible(game.kind)
+            ):
+                chosen = Path(_absolute(folder))
+                # Evaluate the planned library target (<lib>/Nadare, library=True) unless the
+                # picked folder already holds this game's executable (#2517 A-15).
+                if _holds_game(game, chosen):
+                    probe_target, as_library = chosen, False
+                else:
+                    probe_target, as_library = libraries.library_of(chosen) / "Nadare", True
+                is_game_only = pairedstorage.is_game_files_only_drive(
+                    probe_target, library=as_library
+                )
+                options: list[tuple[str, Path, bool]] = []
+                default_err: str | None = None
+                if is_game_only:
+                    split_free[folder] = hints[0] or self._free_hint(str(chosen))
+                    default_err = pairedstorage.check_prefix_library(default_root, is_default=True)
+                    suggested = pairedstorage.suggest_prefix_library(config, exclude_path=chosen)
+                    if default_err is None:
+                        options.append((i18n.tr("Default library"), default_root, True))
+                        split_free[str(default_root)] = self._free_hint(str(default_root))
+                    # Enumerating roots stats removable drives too (#2517).
+                    for root in libraries.library_roots(config):
+                        if root == libraries.default_root() or root == default_root:
+                            continue
+                        if pairedstorage.check_prefix_library(root, is_default=False) is None:
+                            entry = (libraries.display_path(root), root, False)
+                            if suggested is not None and suggested[0] == root:
+                                options.insert(0 if default_err else 1, entry)
+                            else:
+                                options.append(entry)
+                            split_free[str(root)] = self._free_hint(str(root))
+                    if custom_prefix is not None:
+                        split_free[str(custom_prefix)] = self._free_hint(str(custom_prefix))
+                    if any(c and c.pair_id for c in reuse.values()):
+                        roots = {root for _, root, is_def in options if not is_def}
+                        if custom_prefix is not None:
+                            roots.add(custom_prefix)
+                        for root in roots:
+                            candidate = root / "Nadare" / _folder_name(game.title)
+                            reuse[str(candidate)] = libraries.reusable_folder(
+                                config, candidate, spec
+                            )
+                split_probe = (game.kind, folder, is_game_only, options, default_err)
+            return folder, prefix, hints, reuse, split_probe, split_free
 
         task = CallTask(run)
         task.signals.done.connect(
@@ -871,7 +1071,7 @@ class AddGameDialog(QDialog):
         QThreadPool.globalInstance().start(task)
 
     def _apply_detection(self, generation: int, result: tuple) -> None:
-        folder, prefix, hints, reuse = result
+        folder, prefix, hints, reuse, split_probe, split_free = result
         if generation != self._detect_generation:
             return
         try:
@@ -885,6 +1085,13 @@ class AddGameDialog(QDialog):
         if reuse:
             self._reuse_cache.update(reuse)
             self._update_prefix_summary()
+        if split_free:
+            self._split_free_cache.update(split_free)
+        self._split_probe = split_probe
+        if split_probe is not None:
+            self._apply_split_probe(split_probe[2], split_probe[3], split_probe[4])
+        else:
+            self._hide_split_offer()
 
     # ---- creation ----------------------------------------------------------
     def _reusable(self, game: GameType, folder: Path, *, cached_only: bool):
@@ -1062,6 +1269,72 @@ class AddGameDialog(QDialog):
         install_dir, prefix_value, owned, owned_dirs = self._plan_paths(
             game, install_dir, prefix_value
         )
+
+        # Paired storage path (#2517): only when the player explicitly ticked the split choice
+        # for a direct-* game on a drive that failed only prefix checks.
+        using_split = (
+            hasattr(self, "split_box")
+            and not self.split_box.isHidden()
+            and self.split_checkbox.isChecked()
+            and pairedstorage.is_split_eligible(kind)
+        )
+        split_layout: dict[str, Any] | None = None
+        split_install_lib: Path | None = None
+        split_prefix_lib: Path | None = None
+        if using_split:
+            prefix_root, prefix_is_def = self._selected_split_prefix_root()
+            if prefix_root is None:
+                self.error_label.setText(
+                    i18n.tr("Choose a Linux folder for the Wine prefix first.")
+                )
+                return None
+            pref_lib_err = pairedstorage.check_prefix_library(
+                prefix_root, is_default=prefix_is_def
+            )
+            if pref_lib_err:
+                self.error_label.setText(pref_lib_err)
+                return None
+            install_home, inst_p, prefix_home, pref_p, prefix_is_def, reused_cand = (
+                self._plan_split_paths(game, folder, name, cached_reuse_only=False)
+            )
+            install_dir = str(inst_p)
+            prefix_value = str(pref_p)
+            if install_home is None:
+                install_owned = False
+            elif reused_cand is not None:
+                install_owned = "install" in libraries.made_here(self.config, reused_cand)
+            else:
+                install_owned = True
+            prefix_owned = _new_or_empty(pref_p)
+            owned = []
+            if install_owned:
+                owned.append("install_dir")
+            if prefix_owned:
+                owned.append("prefix")
+            owned_dirs = pairedstorage.legacy_owned_dirs(
+                install_home, install_owned, prefix_home, prefix_owned
+            )
+            # Reuse the existing schema-2 pair_id when re-adding a paired NTFS install so
+            # storage checks never see a mismatched pair_id (#2517 A-12).
+            pair_id = (
+                reused_cand.pair_id
+                if reused_cand is not None and pairedstorage.valid_pair_id(reused_cand.pair_id)
+                else pairedstorage.new_pair_id()
+            )
+            split_layout = pairedstorage.build_layout(
+                pair_id=pair_id,
+                install_path=inst_p,
+                install_folder=install_home if install_owned else None,
+                install_owned=install_owned,
+                prefix_path=pref_p,
+                prefix_folder=prefix_home if prefix_owned else None,
+                prefix_owned=prefix_owned,
+            )
+            split_install_lib = (
+                libraries.library_root_for(install_home) if install_home is not None else None
+            )
+            split_prefix_lib = None if prefix_is_def else libraries.library_root_for(prefix_home)
+
         for label, value in (("game folder", install_dir), ("Wine prefix", prefix_value)):
             reason = prefixguard.unsafe_reason(value, profiles=self.config.profiles)
             if reason:
@@ -1072,10 +1345,13 @@ class AddGameDialog(QDialog):
                 self.error_label.setText(out_of_reach)
                 return None
         if prefix_value and kind in PREFIX_KINDS:
-            # FAT/exFAT (a USB stick, an SD card) cannot hold a Wine prefix (#2006).
-            no_prefix = fstype.prefix_problem(prefix_value)
+            no_prefix = prefixguard.destination_problem(prefix_value)
             if no_prefix:
-                self.error_label.setText(no_prefix)
+                whole_why = pairedstorage.whole_on_linux_reason(kind)
+                if whole_why:
+                    self.error_label.setText(f"{whole_why} {no_prefix}")
+                else:
+                    self.error_label.setText(no_prefix)
                 return None
 
         if kind in PREFIX_ONLY_KINDS and prefix_value:
@@ -1087,17 +1363,10 @@ class AddGameDialog(QDialog):
                 )
                 return None
 
-        targets = []
         if kind not in PREFIX_ONLY_KINDS and install_dir:
-            targets.append(("game folder", install_dir))
-        if prefix_value and kind in PREFIX_KINDS:
-            targets.append(("Wine prefix", prefix_value))
-        for label, target in targets:
-            if _cannot_create(target):
-                self.error_label.setText(
-                    f"That {label} is not writable: {target}. "
-                    "Pick a folder you can write to."
-                )
+            problem = fstype.write_problem(install_dir)
+            if problem:
+                self.error_label.setText(problem)
                 return None
 
         values: dict[str, Any] = {"backend": kind, "title": game.title}
@@ -1107,7 +1376,11 @@ class AddGameDialog(QDialog):
             values["prefix"] = prefix_value
         if owned:
             values["owned_trees"] = owned
-        if owned_dirs and (self.reused is None or libraries.made_here(self.config, self.reused)):
+        if owned_dirs and (
+            split_layout is not None
+            or self.reused is None
+            or libraries.made_here(self.config, self.reused)
+        ):
             values["owned_dirs"] = owned_dirs
         if owned:
             # Bind each record to the folder it was made for: a path edited later is not owned.
@@ -1115,21 +1388,41 @@ class AddGameDialog(QDialog):
             values["owned_paths"] = {
                 key: str(Path(made[key]).expanduser().resolve()) for key in owned
             }
+        if split_layout is not None:
+            values[pairedstorage.LAYOUT_KEY] = split_layout
 
         with self.config.locked():
             self.config.add_profile(name, **values)
+            if split_layout is not None:
+                from nadare.core import location
+
+                location.refresh_record(self.config.profiles[name], name)
             maker = libraries.install_id(self.config)
             libraries_before = copy.deepcopy(self.config.data.get(libraries.CONFIG_KEY))
-            for game_dir in owned_dirs:
-                # A picked folder is a library (<folder>/Nadare/<Game>): remember it, as Steam
-                # does when a library is made in its install dialog. An unsafe or known one is
-                # simply not added.
-                library = libraries.library_root_for(Path(game_dir))
-                if library is not None:
+            if split_layout is not None:
+                if split_install_lib is not None:
                     try:
-                        libraries.add_library(self.config, library)
+                        libraries.add_library(
+                            self.config, split_install_lib, allow_game_files_only=True
+                        )
                     except libraries.LibraryError:
                         pass
+                if split_prefix_lib is not None:
+                    try:
+                        libraries.add_library(self.config, split_prefix_lib)
+                    except libraries.LibraryError:
+                        pass
+            else:
+                for game_dir in owned_dirs:
+                    # A picked folder is a library (<folder>/Nadare/<Game>): remember it, as Steam
+                    # does when a library is made in its install dialog. An unsafe or known one is
+                    # simply not added.
+                    library = libraries.library_root_for(Path(game_dir))
+                    if library is not None:
+                        try:
+                            libraries.add_library(self.config, library)
+                        except libraries.LibraryError:
+                            pass
             try:
                 self.config.save()
             except OSError as exc:
@@ -1141,7 +1434,9 @@ class AddGameDialog(QDialog):
                 self.error_label.setText(f"Could not save config: {exc}")
                 return None
         # A small manifest lets a library added back find this game again (Steam-like).
-        if self.reused is None:
+        # For paired profiles, always write manifests for owned halves (even when install was
+        # reused or unowned) so the owned prefix wrapper gets its schema-2 manifest (#2517 A-7).
+        if split_layout is not None or self.reused is None:
             libraries.record_new_game(
                 self.config.profiles[name], name, default_root=self._root(), maker=maker
             )
@@ -1159,4 +1454,6 @@ __all__ = [
     "PREFIX_KINDS",
     "PREFIX_ONLY_KINDS",
     "available_catalog",
+    "game_spec",
+    "game_specs",
 ]

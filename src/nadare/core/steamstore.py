@@ -74,7 +74,7 @@ def default_name(kind: str) -> str:
     return _title_of(kind) or ""
 
 
-def _app_id_of_profile(data: Mapping[str, Any]) -> str:
+def app_id_of_profile(data: Mapping[str, Any]) -> str:
     extra = data.get("extra")
     for source in (data, extra if isinstance(extra, Mapping) else {}):
         for key in ("steam_app_id", "app_id"):
@@ -92,6 +92,6 @@ def installed_kinds(profiles: Mapping[str, Mapping[str, Any]]) -> set[str]:
         if not backend:
             continue
         kinds.add(backend)
-        if backend == "steam" and (app_id := _app_id_of_profile(data)):
+        if backend == "steam" and (app_id := app_id_of_profile(data)):
             kinds.add(kind_for(app_id))
     return kinds

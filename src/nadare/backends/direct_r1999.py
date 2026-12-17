@@ -144,8 +144,23 @@ class R1999Backend(WebView2SignInMixin, DirectBackend):
         exact sizes and MD5s. Force it (even for an up-to-date delta install), then check
         that every archive of that same plan is installed.
         """
-        if not self.install_dir().is_dir():
+        self._require_download_storage()
+        from ..core import pairedstorage, storage
+
+        if not self.install_dir().is_dir() or (
+            storage._is_missing_or_empty(self.install_dir())
+            and (
+                pairedstorage.is_paired(self.ctx.profile)
+                or storage._drive_looks_gone(self.install_dir())
+            )
+        ):
             raise BackendNotInstalled(f"{self.display_name} is not installed")
+        if pairedstorage.is_paired(self.ctx.profile) and storage._is_missing_or_empty(
+            self.prefix()
+        ):
+            raise BackendError(
+                f"Wine prefix missing: connect the drive for {self.prefix()} before repairing."
+            )
         self._force_full = True
         self._repairing = True
         self._loaded_plan = None

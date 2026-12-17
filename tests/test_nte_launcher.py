@@ -213,3 +213,45 @@ def test_stage_tree_restores_old_launcher_when_commit_rename_fails(tmp_path, mon
     assert (dest / "NTEGlobalLauncher.exe").read_bytes() == b"old launcher"
     assert (dest / "user-config.json").read_text() == "{\"account\": \"kept\"}"
     assert not temporary.exists()
+
+
+@pytest.mark.parametrize("ensure", [nl.ensure_launcher, nl.ensure_tof_launcher])
+def test_launcher_cancel_keeps_one_resumable_download(tmp_path, monkeypatch, ensure):
+    from nadare.core.events import Cancel, Cancelled
+
+    cancel = Cancel()
+    events = []
+
+    def stop(url, dest, **kwargs):
+        assert kwargs["emit"] == events.append
+        assert kwargs["cancel"] is cancel
+        dest.with_name(dest.name + ".part").write_bytes(b"partial")
+        raise Cancelled()
+
+    monkeypatch.setattr(nl._dl, "download", stop)
+    for _ in range(2):
+        with pytest.raises(Cancelled):
+            ensure(tmp_path, data_dir=tmp_path, which=lambda _: "/7z",
+                   cancel=cancel, emit=events.append)
+    partial, = tmp_path.rglob("*.part")
+    assert partial.name.endswith(".exe.part")
+
+
+def test_launcher_cancel_checks_cached_hash(tmp_path):
+    from nadare.core.events import Cancel, Cancelled
+
+    cancel = Cancel()
+    cancel.cancel()
+    cache = tmp_path / "installer.exe"
+    cache.write_bytes(INSTALLER_BYTES)
+    with pytest.raises(Cancelled):
+        nl._fetch_installer(cache, _dl([]), cancel=cancel)
+    assert cache.read_bytes() == INSTALLER_BYTES
+
+
+def test_installer_compares_the_normalized_checksum(tmp_path, monkeypatch):
+    digest = hashlib.sha256(INSTALLER_BYTES).hexdigest()
+    monkeypatch.setattr(nl, "INSTALLER_SHA256", f" {digest.upper()} ")
+    cache = tmp_path / "setup.exe"
+    assert nl._fetch_installer(cache, _dl([])) == cache
+    assert nl._fetch_installer(cache, lambda *a: pytest.fail("downloaded again")) == cache

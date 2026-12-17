@@ -35,13 +35,14 @@ class MissingFilesMixin:
         if missing:
             shown = ", ".join(missing[:3]) + (", …" if len(missing) > 3 else "")
             count = "1 game file is" if len(missing) == 1 else f"{len(missing)} game files are"
-            message = (
-                f"{self.display_name}: {count} missing ({shown}). "
-                "If the game does not start or stops loading, run Check game files."
-            )
+            summary = f"{self.display_name}: {count} missing ({shown}). "
+            message = self._missing_notice(missing, summary)
             self.info(message, missing=len(missing))
             self.ctx.emit(Event("status", message))
         return missing
+
+    def _missing_notice(self, missing: list[str], summary: str) -> str:
+        return summary + "If the game does not start or stops loading, run Check game files."
 
     def _missing_files_to_name(self, missing: list[str]) -> list[str]:
         """The missing files worth naming before Play; a game that patches itself drops its own."""

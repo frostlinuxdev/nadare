@@ -4,8 +4,8 @@ Nadare can add games beyond its hand-built backends in two ways:
 
 | Kind | How the game is installed | Example |
 |---|---|---|
-| `direct-<game>` | Straight from the publisher's public patch API. No launcher. | Brown Dust 2, Wuthering Waves, GFL2 |
-| `launcher-<game>` | The publisher's own installer and launcher run under DW-Proton. | NIKKE, Neverness to Everness |
+| `direct-<game>` | Nadare installs the game directly. Some games still start through a publisher launcher. | Brown Dust 2, Wuthering Waves, GFL2 |
+| `launcher-<game>` | The publisher's own installer and launcher run under DW-Proton. | NIKKE |
 
 Every catalog game carries a support tier, shown on its card in the **Store** (the first item in the sidebar; search it and filter by tier) and again on its page:
 
@@ -15,13 +15,11 @@ Every catalog game carries a support tier, shown on its card in the **Store** (t
 | **Experimental** | The install path has test coverage, but play is unconfirmed or needs a workaround. | Blue Protocol: Star Resonance (`direct-bpsr`), Heaven Burns Red (`hbr-yostar`), Snowbreak: Containment Zone (`direct-snowbreak`), Strinova (`direct-strinova`) and Tower of Fantasy (`direct-tof`). |
 
 Blue Protocol's global A Plus build downloads about 42.8 GB and uses 48.0 GB installed. It ships Anti-Cheat Expert and may not run under Wine. Steam app 3681810 is the easier route.
-Tower of Fantasy downloads about 132.8 GB and uses 129.3 GB installed. It starts through Perfect World's launcher, which Nadare fetches with 7-Zip.
+Tower of Fantasy downloads about 132.8 GB and uses 131.0 GB installed. It starts through Perfect World's launcher, which Nadare fetches with 7-Zip.
 Snowbreak installs from Seasun's public file list. Reverse: 1999 (`direct-r1999`) downloads about 29.6 GB and uses 33.2 GB installed.
 
-**Held back:** Strinova (`direct-strinova`) is not offered for new installs. Nadare starts it through
-its own launcher (#1819), but that launcher patches the game behind Nadare's back and its download
-server often does not answer, so Nadare can show a stale Update and Stop cannot end a stuck connect
-(#1905). A Strinova profile made by an earlier build still opens, updates and can be removed.
+**Held back:** Strinova (`direct-strinova`) is not offered for new installs. The publisher launcher can patch files independently of Nadare, and its download
+server has had availability problems (#1905). A Strinova profile made by an earlier build still opens, updates and can be removed.
 
 The HoYo games (Genshin Impact, Honkai: Star Rail, Honkai Impact 3rd, Zenless Zone Zero and Petit Planet) are offered
 like the others. All five are Verified and install through HoYo's chunked "Sophon" downloads.
@@ -49,12 +47,12 @@ publisher API  ->  nadare.core.sources.<game>.resolve()  ->  directdl.Plan  ->  
 * `nadare/core/directdl.py` installs a plan: resumable downloads, hash and size checks, safe
   extraction (no `..`, no symlinks, nothing half-extracted), idempotent re-runs. Split zips
   are read as one virtual file, so they never take twice the disk.
-* An archive is unwrapped in one of four ways (`Archive.unwrap`): `("zip",)`, `("zip", "zip")`
+* An archive has six base extraction modes (`Archive.unwrap`): `("zip",)`, `("zip", "zip")`
   (a zip holding one zip, as Brown Dust 2 ships), `("7z",)` (older HoYo archives, via
-  `nadare/core/sevenz.py`, a streaming 7z reader on the standard `lzma` module) and
+  `nadare/core/sevenz.py`, a streaming 7z reader on the standard `lzma` module),
   `("slices",)` (small files cut out of a downloaded pack by offset and size, as Neverness to
-  Everness and Tower of Fantasy ship). Any of them can be split into ordered `parts`, which are read as one virtual
-  file and never joined on disk.
+  Everness and Tower of Fantasy ship), `("hdiff",)` and `("hdiff-delta",)`. A plan can also
+  use an `xdelta` step before extraction. Ordered `parts` are read as one virtual file.
 * `nadare/backends/direct.py` is a thin class per game on top of the Wine/Proton machinery
   that Arknights and Stella Sora already share.
 
@@ -73,9 +71,9 @@ Streamed archives can also be verified against published per-block checksums: se
 `direct-tof` installs the Windows client from `htkrydpatch1.wmupd.com`, checks each
 object's MD5 and size, and extracts Pak members by their offsets and sizes. It installs
 `Client/WindowsNoEditor/Hotta/Binaries/Win64/QRSL.exe` and starts it through Perfect World's
-launcher (below). Allow about 129.3 GB installed and 132.8 GB of downloads. Updates read
-the latest `ResVersion` and fetch changed objects whole; unchanged objects are reused.
-Patch lists are not applied. The old `launcher-tower-of-fantasy` kind is retired.
+launcher (below). Allow about 131.0 GB installed and 132.8 GB of downloads. Updates reuse
+unchanged objects and try available patches first. Nadare downloads a changed object
+in full if the patch is unavailable or fails. The old `launcher-tower-of-fantasy` kind is retired.
 
 The game's sign-in only works while Perfect World's launcher is running, so Nadare also
 fetches `Launcher/HottaLauncher.exe` from the publisher's installer (the payload's

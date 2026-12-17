@@ -71,7 +71,6 @@ def _fetch(url: str) -> bytes:
 
     with download.http_open(
         url,
-        headers={"User-Agent": "nadare"},
         timeout=10,
         redirect_allowed=_same_host,
     ) as response:

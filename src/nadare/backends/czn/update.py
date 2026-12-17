@@ -56,7 +56,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import urllib.request
 from pathlib import Path
 from typing import NamedTuple
@@ -181,15 +180,19 @@ _LEGACY_UNPACKED = ".part"
 MAX_TEXT_BYTES = 16 << 20
 
 
-def _get(url: str, timeout: int = 60, max_bytes: int = MAX_TEXT_BYTES) -> bytes:
+def _get(
+    url: str, timeout: int = 60, max_bytes: int = MAX_TEXT_BYTES, *, index: bool = False
+) -> bytes:
     if _SESS is not None:
-        r = _SESS.get(url, headers=HEADERS, timeout=timeout)
+        r = _SESS.get(url, timeout=timeout) if index else _SESS.get(
+            url, headers=HEADERS, timeout=timeout
+        )
         if r.status_code != 200:
             raise FileNotFoundError(f"{r.status_code} {url}")
         if len(r.content) > max_bytes:
             raise ValueError(f"response too large for {url}")
         return r.content
-    req = urllib.request.Request(url, headers=HEADERS)
+    req = url if index else urllib.request.Request(url, headers=HEADERS)
     with (
         tls.urlopen(req, timeout=timeout, context=tls.ssl_context())
         if tls is not None
@@ -273,17 +276,7 @@ def indexed_version() -> int | None:
 
             d = indexfetch.version_document("czn/latest.json")
         else:
-            if _SESS is not None:
-                r = _SESS.get(url, timeout=10)
-                body = r.content if r.status_code == 200 else b""
-            else:
-                with (
-                    tls.urlopen(url, timeout=10, context=tls.ssl_context())
-                    if tls is not None
-                    else urllib.request.urlopen(url, timeout=10)
-                ) as resp:  # noqa: S310
-                    body = resp.read(MAX_TEXT_BYTES + 1)[:MAX_TEXT_BYTES]
-            d = json.loads(body)
+            d = json.loads(_get(url, timeout=10, max_bytes=MAX_TEXT_BYTES, index=True))
         n = d.get("latest")
         if d.get("service") == SERVICE and isinstance(n, int) and n > 0:
             return n
@@ -384,21 +377,14 @@ def _load_stat_cache() -> dict[str, dict[str, int | str]]:
 
 def _write_stat_cache(files: dict[str, dict[str, int | str]]) -> None:
     """Atomically save successful file checks; failure only costs performance."""
-    tmp: str | None = None
     try:
-        STAT_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=STAT_CACHE.parent, delete=False
-        ) as stream:
-            tmp = stream.name
-            json.dump({"schema": 1, "files": files}, stream, separators=(",", ":"))
-        os.replace(tmp, STAT_CACHE)
+        atomicfile.write(
+            STAT_CACHE,
+            json.dumps({"schema": 1, "files": files}, separators=(",", ":")),
+            make_parent=True,
+        )
     except OSError:
-        if tmp:
-            try:
-                Path(tmp).unlink()
-            except OSError:
-                pass
+        pass
 
 
 class Row(NamedTuple):
@@ -684,19 +670,9 @@ def _write_local_version(manifest: dict, target: int) -> None:
         upf = json.loads(UPF.read_text()) if UPF.exists() else {}
         upf["local_version"] = int(manifest.get("version_no", target))
         upf.setdefault("game_id", SERVICE)
-        UPF.parent.mkdir(parents=True, exist_ok=True)
-        # Write a sibling file and swap it in: a full disk or a kill mid-write
+        # Write through the shared atomic writer: a full disk or a kill mid-write
         # must not leave the game's manifest truncated.
-        fd, tmp = tempfile.mkstemp(dir=str(UPF.parent), prefix=f".{UPF.name}.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(upf, indent=4))
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, UPF)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+        atomicfile.write(UPF, json.dumps(upf, indent=4), make_parent=True)
     except Exception as e:
         print(f"[!] could not update {UPF.name}: {e}")
 

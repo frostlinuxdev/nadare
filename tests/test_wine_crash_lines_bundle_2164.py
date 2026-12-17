@@ -10,14 +10,13 @@ exemption of #1724 must hold behind that prefix, and the export a Wine crash nam
 
 from __future__ import annotations
 
-import io
 import time
 import zipfile
 from types import SimpleNamespace
 
 import pytest
 
-from nadare.core import events, logview
+from nadare.core import events, logview, runlog
 from nadare.gui import workers
 
 CALL_FROM = (
@@ -36,21 +35,23 @@ SHADER_CACHE = (
 LD_PATH = 'Could not find "libxkbcommon.so.0" in LD_LIBRARY_PATH'
 
 
-def _run_log_text(lines):
-    """The run log those lines become, written the way :class:`BackendWorker` writes it."""
-    sink = io.StringIO()
+def _run_log_text(tmp_path, lines):
+    """The run log those lines become, written through the real :class:`runlog.RunLog`."""
+    rl = runlog.RunLog("G", "launch", logs_dir=tmp_path / "runlogs")
+    rl.open()
     worker = SimpleNamespace(
-        _open_log=lambda: sink, _operation="launch", _log_started=time.monotonic()
+        _open_log=lambda: rl, _operation="launch", _log_started=time.monotonic()
     )
     for line in lines:
         workers.BackendWorker._note(worker, f"[log] {line}")
-    return sink.getvalue()
+    rl.close()
+    return rl.path.read_text(encoding="utf-8")
 
 
 def _bundled(tmp_path, lines):
     logs = tmp_path / "logs"
     logs.mkdir()
-    (logs / "G-launch.log").write_text(_run_log_text(lines), encoding="utf-8")
+    (logs / "G-launch.log").write_text(_run_log_text(tmp_path, lines), encoding="utf-8")
     out = tmp_path / "bundle.zip"
     logview.bundle(["G"], logs, out)
     with zipfile.ZipFile(out) as zf:

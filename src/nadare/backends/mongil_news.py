@@ -19,7 +19,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..core import maintenance
-from ..core.news import NewsError, NewsResult, http_get_json, https_on
+from ..core.news import NewsError, NewsResult, http_get_json, https_on, parse_news_id
 
 MAX_ITEMS = 12
 _API = "https://forum.netmarble.com/api/game/monster2/official/forum/stardive_gl/article/list"
@@ -33,13 +33,6 @@ _ID_RE = re.compile(r"\A[0-9]{1,12}\Z")
 
 def board_url(board: int) -> str:
     return f"{_API}?menuSeq={board}&viewType=lv&rows={MAX_ITEMS}&start=0&languageCd={LANGUAGE}"
-
-
-def _news_id(value: Any) -> str | None:
-    if value is None or isinstance(value, bool):
-        return None
-    text = str(value).strip()
-    return text if _ID_RE.match(text) else None
 
 
 def _published_at(value: Any) -> int:
@@ -77,7 +70,7 @@ def fetch_mongil_news(get_json: Callable[..., Any] | None = None) -> NewsResult:
         for raw in rows:
             if not isinstance(raw, dict) or not _english(raw):
                 continue
-            news_id = _news_id(raw.get("id"))
+            news_id = parse_news_id(_ID_RE, raw.get("id"))
             title = str(raw.get("title") or "").strip()
             if not news_id or not title:
                 continue

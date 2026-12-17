@@ -474,3 +474,19 @@ def test_an_update_before_the_release_keeps_the_newer_cache_and_its_state(
     backend.update()
     assert (backend.install_dir() / ".nadare" / "predownload" / "3.4.0").is_dir()
     assert (backend.install_dir() / ".nadare" / "predownload.json").is_file()
+
+
+@pytest.mark.parametrize("future", ["v4.0", "preview"])
+@pytest.mark.parametrize("exact", [False, True])
+def test_repair_preserves_future_or_unknown_cache(tmp_path, monkeypatch, calls, future, exact):
+    backend = _zzz(tmp_path, monkeypatch, main="3.9")
+    root = backend._predownload_cache_root()
+    (root / future).mkdir(parents=True)
+    backend._write_predownload_state(future, True)
+    assert backend._predownload_cache_for(dd.Plan("test", "3.9")) is None
+    if exact:
+        (root / "3.9").mkdir()
+    backend.update()
+    assert (root / future).is_dir()
+    assert backend._read_predownload_state()["version"] == future
+    assert not (root / "3.9").exists()

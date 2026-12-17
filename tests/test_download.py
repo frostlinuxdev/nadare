@@ -1201,3 +1201,12 @@ def test_size_from_never_mistakes_a_ranged_reply_for_the_object_size(headers, ex
 
     request = download._request("https://example.invalid/x", None)
     assert download._size_from(_FakeOpener(headers), request, "GET", 5) == expected
+
+
+@pytest.mark.parametrize("value", ["bytes 9-5/10", "bytes 0-10/10"])
+def test_ranges_reject_impossible_bounds(value):
+    from nadare.core import directdl
+
+    assert dl._parse_content_range(value) is None
+    assert directdl._parse_content_range(value) is None
+    assert directdl._parse_content_range("bytes 0-9/*") == (0, 9, None)

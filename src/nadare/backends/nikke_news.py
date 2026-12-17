@@ -15,7 +15,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from ..core.news import NewsError, NewsResult, http_post_json, https_on
+from ..core.news import NewsError, NewsResult, http_post_json, https_on, parse_news_id
 
 API = (
     "https://na-community.playerinfinite.com/api/gpts.information_feeds_svr."
@@ -42,13 +42,6 @@ BODY = {
 MAX_ITEMS = 12
 
 _ID_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
-
-
-def _news_id(value: Any) -> str | None:
-    if value is None or isinstance(value, bool):
-        return None
-    text = str(value).strip()
-    return text if _ID_RE.match(text) else None
 
 
 def _published_at(value: Any) -> int:
@@ -85,7 +78,7 @@ def fetch_nikke_news(post_json: Callable[..., Any] | None = None) -> NewsResult:
     for raw in rows:
         if not isinstance(raw, dict):
             continue
-        content_id = _news_id(raw.get("content_id"))
+        content_id = parse_news_id(_ID_RE, raw.get("content_id"))
         title = str(raw.get("title") or "").strip()
         if not content_id or not title:
             continue

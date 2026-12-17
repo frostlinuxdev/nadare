@@ -20,15 +20,15 @@ from PyQt6.QtWidgets import (
     QScrollArea,
 )
 
-from ...core import gamefacts, importmove, location, movelog, prefixguard
+from ...core import gamefacts, importmove, location, movelog, pairedmove, pairedstorage, prefixguard
 from ...core import process as process_core
-from ...core import relink as relink_core
 from ...core import relocate as relocate_core
 from ...core import removal as removal_core
 from ...core.backends import BackendError
 from ...core.backends import create as create_backend
 from ...core.config import Config
-from ..library_picker import resolve_other_folder
+from .. import i18n
+from ..library_picker import SPLIT_PREFIX_CHOICE, resolve_other_folder
 from ..workers import CallTask
 
 
@@ -81,7 +81,10 @@ def remove_original_quietly(config: Config, name: str, old: Path, new: Path) -> 
     crash left behind (round 2, C4); the record goes either way, so a refused one is not
     re-checked on every start.
     """
-    task = CallTask(lambda: relocate_core.remove_original(old, new))
+    if pairedstorage.LAYOUT_KEY in config.profiles.get(name, {}):
+        task = CallTask(lambda: pairedmove.remove_pending_original(config, name, old, new))
+    else:
+        task = CallTask(lambda: relocate_core.remove_original(old, new))
 
     def done(outcome: object) -> None:
         _forget_pending(config, name, old)
@@ -158,14 +161,28 @@ class MoveMixin:
         return button
 
     def _managed_home(self) -> Path | None:
+        from ...core import relink as relink_core
+
         config, name = self._config, self._profile
         data = config.profiles.get(name) if config is not None and name else None
         return relink_core.managed_home(data) if isinstance(data, dict) else None
 
+    def _is_paired(self) -> bool:
+        config, name = self._config, self._profile
+        data = config.profiles.get(name) if config is not None and name else None
+        return isinstance(data, dict) and pairedstorage.is_paired(data)
+
     def _move_label(self) -> str:
+        if self._is_paired():
+            return i18n.tr("Move game or prefix…")
         return "Move game and prefix…" if self._managed_home() else "Move prefix only…"
 
     def _move_tip(self) -> str:
+        if self._is_paired():
+            return i18n.tr(
+                "Move the game files, the Wine prefix, or both to another library. "
+                "Each folder is checked before any original is removed."
+            )
         if self._managed_home():
             return (
                 "Move the game folder and its Wine prefix together into a library folder you "
@@ -206,6 +223,8 @@ class MoveMixin:
 
     def _ask_and_run_move(self, config: Config, name: str) -> bool:
         """Check, ask, then start the move; True once it is running."""
+        from ...core import relink as relink_core
+
         data = config.profiles[name]
         if not location._setting(data, "prefix"):
             where = (
@@ -235,9 +254,24 @@ class MoveMixin:
         except relink_core.RelinkError as exc:
             QMessageBox.warning(self, "Wine prefix", str(exc))
             return False
+        if pairedstorage.is_paired(data):
+            return self._ask_and_move_paired(config, name)
         home = relink_core.managed_home(data)
         if home is not None:
             return self._ask_and_move_home(config, name, home)
+        # Unmanaged direct-* game whose install folder is on a game-files-only drive (NTFS/exFAT):
+        # offer moving the Wine prefix to a Linux drive via pairedmove (#2517 A-14).
+        install_raw = str(location._setting(data, "install_dir") or "")
+        if install_raw and pairedstorage.is_split_eligible(data.get("backend")):
+            install_path = Path(install_raw).expanduser()
+            if (
+                install_path.is_dir()
+                and not install_path.is_symlink()
+                and not relink_core.is_inside(install_path, old)
+                and not relink_core.is_inside(old, install_path)
+                and pairedstorage.is_game_files_only_drive(install_path)
+            ):
+                return self._ask_and_split_prefix(config, name)
         parent = QFileDialog.getExistingDirectory(
             self, "Move the Wine prefix into which folder?", str(old.parent)
         )
@@ -286,13 +320,21 @@ class MoveMixin:
 
     def _ask_and_move_home(self, config: Config, name: str, home: Path) -> bool:
         """Move a game Nadare laid out as ``<library>/Nadare/<Game>`` as one unit."""
+        from ...core import relink as relink_core
+
         data = config.profiles[name]
         title = data.get("title") or name
-        library = self._choose_library(
-            config, f"Move {title} into which library?", str(home.parent.parent)
+        offer_split = pairedstorage.is_split_eligible(data.get("backend"))
+        library = self._choose_move_library(
+            config,
+            f"Move {title} into which library?",
+            str(home.parent.parent),
+            offer_split_prefix=offer_split,
         )
         if not library:
             return False
+        if library == SPLIT_PREFIX_CHOICE:
+            return self._ask_and_split_prefix(config, name)
         # Picking the library's own "Nadare" folder means the library: otherwise the move
         # would make "Nadare/Nadare/<Game>" again (#1293).
         library = str(resolve_other_folder(library))
@@ -321,6 +363,330 @@ class MoveMixin:
         self._run_move(config, name, home, dst, managed=True, install_existed=install_exists)
         return True
 
+    def _choose_paired_move_mode(self, title: str) -> str:
+        """Ask which half (or both) of an already-paired game to move (#2517 A-14)."""
+        from PyQt6.QtWidgets import QInputDialog
+
+        choices = [
+            (i18n.tr("Move Wine prefix to another Linux library"), "prefix"),
+            (i18n.tr("Move game files to another library"), "install"),
+            (i18n.tr("Move both game files and Wine prefix"), "both"),
+        ]
+        labels = [label for label, _mode in choices]
+        picked, ok = QInputDialog.getItem(
+            self,
+            i18n.tr("Move {title}", title=title),
+            i18n.tr("What would you like to move for {title}?", title=title),
+            labels,
+            0,
+            False,
+        )
+        if not ok or not picked:
+            return ""
+        for label, mode in choices:
+            if label == picked:
+                return mode
+        return ""
+
+    def _ask_and_move_paired(self, config: Config, name: str) -> bool:
+        """Route Move on an already-paired game through pairedmove, never legacy relink (#2517)."""
+        data = config.profiles[name]
+        title = str(data.get("title") or name)
+        mode = self._choose_paired_move_mode(title)
+        if not mode:
+            return False
+        if mode == "prefix":
+            return self._ask_and_split_prefix(config, name)
+
+        from ...core import libraries as core_libraries
+        from ...core import relink as relink_core
+
+        install_lib: Path | None = None
+        prefix_lib: Path | None = None
+        prefix_is_default = False
+        if mode in ("install", "both"):
+            chosen_inst = self._choose_move_library(
+                config,
+                i18n.tr("Move {title}'s game files to which library?", title=title),
+                str(Path.home()),
+                offer_split_prefix=False,
+            )
+            if not chosen_inst:
+                return False
+            install_lib = resolve_other_folder(chosen_inst)
+        if mode == "both":
+            chosen_pref = self._choose_prefix_library(
+                config,
+                i18n.tr("Move {title}'s Wine prefix to which Linux library?", title=title),
+                str(Path.home()),
+            )
+            if not chosen_pref:
+                return False
+            chosen_path = Path(chosen_pref).expanduser()
+            prefix_is_default = chosen_path.resolve() == core_libraries.default_root()
+            prefix_lib = chosen_path if prefix_is_default else resolve_other_folder(chosen_pref)
+        try:
+            move = pairedmove.plan(
+                config,
+                name,
+                install_library=install_lib,
+                prefix_library=prefix_lib,
+                keep_install_in_place=(mode == "prefix"),
+                keep_prefix_in_place=(mode == "install"),
+                use_default_for_prefix=prefix_is_default,
+                defer_space_check=True,
+            )
+        except relink_core.RelinkError as exc:
+            QMessageBox.warning(self, i18n.tr("Move game"), str(exc))
+            return False
+        answer = QMessageBox.question(
+            self,
+            i18n.tr("Move {title}?", title=title),
+            i18n.tr(
+                "Game files: {install}\nWine prefix: {prefix}\n\n"
+                "On the same disk this is instant. On another disk Nadare copies the files, "
+                "verifies the copy, saves settings, and only then removes originals it made.",
+                install=str(move.install_path),
+                prefix=str(move.prefix_path),
+            ),
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        self._run_paired_move(config, name, move)
+        return True
+
+    def _ask_and_split_prefix(self, config: Config, name: str) -> bool:
+        """Keep game files in place and move only the Wine prefix to a Linux drive (#2517)."""
+        data = config.profiles[name]
+        title = str(data.get("title") or name)
+        chosen = self._choose_prefix_library(
+            config,
+            i18n.tr("Move {title}'s Wine prefix to which Linux library?", title=title),
+            str(Path.home()),
+        )
+        if not chosen:
+            return False
+        from ...core import libraries as core_libraries
+        from ...core import relink as relink_core
+
+        chosen_path = Path(chosen).expanduser()
+        is_default = chosen_path.resolve() == core_libraries.default_root()
+        target_lib = chosen_path if is_default else resolve_other_folder(chosen)
+        try:
+            move = pairedmove.plan(
+                config,
+                name,
+                prefix_library=target_lib,
+                keep_install_in_place=True,
+                use_default_for_prefix=is_default,
+                defer_space_check=True,
+            )
+        except relink_core.RelinkError as exc:
+            QMessageBox.warning(self, i18n.tr("Move Wine prefix"), str(exc))
+            return False
+        answer = QMessageBox.question(
+            self,
+            i18n.tr("Move the Wine prefix?"),
+            i18n.tr(
+                "Keep game files at {install}\nMove Wine prefix to {prefix}?\n\n"
+                "The game files are not copied or moved. On another disk Nadare copies the "
+                "prefix, verifies the copy, saves settings, and only then removes the old prefix.",
+                install=str(move.install_path),
+                prefix=str(move.prefix_path),
+            ),
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        self._run_paired_move(config, name, move)
+        return True
+
+    def _run_paired_move(
+        self, config: Config, name: str, move: pairedmove.PairedMove
+    ) -> None:
+        """Run ``pairedmove.execute`` off the GUI thread with progress, Cancel, and movelog."""
+        from PyQt6.QtWidgets import QProgressDialog
+
+        from ...core.events import Cancel
+
+        if self._move_running:
+            return
+        self._move_running = True
+        cancel = Cancel()
+        signals = _MoveSignals(self)
+        title = str(config.profiles.get(name, {}).get("title") or name)
+        moving_both = len(move.steps) > 1
+        label = (
+            i18n.tr("Moving game files and Wine prefix…")
+            if moving_both
+            else (
+                i18n.tr("Moving the Wine prefix…")
+                if move.steps[0].role == pairedstorage.ROLE_PREFIX
+                else i18n.tr("Moving the game files…")
+            )
+        )
+        dialog = QProgressDialog(label, i18n.tr("Cancel"), 0, 100, self)
+        dialog.setWindowTitle(i18n.tr("Moving"))
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.canceled.connect(cancel.cancel)
+
+        in_progress: list[int] = []
+        after_progress: list = []
+
+        def outside_progress(handler):
+            def run(*args: object) -> None:
+                if in_progress:
+                    after_progress.append(lambda: handler(*args))
+                else:
+                    handler(*args)
+
+            return run
+
+        def on_progress(done_bytes: object, total_bytes: object) -> None:
+            if sip.isdeleted(dialog):
+                return
+            total = max(int(total_bytes), 1)  # type: ignore[call-overload]
+            in_progress.append(1)
+            try:
+                dialog.setValue(min(99, int(int(done_bytes) * 100 / total)))  # type: ignore[call-overload]
+            finally:
+                in_progress.pop()
+            while not in_progress and after_progress:
+                after_progress.pop(0)()
+
+        signals.progress.connect(on_progress)
+        self._moving = True
+        self.move_button.setEnabled(False)
+
+        first_step = move.steps[0]
+
+        def log_move(how_text: str, outcome: str) -> None:
+            movelog.write(
+                name,
+                title=title,
+                src=first_step.source,
+                dst=first_step.destination,
+                how=how_text,
+                outcome=outcome,
+            )
+
+        def work() -> object:
+            return pairedmove.execute(
+                config,
+                move,
+                cancel=cancel,
+                progress=lambda d, t: signals.progress.emit(d, t),
+            )
+
+        task = CallTask(work)
+        boxes: list = []
+
+        def show_boxes() -> None:
+            def run() -> None:
+                for box in boxes:
+                    box(None if sip.isdeleted(self) else self)
+                boxes.clear()
+
+            if boxes:
+                QTimer.singleShot(0, run)
+
+        def finish() -> bool:
+            self._moving = False
+            self._move_running = False
+            if sip.isdeleted(self):
+                return False
+            dialog.canceled.disconnect(cancel.cancel)
+            signals.progress.disconnect(on_progress)
+            dialog.close()
+            sip.delete(dialog)
+            signals.deleteLater()
+            self.move_button.setEnabled(self._game_idle)
+            return True
+
+        def done(result: object) -> None:
+            try:
+                alive = finish()
+                how_parts: list[str] = []
+                if getattr(result, "renamed_steps", None):
+                    how_parts.append("renamed (same drive)")
+                if getattr(result, "copied_steps", None):
+                    how_parts.append("copied and checked")
+                log_move(", ".join(how_parts), "moved")
+                if not alive:
+                    return
+                if config is self._config and name == self._profile:
+                    self.load(config, name)
+                self.saved.emit(name)
+                kept_originals = getattr(result, "kept_originals", ()) or ()
+                if move.unchanged_role == pairedstorage.ROLE_INSTALL:
+                    said = i18n.tr(
+                        "Moved {title}'s Wine prefix to {prefix}. Game files stayed at {install}.",
+                        title=title,
+                        prefix=str(move.prefix_path),
+                        install=str(move.install_path),
+                    )
+                else:
+                    said = i18n.tr(
+                        "Moved {title}. Game files: {install}\nWine prefix: {prefix}",
+                        title=title,
+                        install=str(move.install_path),
+                        prefix=str(move.prefix_path),
+                    )
+                if kept_originals:
+                    kept_text = ", ".join(str(p) for p in kept_originals)
+                    said += "\n\n" + i18n.tr(
+                        "Original folder kept: {paths}. Delete it yourself when you are ready.",
+                        paths=kept_text,
+                    )
+                boxes.append(lambda parent: parent is not None and self._confirm_moved(said))
+            finally:
+                show_boxes()
+
+        def failed(message: str) -> None:
+            prof = config.profiles.get(name) if isinstance(config.profiles, dict) else None
+            journal_left = isinstance(prof, dict) and pairedmove.JOURNAL_KEY in prof
+            dst_left = any(step.destination.exists() for step in move.steps)
+            clean_rollback = not journal_left and not dst_left
+            log_move(
+                "",
+                (
+                    "cancelled; nothing was changed"
+                    if cancel.cancelled and clean_rollback
+                    else (
+                        "cancelled; recovery record kept"
+                        if cancel.cancelled and journal_left
+                        else f"not moved: {message}"
+                    )
+                ),
+            )
+            if not finish():
+                return
+            if cancel.cancelled and clean_rollback:
+                self.note.setText(i18n.tr("Move cancelled; nothing was changed."))
+                return
+            if clean_rollback:
+                body = i18n.tr("{message}\n\nNothing was changed.", message=message)
+            elif journal_left:
+                body = i18n.tr(
+                    "{message}\n\nSome folders could not be put back automatically. "
+                    "Nadare kept a recovery record and will finish cleanup when you restart.",
+                    message=message,
+                )
+            else:
+                body = i18n.tr(
+                    "{message}\n\nCheck both locations before trying again.", message=message
+                )
+            boxes.append(
+                lambda parent: QMessageBox.warning(parent, i18n.tr("Move game"), body)
+            )
+            show_boxes()
+
+        task.signals.done.connect(outside_progress(done))
+        task.signals.failed.connect(outside_progress(failed))
+        QThreadPool.globalInstance().start(task)
+
     def _run_move(
         self,
         config: Config,
@@ -334,6 +700,7 @@ class MoveMixin:
     ) -> None:
         from PyQt6.QtWidgets import QProgressDialog
 
+        from ...core import relink as relink_core
         from ...core.events import Cancel
 
         if self._move_running:

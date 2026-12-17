@@ -153,6 +153,7 @@ def refused(
         name or "(unknown)",
         code_part,
         _sanitize_for_log(message),
+        extra={"profile": name} if name else None,
     )
     if has_terminal():
         return
@@ -217,8 +218,14 @@ def notice_not_accepted(command: str, config: _HasProfiles, name: str | None, no
 def log_start(args: Any, version: str) -> None:
     """Record a ``nadare launch`` in nadare.log: shortcut launches have no terminal (#2283)."""
     if getattr(args, "command", "") == "launch":
-        name = getattr(args, "profile", None) or "(default)"
-        log.info("launch start for %s (nadare %s)", name, version)
+        raw_name = getattr(args, "profile", None)
+        name = raw_name or "(default)"
+        log.info(
+            "launch start for %s (nadare %s)",
+            name,
+            version,
+            extra={"profile": raw_name} if raw_name else None,
+        )
 
 
 def cli_error(args: Any, message: str, code: int) -> int:
@@ -341,9 +348,10 @@ def _direct_update_needed(backend: Any, name: str) -> str | None:
     if not gamefacts.update_available(status):
         return
     installed = str(status.version or (status.data or {}).get("version") or "")
-    if (status.data or {}).get("pending_quality"):
-        # WuWa sets update_available for a switched resource tier even when the game version
-        # itself is current; only block when a newer game version is actually published (#2282).
+    data = status.data or {}
+    if data.get("pending_quality") or data.get("pending_voice_packs"):
+        # A switched WuWa tier or missing NTE voice packs (#2373) set update_available while
+        # the game version is current; only block when a newer version is published (#2282).
         published = str(latest_record["version"])
         if (
             not installed

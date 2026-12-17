@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass, field
+from functools import cached_property
 
 from ...core import autoupdate, gamefacts
 from ...core import backends as core_backends
@@ -18,35 +20,41 @@ from ...core import backends as core_backends
 log = logging.getLogger("nadare.gui.main_window")
 
 
+@dataclass
+class _AutomaticDownloads:
+    """Per-window update ownership, pause and retry state (#2322)."""
+
+    updating: set[str] = field(default_factory=set)
+    paused: set[str] = field(default_factory=set)
+    held_until: dict[str, float] = field(default_factory=dict)
+    predownloading: set[str] = field(default_factory=set)
+    predownload_paused: set[str] = field(default_factory=set)
+
+
 class AutoUpdateMixin:
     """Mixin for :class:`MainWindow`; see the module text."""
 
+    @cached_property
+    def _automatic(self) -> _AutomaticDownloads:
+        return _AutomaticDownloads()
+
     def _auto_updating(self) -> set[str]:
         """Profiles whose running (or paused-for-play) update was started automatically."""
-        found = self.__dict__.get("_auto_update_profiles")
-        if found is None:
-            found = self.__dict__["_auto_update_profiles"] = set()
-        return found
+        return self._automatic.updating
 
     def _auto_paused(self) -> set[str]:
         """Automatic updates paused because a game started."""
-        found = self.__dict__.get("_auto_update_paused")
-        if found is None:
-            found = self.__dict__["_auto_update_paused"] = set()
-        return found
+        return self._automatic.paused
 
     def _auto_update_held_until(self) -> dict[str, float]:
         """When each profile may start an automatic update again, after one failed or stopped."""
-        found = self.__dict__.get("_auto_update_holds")
-        if found is None:
-            found = self.__dict__["_auto_update_holds"] = {}
-        return found
+        return self._automatic.held_until
 
     def _auto_predownloading(self) -> set[str]:
-        return self.__dict__.setdefault("_automatic_predownloads", set())
+        return self._automatic.predownloading
 
     def _auto_predownload_paused(self) -> set[str]:
-        return self.__dict__.setdefault("_predownloads_paused_for_play", set())
+        return self._automatic.predownload_paused
 
     def _auto_exiting(self) -> bool:
         return any(

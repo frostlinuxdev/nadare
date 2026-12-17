@@ -38,6 +38,20 @@ def _shown_page(qapp) -> StorePage:
     return page
 
 
+def test_unavailable_check_waits_until_the_store_is_shown(monkeypatch, qapp):
+    """Importing every backend to find missing ones is not start-up work (b28 perf)."""
+    calls = []
+    monkeypatch.setattr(backends, "unavailable", lambda: calls.append(1) or [])
+    page = StorePage()
+    try:
+        assert calls == []
+        page.show()
+        qapp.processEvents()
+        assert calls
+    finally:
+        page.close()
+
+
 def test_missing_backends_show_one_banner_with_their_titles(monkeypatch, qapp, caplog):
     monkeypatch.setattr(backends, "unavailable", lambda: ["arknights-yostar", "stellasora-yostar"])
     with caplog.at_level(logging.WARNING, logger="nadare.gui.store"):

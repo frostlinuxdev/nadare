@@ -46,14 +46,13 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import stat
 import threading
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from ..core import (
+    atomicfile,
     directdl,
     graphics,
     mangohud,
@@ -61,6 +60,7 @@ from ..core import (
     yostar,
 )
 from ..core.backends import (
+    LAUNCH_PREFIX,
     PREFIX_HELP,
     BackendError,
     BackendNotInstalled,
@@ -177,6 +177,7 @@ class ArknightsBackend(DirectBackend):
             advanced=True,
         ),
         Option("launch_args", "Launch arguments", "args"),
+        LAUNCH_PREFIX,
         Option(
             "secure_mode",
             "Sandbox",
@@ -312,21 +313,11 @@ class ArknightsBackend(DirectBackend):
         removal itself takes only regular files reached without a link.
         """
         try:
-            fd = os.open(self._manifest_files_path(), os.O_RDONLY | os.O_NOFOLLOW)
-        except OSError:
-            return set()
-        try:
-            with os.fdopen(fd, "rb") as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    return set()
-                raw = handle.read(_MANIFEST_FILES_LIMIT + 1)
-        except OSError:
-            return set()
-        if len(raw) > _MANIFEST_FILES_LIMIT:
-            return set()
-        try:
+            raw = atomicfile.read_regular_bytes(
+                self._manifest_files_path(), max_bytes=_MANIFEST_FILES_LIMIT
+            )
             payload = json.loads(raw)
-        except (TypeError, ValueError):
+        except (OSError, TypeError, ValueError):
             return set()
         if not isinstance(payload, dict) or payload.get("game") != self.game_tag:
             return set()
@@ -375,15 +366,9 @@ class ArknightsBackend(DirectBackend):
         # Read before the sync records the new version: an unfinished removal belongs to it.
         recorded = self._read_manifest_files()
         owed = self._read_leftover_state()
-        # A marker already there (an interrupted earlier run) must stay until a sync completes.
-        was_marked = marker.exists() or marker.is_symlink()
-        # An update cancelled before it replaced a file leaves the complete install usable.
-        record = self._read_version_file()
-        was_complete = not was_marked and record is not None
-        trusted = self._trusted_installed_files(was_complete, record)
-        trust_kw: dict[str, Any] = {"trusted": trusted} if trusted else {}
+        workers = _clamp_workers(workers)
+        was_marked, was_complete, trust_kw, _ = self._prepare_sync(plan, workers)
         changed = threading.Event()
-        self._write_install_marker()
         self.ctx.emit(Event("step", f"{self.display_name}: syncing {plan.version} directly"))
         try:
             summary = directdl.sync(
@@ -391,7 +376,7 @@ class ArknightsBackend(DirectBackend):
                 self.install_dir(),
                 emit=self.ctx.emit,
                 cancel=self.ctx.cancel,
-                workers=_clamp_workers(workers),
+                workers=workers,
                 **trust_kw,
                 changed=changed,
             )

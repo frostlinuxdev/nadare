@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import os
 import re
 import shutil
@@ -26,6 +27,7 @@ from typing import Any, NamedTuple
 from . import (
     backends,
     folderproof,
+    fstype,
     gamefacts,
     libraries,
     location,
@@ -277,9 +279,40 @@ def _explained_rmdir_failure(
     return any(path in stuck.parents for stuck, _exc in failed)
 
 
+#: File systems a Windows drive shows up as (ntfs-3g mounts are FUSE ``fuseblk``).
+_WINDOWS_FS = frozenset({"fuseblk", "ntfs", "ntfs3", "exfat", "vfat", "msdos", "fat"})
+#: What the NTFS/exFAT drivers answer for a dirty volume or a damaged entry (#2517).
+_DAMAGED_ERRNOS = frozenset({errno.EINVAL, errno.EIO})
+WINDOWS_DRIVE_ADVICE = (
+    "This is a Windows drive and it refused the delete, which usually means it needs a "
+    "check: in Windows run chkdsk on it (chkdsk X: /f) and turn off Fast Startup, then "
+    "press Uninstall again."
+)
+
+
+def _windows_drive_advice(path: Path, exc: OSError) -> str:
+    """The disk-check advice when a Windows drive refused a delete as damaged, else ``""``."""
+    if exc.errno not in _DAMAGED_ERRNOS:
+        return ""
+    try:
+        kind = fstype.fs_type(path)
+    except OSError:
+        return ""
+    return WINDOWS_DRIVE_ADVICE if kind in _WINDOWS_FS else ""
+
+
+def removal_failure_text(key: str, exc: OSError, path: Path) -> str:
+    """The warning for a tree an Uninstall could not delete, with advice where it helps."""
+    advice = _windows_drive_advice(path, exc)
+    text = f"could not remove {key}: {exc}"
+    return f"{text}. {advice}" if advice else text
+
+
 def _leftover_warning(path: Path, exc: OSError) -> str:
     """A plain-language warning for a folder that is still there after a deletion."""
-    return f"{path} could not be removed ({exc.strerror or exc}); remove it by hand"
+    text = f"{path} could not be removed ({exc.strerror or exc}); remove it by hand"
+    advice = _windows_drive_advice(path, exc)
+    return f"{text}. {advice}" if advice else text
 
 
 def _rmtree_contents(
@@ -408,7 +441,7 @@ def _is_mount_fd(fd: int, parent_fd: int, mounts: _Mounts) -> bool:
 
 
 def _remove_fd_tree(
-    root: Path, root_fd: int, mounts: _Mounts
+    root: Path, root_fd: int, mounts: _Mounts, *, keep_move_marker: bool = False
 ) -> tuple[list[Path], list[tuple[Path, OSError]]]:
     """Delete every entry below an open folder, opening each name afresh.
 
@@ -438,6 +471,8 @@ def _remove_fd_tree(
             failed.append((path, exc))
             continue
         for entry in entries:
+            if keep_move_marker and fd == root_fd and entry.name == folderproof.marker_name("move"):
+                continue  # #2517 Recovery still needs this proof if any child survives.
             child = path / entry.name
             try:
                 mode = entry.stat(follow_symlinks=False).st_mode
@@ -480,7 +515,7 @@ class PinnedTree:
         """A stable path to the opened folder, safe to measure after a path swap."""
         return Path(f"/proc/self/fd/{self._fd}")
 
-    def delete(self) -> _RmTreeResult:
+    def delete(self, *, keep_move_marker: bool = False) -> _RmTreeResult:
         """Delete the opened folder's contents and then the folder itself."""
         points = _mountinfo_points()
         if points is None:
@@ -499,8 +534,14 @@ class PinnedTree:
         mounts = _Mounts(os.fstat(self._fd).st_dev, points)
         if _is_mount_fd(self._fd, self._parent_fd, mounts):
             return _RmTreeResult([self.root], [])
-        kept, failed = _remove_fd_tree(self.root, self._fd, mounts)
+        kept, failed = _remove_fd_tree(
+            self.root, self._fd, mounts, keep_move_marker=keep_move_marker
+        )
+        if keep_move_marker and (kept or failed):
+            return _RmTreeResult(kept, failed)
         try:
+            if keep_move_marker:
+                os.unlink(folderproof.marker_name("move"), dir_fd=self._fd)
             os.rmdir(self.root.name, dir_fd=self._parent_fd)
         except OSError as exc:
             if not _explained_rmdir_failure(self.root, [], kept, failed):
@@ -741,6 +782,30 @@ def _outside_game_folder(config, name: str, path: Path) -> str:
     """
     from . import gamefolders
 
+    try:
+        paired = gamefolders.paired_placement(config, name)
+    except Exception:  # noqa: BLE001 - an unknown layout means "keep it"
+        return "its game folder could not be worked out, so it is kept"
+    if paired is not None:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return "it could not be resolved, so it is kept"
+        allowed_roots: list[Path] = []
+        if paired.install_owned:
+            allowed_roots.append(paired.install_folder.resolve())
+        if paired.prefix_owned:
+            allowed_roots.append(paired.prefix_folder.resolve())
+        if any(resolved == root or root in resolved.parents for root in allowed_roots):
+            return ""
+        from . import relink
+
+        if relink.moved_by_nadare(config.profiles.get(name) or {}, path):
+            return ""
+        return (
+            "it is outside the game's own folder, so it is kept (remove it yourself if you want "
+            "it gone)"
+        )
     dirs = (config.profiles.get(name) or {}).get("owned_dirs")
     if not isinstance(dirs, list) or not dirs:
         # Older profiles never recorded their game folder (a launcher game's prefix may be the
@@ -909,6 +974,20 @@ def _wrapper_folders(
     A profile older Nadare made recorded no ``owned_dirs``; its owned ``prefix`` and ``install``
     folders still sit in ``<library>/Nadare/<Game>``, which is tidied the same way once empty.
     """
+    from . import pairedstorage
+
+    paired = pairedstorage.active_layout(profile)
+    if paired is not None:
+        kept_paired: list[str] = []
+        for half in paired.halves():
+            if not half.owned or half.folder is None:
+                continue
+            if name is not None and _claimed_by_another(half.folder, name, others or {}):
+                continue
+            text = str(half.folder)
+            if text not in kept_paired:
+                kept_paired.append(text)
+        return kept_paired
     dirs = profile.get("owned_dirs")
     if isinstance(dirs, list) and dirs:
         # Only the game's own wrapper counts (#622): a folder Nadare recorded for this game
@@ -1303,7 +1382,7 @@ def _remove_locked(
         except FileNotFoundError:
             done.append(tree.path)
         except OSError as exc:
-            result.warnings.append(f"could not remove {tree.key}: {exc}")
+            result.warnings.append(removal_failure_text(tree.key, exc, tree.path))
             keep_profile = True
 
     # 4b. Old rebuild backups, when asked. Settings deletes them through the same helper,

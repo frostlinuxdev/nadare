@@ -25,7 +25,6 @@ from ....core import (
     protoncmd,
     runlock,
     sandbox,
-    vcredist,
 )
 from ....core import runners as core_runners
 from ....core.backends import (
@@ -33,6 +32,7 @@ from ....core.backends import (
     BackendNotInstalled,
 )
 from ....core.events import Event
+from ... import wine
 from ...wine import ProcessQuery, scan_pids, stop_elsewhere, stop_runner_wineserver
 from .shared import (
     UPDATE_MODULE,
@@ -54,7 +54,7 @@ _RESULT = re.compile(r"RESULT\s+([a-z-]+)")
 #: (-SIGTERM, 128+SIGTERM, and the 256-15 wrap umu/proton produce; likewise SIGINT).
 _STOPPED_EXIT_CODES = frozenset({-15, 143, 241, -2, 130, 254})
 
-#: Play refuses with this when WebView2 is missing or half installed (no download at Play).
+#: Advice when Play could not restore a broken WebView2 installation.
 WEBVIEW2_MISSING_AT_PLAY = (
     "Microsoft WebView2 (needed for sign-in) is missing or broken in this game's prefix. "
     "Press Repair files to put it back."
@@ -401,27 +401,42 @@ class LaunchingMixin:
         saved, unreadable = self._load_credential_checked()
         return not saved and not unreadable
 
+    def _repair_play_components(self, sandboxed: bool) -> None:
+        # These installers use _run_in_prefix, including the game's Sandbox when enabled.
+        # Finish them before minting a short-lived session.
+        self.ctx.cancel.raise_if_cancelled()
+        if not self._webview2_installed():
+            self.ctx.emit(Event("step", "Repairing Microsoft WebView2…"))
+            try:
+                self._ensure_webview2()
+            except (BackendError, OSError) as exc:
+                self.ctx.cancel.raise_if_cancelled()
+                raise BackendError(WEBVIEW2_MISSING_AT_PLAY) from exc
+            self.ctx.cancel.raise_if_cancelled()
+            if not self._webview2_installed():
+                raise BackendError(WEBVIEW2_MISSING_AT_PLAY)
+        if sandboxed and not self._vcredist_installed():
+            self.ctx.emit(Event("step", "Repairing the Microsoft Visual C++ runtime…"))
+            self._ensure_vcredist()  # best effort, including when the installer was skipped
+            self.ctx.cancel.raise_if_cancelled()
+            if not self._vcredist_installed():
+                raise BackendError(
+                    "Microsoft Visual C++ runtime is missing or broken in this game's prefix. "
+                    "Press Repair files to put it back."
+                )
+
     def _launch(self) -> int:
         if not self.installed():
             raise BackendNotInstalled("the game is not installed", 1)
         # The run lock this launch holds itself would look like another instance.
         if self._game_running():
             self._fail("launch", 8)
-        # Without WebView2 the game shows only its own "run through the launcher" error.
-        # A file + registry read (no Wine, no download): Repair files puts it back.
-        if not self._webview2_installed():
-            raise BackendError(WEBVIEW2_MISSING_AT_PLAY, 1)
-        # Opt-in for CZN (#1556): False unless the profile switched the Sandbox on.
-        sandboxed = self.secure_mode_enabled()
-        if sandboxed and not vcredist.installed(self.prefix()):
-            raise BackendError(
-                "Microsoft Visual C++ runtime is missing or broken in this game's prefix. "
-                "Press Repair files to put it back."
-            )
         # No login at all: say so before the updater downloads anything (#2282).
         if self._no_login_possible():
             self._cleanup_stale_session()  # as the refusal after the update did
             self._raise_login_required()
+        sandboxed = self.secure_mode_enabled()
+        self._repair_play_components(sandboxed)
         if os.environ.get("CZN_SKIP_UPDATE") != "1":
             # The lock this launch holds is handed on: the updater must not take it for
             # another window's game (#2102).
@@ -457,8 +472,7 @@ class LaunchingMixin:
         session = self._session()
         try:
             stub = self._ensure_stub()
-            # Prefix installers run during Install/Repair. Starting one here would leave
-            # a second wineserver outside the game's private /tmp and PID namespace.
+            # Unsandboxed Play keeps its usual best-effort runtime check.
             if not sandboxed:
                 self._ensure_vcredist()
             log = self._stub_log(sandboxed=sandboxed)
@@ -495,6 +509,7 @@ class LaunchingMixin:
             # files read only, never the folder that holds other profiles' secrets. The stub
             # starts the game and WebView2, so one wrapper covers every Play-time process.
             full, env = self._secure_wrap(full, env, read_only=[stub, session])
+            full = wine.wrap_launch(full, env, **wine.launch_options(self.ctx.profile))
             cwd = self.game_dir() if self.game_dir().is_dir() else self.prefix()
             _renderer, note = graphics.effective_renderer(self.ctx.profile)
             if note:

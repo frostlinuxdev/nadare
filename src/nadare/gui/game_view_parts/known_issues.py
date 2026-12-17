@@ -48,7 +48,23 @@ class KnownIssueRow(QFrame):
         self.text_label = QLabel(item.text)
         self.text_label.setTextFormat(Qt.TextFormat.PlainText)
         self.text_label.setWordWrap(True)
-        layout.addWidget(self.text_label, 1)
+        # The release that fixes it, under the text (``fixed_in``).
+        self.fixed_label = QLabel(
+            tr("Fixed in Nadare v{version}", version=item.fixed_in) if item.fixed_in else ""
+        )
+        self.fixed_label.setObjectName("Muted")
+        self.fixed_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.fixed_label.setVisible(bool(item.fixed_in))
+        text_column = QVBoxLayout()
+        text_column.setContentsMargins(0, 0, 0, 0)
+        text_column.setSpacing(2)
+        text_column.addWidget(self.text_label)
+        text_column.addWidget(self.fixed_label)
+        layout.addLayout(text_column, 1)
+        # Shown once the update check has found a release that fixes it.
+        self.update_button = QPushButton(tr("Update Nadare"))
+        self.update_button.setVisible(False)
+        layout.addWidget(self.update_button, 0, Qt.AlignmentFlag.AlignTop)
         self.link_button = QPushButton(tr("Learn more"))
         self.link_button.setObjectName("GhostButton")
         self.link_button.setVisible(bool(item.link))
@@ -60,6 +76,7 @@ class KnownIssuesMixin:
 
     def _build_known_issues(self) -> QFrame:
         self._known_issues: list[notices.Notice] = []
+        self._update_offer: str | None = None
         self.known_issue_rows: list[KnownIssueRow] = []
         self.known_issues_frame = QFrame()
         self.known_issues_frame.setObjectName("NewsSection")
@@ -78,6 +95,12 @@ class KnownIssuesMixin:
         self._known_issues = list(items or [])
         self._render_known_issues()
 
+    def set_update_offer(self, version: str | None) -> None:
+        """The release the update check found (``None``: none, or updates are not Nadare's)."""
+        self._update_offer = version or None
+        for row in self.known_issue_rows:
+            row.update_button.setVisible(notices.update_fixes(row.notice, self._update_offer))
+
     def _render_known_issues(self) -> None:
         for row in self.known_issue_rows:
             self._known_issues_layout.removeWidget(row)
@@ -92,6 +115,8 @@ class KnownIssuesMixin:
             if link:
                 # Opened through the page's opener, which only takes http(s) (as the banner).
                 row.link_button.clicked.connect(lambda _=False, url=link: self._open_external(url))
+            row.update_button.setVisible(notices.update_fixes(item, self._update_offer))
+            row.update_button.clicked.connect(lambda _=False: self.update_requested.emit())
             self._known_issues_layout.addWidget(row)
             self.known_issue_rows.append(row)
         self.known_issues_frame.setVisible(bool(self.known_issue_rows))

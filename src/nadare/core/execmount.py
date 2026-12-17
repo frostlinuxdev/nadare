@@ -36,9 +36,7 @@ def noexec_mount(path: str | os.PathLike[str]) -> str | None:
 def message(mount: str) -> str:
     return (
         f"Games can't run from {mount}: that drive is mounted with noexec, which stops "
-        "programs starting from it. In the drive's /etc/fstab line remove noexec, or put "
-        "exec after user or users (those turn noexec on), remount the drive, and try again. "
-        "Or choose a folder on another drive."
+        "programs starting from it. Choose a folder on another drive."
     )
 
 

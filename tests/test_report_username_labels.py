@@ -50,21 +50,21 @@ def test_a_username_that_is_a_label_keeps_the_label(tmp_path, username, label):
 
 
 def test_the_username_is_still_removed_from_values(tmp_path):
-    text = _report(tmp_path, "runner", {"title": "runner's game", "args": "--who runner"})
+    text = _report(tmp_path, "kestrel", {"title": "kestrel's game", "args": "--who kestrel"})
     title = next(line for line in text.splitlines() if line.startswith("Title: "))
-    assert "runner" not in title.lower()
+    assert "kestrel" not in title.lower()
     assert "USER" in title
 
 
 def test_a_log_line_that_starts_with_the_username_is_still_redacted():
     out = report.redact(
-        "Runner: GE\nrunner: hello from runner\n",
-        username="runner",
-        home="/home/runner",
+        "Kestrel: GE\nkestrel: hello from kestrel\n",
+        username="kestrel",
+        home="/home/kestrel",
         hostname="h",
-        labels=("Runner",),
+        labels=("Kestrel",),
     )
-    assert out.splitlines() == ["Runner: GE", "USER: hello from USER"]
+    assert out.splitlines() == ["Kestrel: GE", "USER: hello from USER"]
 
 
 def test_the_suite_runs_under_a_neutral_username():

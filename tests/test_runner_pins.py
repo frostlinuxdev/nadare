@@ -68,3 +68,18 @@ def test_no_token_means_no_authorization_header(monkeypatch):
     monkeypatch.setattr(runners.download, "fetch_json", fetch)
     runners._release(runners.RUNNERS["dwproton"], None)
     assert "Authorization" not in seen[0]
+
+
+def test_documented_dwproton_matches_builtin_release():
+    import json
+    from pathlib import Path
+
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    spec = core_runners.RUNNERS["dwproton"]
+    guide = (docs / "RUNNER-INDEX.md").read_text()
+    entry = json.loads(guide.split("```json", 1)[1].split("```", 1)[0])["runners"]["dwproton"]
+    assert entry["tag"] == spec.tested[0]
+    assert (entry["file"], entry["size"]) == spec.pinned_asset
+    assert f"DW-Proton {entry['tag'].removeprefix('dwproton-')}" in (
+        docs / "SOURCE-INSTALL.md"
+    ).read_text()

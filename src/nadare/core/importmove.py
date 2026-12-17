@@ -304,6 +304,7 @@ def plan(config, name: str, library: str | Path) -> ImportMove:
     recovered = _recover_move(config, name, library)
     if recovered is not None:
         return recovered
+    relink.check_move_storage(profile)
     relink.check_library_target(library)
     relink.check_place(library, library=True)
     root = relink._absolute(library)

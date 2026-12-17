@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""CZN Play refuses when WebView2 is missing or broken, and points to Repair files.
-
-Without WebView2 the game shows only its own "run the game through the launcher" error.
-Play checks the files and the registry entry (no Wine, no download) and stops before
-the update check and before a game token is minted.
-"""
+"""CZN repairs broken sign-in components before the update and session request."""
 
 from __future__ import annotations
 
@@ -15,6 +10,7 @@ from _backend_helpers import make_context
 
 from nadare.backends.czn.backend import CznBackend
 from nadare.core.backends import BackendError
+from nadare.core.events import Cancelled
 
 _APP = "drive_c/Program Files (x86)/Microsoft/EdgeWebView/Application"
 _KEY = (
@@ -58,40 +54,48 @@ def play(tmp_path, monkeypatch):
     return backend, seen
 
 
-def _refused(backend: CznBackend, seen: list[str]) -> str:
-    with pytest.raises(BackendError) as info:
+@pytest.mark.parametrize("broken", ["missing", "unregistered", "no_files", "wrong_version"])
+def test_play_repairs_webview2_before_launch(play, monkeypatch, broken):
+    backend, seen = play
+    if broken in {"unregistered", "wrong_version"}:
+        _files(backend.prefix(), "150.0.0.1")
+    if broken in {"no_files", "wrong_version"}:
+        _register(backend.prefix())
+
+    def repair():
+        seen.append("repair")
+        _files(backend.prefix())
+        _register(backend.prefix())
+
+    events = []
+    backend.ctx.emit = events.append
+    monkeypatch.setattr(backend, "_ensure_webview2", repair)
+    assert backend.launch() == 0
+    assert seen == ["repair", "update", "mint", "game"]
+    assert any(e.kind == "step" and "WebView2" in e.message for e in events)
+
+
+@pytest.mark.parametrize("raises", [True, False])
+def test_failed_webview2_repair_stops_before_update_and_sign_in(play, monkeypatch, raises):
+    backend, seen = play
+
+    def repair():
+        seen.append("repair")
+        if raises:
+            raise BackendError("offline")
+
+    monkeypatch.setattr(backend, "_ensure_webview2", repair)
+    with pytest.raises(BackendError, match="WebView2.*Repair files"):
         backend.launch()
-    message = info.value.message
-    assert "WebView2" in message
-    assert "Repair files" in message
-    # Stopped before anything slow or sensitive: no update check, no token, no download.
+    assert seen == ["repair"]
+
+
+def test_cancel_during_webview2_repair_stops_play(play, monkeypatch):
+    backend, seen = play
+    monkeypatch.setattr(backend, "_ensure_webview2", backend.ctx.cancel.cancel)
+    with pytest.raises(Cancelled):
+        backend.launch()
     assert seen == []
-    return message
-
-
-def test_play_refuses_when_webview2_is_not_in_the_prefix(play):
-    backend, seen = play
-    _refused(backend, seen)
-
-
-def test_play_refuses_when_the_files_are_there_but_not_registered(play):
-    """A half-finished install leaves the exe without the registry entry (kill tests)."""
-    backend, seen = play
-    _files(backend.prefix())
-    _refused(backend, seen)
-
-
-def test_play_refuses_when_registered_but_the_files_are_gone(play):
-    backend, seen = play
-    _register(backend.prefix())
-    _refused(backend, seen)
-
-
-def test_play_refuses_when_the_registered_version_folder_is_missing(play):
-    backend, seen = play
-    _files(backend.prefix(), "150.0.0.1")
-    _register(backend.prefix(), "155.0.4283.45")
-    _refused(backend, seen)
 
 
 def test_play_starts_the_game_when_webview2_is_installed_and_registered(play):

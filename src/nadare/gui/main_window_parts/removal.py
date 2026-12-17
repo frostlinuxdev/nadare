@@ -14,18 +14,23 @@ import textwrap
 from PyQt6 import sip
 from PyQt6.QtCore import (
     QThreadPool,
+    QUrl,
 )
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialogButtonBox,
     QGridLayout,
+    QLabel,
     QMessageBox,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from ...core import (
     backends,
+    diskspace,
     paths,
     process,
     shortcuts,
@@ -91,9 +96,14 @@ class RemovalMixin:
         snap_status = (
             self._snapshot(profile).get("status") if hasattr(self, "_snapshot") else None
         )
+        snap_data = getattr(snap_status, "data", None)
+        storage_reason = (
+            snap_data.get("storage_reason") if isinstance(snap_data, dict) else None
+        )
         storage_missing = bool(
-            isinstance(getattr(snap_status, "data", None), dict)
-            and snap_status.data.get("storage_missing") is True
+            isinstance(snap_data, dict)
+            and snap_data.get("storage_missing") is True
+            and storage_reason == "missing_folder"
         )
         if storage_missing:
             missing_note = tr(
@@ -110,6 +120,7 @@ class RemovalMixin:
             f"{data_dir}\n"
             "(game files are only deleted if you tick them below)"
         )
+        delete_data.setToolTip(str(data_dir))
         box.setCheckBox(delete_data)
         # Optional: the game's own install folder / Wine prefix, each opt-in and
         # refused (shown disabled with the reason) when it is not safe to delete.
@@ -131,7 +142,12 @@ class RemovalMixin:
                 name = "old prefix backup"
             label = f"Also delete the {name or tree.key}\n{tree.path}"
             check = QCheckBox(label)
-            if not tree.safe:
+            unowned = not tree.safe and tree.reason == removal._NOT_CREATED
+            if unowned:
+                check.setEnabled(False)
+                check.setText(f"{name or tree.key}\n{tree.path}")
+                check.setToolTip(str(tree.path))
+            elif not tree.safe:
                 why = _removal_reason_text(tree.reason)
                 check.setEnabled(False)
                 check.setToolTip(f"Not deleted: {why}")
@@ -141,6 +157,21 @@ class RemovalMixin:
                 check.setChecked(True)
             tree_boxes[tree.key] = check
             extra_layout.addWidget(check)
+            if unowned:
+                reason = tr("Nadare keeps this folder because it has no record of creating it.")
+                size = QLabel(reason)
+                size.setWordWrap(True)
+                extra_layout.addWidget(size)
+                open_button = QPushButton(tr("Open folder"))
+                url = QUrl.fromLocalFile(str(tree.path))
+                open_button.clicked.connect(lambda _, u=url: QDesktopServices.openUrl(u))
+                extra_layout.addWidget(open_button)
+                task = CallTask(lambda path=tree.path: diskspace.tree_bytes(path))
+                task.signals.done.connect(
+                    lambda n, label=size, reason=reason: None if sip.isdeleted(label) else
+                    label.setText(f"{reason}  ≈ {diskspace.human_size(n)}")
+                )
+                QThreadPool.globalInstance().start(task)
         if tree_boxes:
             layout = box.layout()
             buttons = box.findChild(QDialogButtonBox)
@@ -194,7 +225,7 @@ class RemovalMixin:
                 profile,
                 delete_data.isChecked(),
                 chosen,
-                allow_missing_storage=storage_missing,
+                allow_missing_storage=storage_missing and not chosen,
             )
         finally:
             # Parented to the window, the box would otherwise stay alive (hidden) after the

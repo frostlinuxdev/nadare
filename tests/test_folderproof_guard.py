@@ -23,6 +23,18 @@ IN_PROCESS = "compared within one running operation, never kept across a restart
 
 #: ``(file under src/, enclosing function)`` -> why an inode number is fine there.
 ALLOWED: dict[tuple[str, str], str] = {
+    ("nadare/core/pairedmove.py", "plan"): (
+        "#2517: " + IN_PROCESS + " (the confirmed Move must still see the same folders and drives)"
+    ),
+    ("nadare/core/pairedmove.py", "begin_journal"): (
+        "#2517: " + IN_PROCESS + " (compared with plan's identities, never written to the journal)"
+    ),
+    ("nadare/core/endfield_storage.py", "snapshot"): (
+        "#2466: prefix numbers are advisory log output only, never used to adopt or delete a folder"
+    ),
+    ("nadare/core/endfield_storage.py", "snapshot.visit"): (
+        IN_PROCESS + " (count file changes during Play, metadata only)"
+    ),
     ("nadare/core/sources/silverpalace_rhi.py", "_stamp"): (
         "#2440: compared within one Engine.ini edit (milliseconds, same process) to see "
         "whether the game saved the file meanwhile; never kept across a restart"
@@ -59,8 +71,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("nadare/core/safetycheck.py", "open"): IN_PROCESS + " (descriptor walk)",
     ("nadare/core/safetycheck.py", "_entries.walk"): IN_PROCESS + " (descriptor walk)",
     ("nadare/core/logging.py", "_reopen_if_rotated"): "only decides to reopen a log file",
-    ("nadare/gui/logs_dialog.py", "_load_selected"): "only decides to reload a log view",
-    ("nadare/gui/logs_dialog.py", "_tick"): "only decides to reload a log view",
+    ("nadare/gui/logs_dialog.py", "_scan_signatures"): "only decides to reload a log view",
     ("nadare/backends/czn/update.py", "plan"): (
         "a hash cache key with size, mtime_ns and ctime_ns: a wrong hit only skips a "
         "re-hash, and the file is still checked before use; deletes nothing"

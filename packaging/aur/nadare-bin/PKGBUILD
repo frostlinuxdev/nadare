@@ -3,25 +3,55 @@
 #
 # Repackages the upstream AppImage: it is unpacked into /opt/nadare (no FUSE or
 # noexec-/tmp dependency at run time) and /usr/bin/nadare points at it.
-# pacman owns updates for this package; the wrapper tells Nadare not to offer a
-# manual release download.
+# Show release notices with instructions to rebuild the local package.
 pkgname=nadare-bin
 _pkgname=nadare
-pkgver=0.1.0b8
+pkgver=0.1.0b40
 pkgrel=1
 pkgdesc='Open-source Linux launcher for anime gacha games (prebuilt AppImage)'
 arch=('x86_64')
 url='https://github.com/frostlinuxdev/nadare'
 license=('GPL-3.0-only')
-depends=('glibc')
+depends=(
+  'glibc'
+  'sh'
+  'hicolor-icon-theme'
+  'libx11'
+  'gcc-libs'
+  'zlib'
+  'expat'
+  'util-linux-libs'
+  'e2fsprogs'
+  'libgpg-error'
+  'harfbuzz'
+  'fribidi'
+  'dbus'
+  'keyutils'
+  'krb5'
+  'libcap'
+  'libgcrypt'
+  'lz4'
+  'openssl-3'
+  'systemd-libs'
+  'xz'
+  'zstd'
+)
 optdepends=(
   'umu-launcher: used for Proton games only when Nadare cannot set up its own copy'
-  'wine: Windows games and the generic Wine backend'
-  'mingw-w64-gcc: build the Arknights: Endfield launch helper and the Chaos Zero Nightmare PCSDK stub'
-  'p7zip: unpack the Endfield and Neverness to Everness launcher installers'
+  'wine: run the generic Wine backend'
+  'mingw-w64-gcc: build the Arknights: Endfield and Silver Palace launch helpers (prebuilt copies ship)'
+  '7zip: unpack game launcher installers when the bundled 7-Zip is unavailable'
   'bubblewrap: Sandbox (hides your home folder from a game)'
   'gnome-keyring: Secret Service keyring for account tokens'
   'kwallet: Secret Service keyring for account tokens'
+  'vulkan-tools: exact GPU and driver check in doctor'
+  'mangohud: performance overlay (FPS)'
+  'xdg-utils: open links from games in your browser'
+  'xdg-user-dirs: find your Desktop folder for shortcuts'
+  'polkit: password prompt for the AppArmor fix'
+  'xdelta3: apply Brown Dust 2 update patches (otherwise a full download)'
+  'python-gobject: use the system WebKit sign-in window instead of downloading the helper'
+  'webkit2gtk-4.1: use the system WebKit sign-in window instead of downloading the helper'
 )
 provides=("${_pkgname}=${pkgver}")
 conflicts=("${_pkgname}" "${_pkgname}-git")
@@ -29,7 +59,7 @@ options=('!strip' '!debug')
 _asset="Nadare-${pkgver}-${CARCH}.AppImage"
 source=("${_asset}::${url}/releases/download/v${pkgver}/${_asset}")
 noextract=("${_asset}")
-sha256sums=('c9ec06dc1226f2de3b549b1ff2fbd83b9b5d14f32d6c0a8568a245fdb9525c02')
+sha256sums=('4a79f730e62d589152d8897922c7b43888e4901811428678dbf7dd8e53b44273')
 
 prepare() {
   chmod +x "${_asset}"
@@ -46,15 +76,19 @@ package() {
   install -dm755 "${pkgdir}/usr/bin"
   cat > "${pkgdir}/usr/bin/nadare" <<'EOF'
 #!/bin/sh
-export NADARE_MANAGED_UPDATES=1
+export NADARE_MANAGED_UPDATES=pkgbuild
 exec /opt/nadare/usr/bin/nadare "$@"
 EOF
   chmod 755 "${pkgdir}/usr/bin/nadare"
 
-  install -Dm644 usr/share/applications/nadare.desktop \
-    "${pkgdir}/usr/share/applications/nadare.desktop"
-  install -Dm644 nadare.svg \
+  install -Dm644 usr/share/applications/io.github.frostlinuxdev.Nadare.desktop \
+    "${pkgdir}/usr/share/applications/io.github.frostlinuxdev.Nadare.desktop"
+  install -Dm644 usr/share/icons/hicolor/256x256/apps/nadare.png \
+    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/nadare.png"
+  install -Dm644 usr/share/icons/hicolor/scalable/apps/nadare.svg \
     "${pkgdir}/usr/share/icons/hicolor/scalable/apps/nadare.svg"
+  install -Dm644 usr/share/metainfo/io.github.frostlinuxdev.Nadare.appdata.xml \
+    "${pkgdir}/usr/share/metainfo/io.github.frostlinuxdev.Nadare.appdata.xml"
   install -Dm644 usr/share/licenses/nadare/LICENSE \
     "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

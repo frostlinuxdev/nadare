@@ -9,7 +9,6 @@ launch options (``localconfig.vdf``). What is saved is exactly what that undo ne
 from __future__ import annotations
 
 import contextlib
-import errno
 import fcntl
 import json
 import logging
@@ -73,7 +72,7 @@ def _transaction(state_dir: Path | None) -> Iterator[None]:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
         except OSError as exc:
-            if exc.errno not in (errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP):
+            if exc.errno not in atomicfile.FLOCK_UNSUPPORTED:
                 raise
             log.warning("file locking is unsupported on %s: %s", lock_path, exc)
         yield

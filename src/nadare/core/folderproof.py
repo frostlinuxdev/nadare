@@ -29,7 +29,7 @@ from typing import Any
 
 #: Each kind of record has its own marker, so one folder can carry several at once (a Move's
 #: original is also a moved folder) without one overwriting another's token.
-ROLES = ("moved", "original", "move", "import", "rebuild")
+ROLES = ("moved", "original", "move", "import", "rebuild", "pair")
 _PREFIX = ".nadare-proof-"
 #: Every marker name: the Move's file-by-file comparisons leave these out.
 MARKER_NAMES = frozenset(_PREFIX + role for role in ROLES)
@@ -200,6 +200,44 @@ def matches(path: str | os.PathLike, role: str, record: Mapping[str, Any] | None
     return found is not None and hmac.compare_digest(found, token)
 
 
+def matches_remountable(
+    path: str | os.PathLike, role: str, record: Mapping[str, Any] | None
+) -> bool:
+    """Remount-tolerant match restricted strictly to ``role == 'pair'`` (#2517).
+
+    On ntfs-3g/fuseblk and removable USB drives, ``st_dev`` is the dynamic block/FUSE device
+    number and changes across reboots or replugs while ``st_ino`` stays stable. This opens
+    ``path`` with ``O_DIRECTORY | O_NOFOLLOW``, requires a directory with the recorded
+    ``st_ino`` and constant-time match of the 128-bit ``pair`` marker token, ignoring only
+    ``st_dev``. Destructive roles (``move``, ``moved``, ``original``, ``import``, ``rebuild``)
+    are forbidden here and stay on strict :func:`matches`.
+    """
+    if role != "pair":
+        raise ValueError(
+            f"remountable folder proof match is only valid for role 'pair', not {role!r}"
+        )
+    if not isinstance(record, Mapping):
+        return False
+    pair, token = _id_pair(record.get("id")), record.get("token")
+    if pair is None or not valid_token(token):
+        return False
+    name = marker_name(role)
+    try:
+        dir_fd = _open_dir(path)
+    except (OSError, ValueError):
+        return False
+    try:
+        info = os.fstat(dir_fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_ino != pair[1]:
+            return False
+        found = _read_token(dir_fd, name)
+    except OSError:
+        return False
+    finally:
+        os.close(dir_fd)
+    return found is not None and hmac.compare_digest(found, token)
+
+
 def record_of(pair: object, token: object) -> dict[str, Any] | None:
     """A record from a stored ``[dev, ino]`` and token (older record layouts), or ``None``."""
     ids = _id_pair(pair)
@@ -232,6 +270,7 @@ __all__ = [
     "identity",
     "marker_name",
     "matches",
+    "matches_remountable",
     "new_token",
     "read_token",
     "record_of",

@@ -179,6 +179,9 @@ def test_window_sync_patch_detects_outdated_without_network_and_clicking_starts_
     _write_record(install_dir, patchspecs.KIBOTL_EN.archive_sha256)
 
     config = Config.load(tmp_path / "config.json")
+    # The window's notices worker would call the patched open_bytes from its own thread
+    # after the test; pytest.fail there escapes the worker's Exception guard.
+    config.data["check_notices"] = False
     config.profiles["azur"] = {**AZUR, "install_dir": str(install_dir)}
     window = MainWindow(config)
     try:

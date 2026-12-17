@@ -61,6 +61,7 @@ __all__ = [
     "is_prerelease",
     "managed_updates",
     "newer",
+    "pkgbuild_updates",
     "version_key",
 ]
 
@@ -327,13 +328,13 @@ def _cached_payload(
 
 
 def managed_updates() -> bool:
-    """True when a package manager (AUR, Flatpak) installs and updates Nadare.
-
-    Those builds must never send the user to a release page: updating means
-    ``pacman -Syu`` or ``flatpak update``. The packaging recipe sets the
-    environment marker; Flatpak is recognised by its sandbox as well.
-    """
+    """True when the package manager also handles new release notifications."""
     return os.environ.get("NADARE_MANAGED_UPDATES") == "1" or sandbox.in_flatpak()
+
+
+def pkgbuild_updates() -> bool:
+    """Locally built Arch packages need a release notice and a manual rebuild."""
+    return os.environ.get("NADARE_MANAGED_UPDATES") == "pkgbuild"
 
 
 def check_latest(

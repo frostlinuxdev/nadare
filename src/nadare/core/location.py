@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import directkinds, paths
+from . import directkinds, pairedstorage, paths
 from .paths import real as _real
 
 NADARE_DIR = "Nadare"
@@ -142,6 +142,10 @@ def game_folder(
     """
     if not catalog_kind(profile.get("backend")):
         return None
+    if pairedstorage.is_paired(profile):
+        # A paired game lives across two folders, not one (#2517): single-folder callers must
+        # use game_folders() or pairedstorage.active_layout() rather than guessing one half.
+        return None
     if default_root is None and record_is_current(profile):
         found, folder = _recorded_folder(profile)
         if found:
@@ -189,6 +193,23 @@ def _legacy_game_folder(
     # imported game's folders are elsewhere, and claiming profiles/<name> for it put Nadare's
     # manifest and "made by Nadare" on a folder the game does not use (#1372 review D1).
     return own if _keeps_its_game_in(profile, own) else None
+
+
+def game_folders(
+    profile: Mapping[str, Any],
+    name: str,
+    default_root: str | os.PathLike[str] | None = None,
+) -> tuple[Path, ...]:
+    """Every folder Nadare made for this catalog game (up to two when paired, #2517)."""
+    layout = pairedstorage.active_layout(profile)
+    if layout is not None:
+        folders: list[Path] = []
+        for half in layout.halves():
+            if half.owned and half.folder is not None and half.folder not in folders:
+                folders.append(half.folder)
+        return tuple(folders)
+    single = game_folder(profile, name, default_root)
+    return (single,) if single is not None else ()
 
 
 @dataclass(frozen=True)
@@ -262,6 +283,20 @@ def claims(profiles: Mapping[str, Any], *, excluding: str | None = None) -> list
         folder = game_folder(profile, owner)
         if folder is not None:
             found.append(Claim(owner, title, _real(folder), "game_folder", _literal(folder)))
+        layout = pairedstorage.active_layout(profile)
+        if layout is not None:
+            for half in layout.halves():
+                found.append(Claim(owner, title, _real(half.path), "path", _literal(half.path)))
+                if half.folder is not None and not _damaged(_real(half.folder), home):
+                    found.append(
+                        Claim(
+                            owner,
+                            title,
+                            _real(half.folder),
+                            "game_folder",
+                            _literal(half.folder),
+                        )
+                    )
         own = real_root / owner
         real_own = _real(own)
         # Where a linked profiles/<name> really leads counts as that game's too, unless the
@@ -324,6 +359,7 @@ __all__ = [
     "catalog_kind",
     "claims",
     "game_folder",
+    "game_folders",
     "overlapping",
 ]
 
@@ -369,6 +405,22 @@ def build_record(profile: Mapping[str, Any], name: str) -> dict[str, Any] | None
     """
     if not catalog_kind(profile.get("backend")):
         return None
+    layout = pairedstorage.active_layout(profile)
+    if layout is not None:
+        return {
+            "folder": None,
+            "mode": pairedstorage.MODE_PAIRED,
+            "pair_id": layout.pair_id,
+            "install_folder": str(layout.install.folder) if layout.install.folder else None,
+            "prefix_folder": str(layout.prefix.folder) if layout.prefix.folder else None,
+            "install": _relative_to(_setting(profile, "install_dir"), layout.install.folder),
+            "prefix": _relative_to(_setting(profile, "prefix"), layout.prefix.folder),
+            "made_by_nadare": [
+                half.role for half in layout.halves() if half.owned
+            ],
+            "layout": pairedstorage.snapshot_for_record(profile),
+            "from": _record_sources(profile),
+        }
     folder = _legacy_game_folder(profile, name)  # never from the record it replaces
     owned = profile.get("owned_trees")
     owned = owned if isinstance(owned, list) else []
@@ -386,7 +438,10 @@ def record_is_current(profile: Mapping[str, Any]) -> bool:
     record = profile.get(RECORD_KEY)
     if not isinstance(record, dict):
         return False
-    return record.get("from") == _record_sources(profile)
+    return (
+        record.get("from") == _record_sources(profile)
+        and record.get("layout") == pairedstorage.snapshot_for_record(profile)
+    )
 
 
 def refresh_record(profile: dict[str, Any], name: str) -> bool:

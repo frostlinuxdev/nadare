@@ -19,11 +19,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import gamefolders, hoyoconfig, libraries, location, relink
+from . import gamefolders, hoyoconfig, libraries, location, pairedstorage, relink
 from .gameversion import (
     CZN_GAME_SUBDIR,
     INCOMPLETE_MARKER,
     VERSION_FILE,
+    marker_present,
     read_czn_version,
     read_install_version,
 )
@@ -170,7 +171,7 @@ def _complete(install_dir: Path | None, prefix: Path, spec: libraries.GameSpec |
             if not install_dir.is_dir():
                 return False
             marker = install_dir / INCOMPLETE_MARKER
-            if marker.exists() or marker.is_symlink():
+            if marker_present(marker):
                 return False
             if spec is None:
                 if not _non_empty(install_dir):
@@ -203,6 +204,9 @@ def _candidate(
     if manifest_file.exists():
         manifest = libraries.read_manifest(game_dir)
         if manifest is None or manifest.kind != profile.get("backend"):
+            return None
+        if manifest.role is not None:
+            # A lone paired-storage half is never a complete single-folder copy (#2517).
             return None
         install_dir = manifest.install_dir
         prefix = manifest.prefix
@@ -542,6 +546,9 @@ def _spare_problem(config, name: str, spare: Spare, chosen: Copy) -> str:
         return "That folder no longer says Nadare made it."
     if manifest.kind != profile.get("backend"):
         return "That folder belongs to a different game."
+    layout = pairedstorage.active_layout(profile)
+    if layout is not None and manifest.pair_id == layout.pair_id:
+        return "That folder is part of this game's paired storage."
     field = next((f for f, key in _FIELDS if key == spare.key), None)
     if field is None or field not in libraries.made_here(config, manifest):
         return "Nadare did not make that folder."

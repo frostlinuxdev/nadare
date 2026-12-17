@@ -6,16 +6,15 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import os
 import stat
 import threading
 from collections.abc import Mapping
 from pathlib import Path
 
-from ..core import directdl, lastdiff
+from ..core import atomicfile, directdl, lastdiff
 from ..core.backends import BackendError
 from ..core.diskspace import free_needed, human_size
-from ..core.sources import bpsrglobal
+from ..core.sources import bpsrglobal, fetch_cancel
 from .direct import DirectBackend, game_subdir, log, publish_game_exports
 from .direct_patches import ObjectPatchMixin
 from .winegame import atomic_write_json
@@ -78,21 +77,11 @@ class BpsrBackend(ObjectPatchMixin, DirectBackend):
         """Version, paths and md5s from the last completed sync; empty if absent or invalid."""
         self._check_state_dirs()
         try:
-            fd = os.open(self._manifest_files_path(), os.O_RDONLY | os.O_NOFOLLOW)
-        except OSError:
-            return None, set(), {}
-        try:
-            with os.fdopen(fd, "rb") as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    return None, set(), {}
-                raw = handle.read(_MANIFEST_FILES_LIMIT + 1)
-        except OSError:
-            return None, set(), {}
-        if len(raw) > _MANIFEST_FILES_LIMIT:
-            return None, set(), {}
-        try:
+            raw = atomicfile.read_regular_bytes(
+                self._manifest_files_path(), max_bytes=_MANIFEST_FILES_LIMIT
+            )
             payload = json.loads(raw)
-        except (TypeError, ValueError):
+        except (OSError, TypeError, ValueError):
             return None, set(), {}
         if not isinstance(payload, dict) or payload.get("game") != self.game_tag:
             return None, set(), {}
@@ -144,7 +133,7 @@ class BpsrBackend(ObjectPatchMixin, DirectBackend):
         changed: threading.Event,
         cache: Path | None = None,
     ) -> tuple[str, ...]:
-        """Bind BPSR's per-file ``.hdiff`` rows to the previous version's md5s (#2115)."""
+        """Bind patches to the saved inventory, fetching history only for older builds."""
         extra = plan.extra if isinstance(plan.extra, dict) else {}
         if lastdiff.EXTRA_KEY in extra:
             return super()._apply_update_patches(plan, installed, changed, cache)
@@ -153,7 +142,12 @@ class BpsrBackend(ObjectPatchMixin, DirectBackend):
         else:
             version, md5s = self._manifest_version_before, self._manifest_md5s_before
         prev_md5s = md5s if version == installed else {}
-        rows = bpsrglobal.patch_rows(plan, prev_md5s, installed=installed)
+        if installed != extra.get("prev_version"):
+            with fetch_cancel(self.ctx.cancel):
+                chains = bpsrglobal.patch_chains(plan, installed, prev_md5s)
+            rows = tuple(row for chain in chains.values() for row in chain)
+        else:
+            rows = bpsrglobal.patch_rows(plan, prev_md5s, installed=installed)
         if not rows:
             return ()
         patched_plan = dataclasses.replace(plan, extra={**extra, lastdiff.EXTRA_KEY: rows})
