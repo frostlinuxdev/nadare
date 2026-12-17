@@ -297,7 +297,7 @@ def test_pgr_plan():
     url, routes, root, cfg = pgr_routes()
     assert url == PGR_INDEX
     f = FakeFetch(routes)
-    plan = pgr.resolve(f)
+    plan = pgr.resolve_legacy(f)  # the token index; the bundle index is in test_pgr_bundle_index
     res = json.loads(fx("pgr_indexFile.json"))["resource"]
     assert plan.game_tag == "pgr" and plan.exe == "PGR.exe"
     assert plan.version == cfg["version"] == "4.8.0"
@@ -315,7 +315,8 @@ def test_pgr_token_can_be_overridden():
     url, routes, _root, _cfg = pgr_routes("OVERRIDETOKEN0123456789abcdefghij")
     assert "50015_OVERRIDETOKEN0123456789abcdefghij" in url
     assert (
-        pgr.resolve(FakeFetch(routes), token="OVERRIDETOKEN0123456789abcdefghij").version == "4.8.0"
+        pgr.resolve_legacy(FakeFetch(routes), token="OVERRIDETOKEN0123456789abcdefghij").version
+        == "4.8.0"
     )
     for bad in ("", "has space", "../x", "a" * 80, "tok/en"):
         with pytest.raises(dd.DirectError):
@@ -349,7 +350,7 @@ def test_pgr_streams_nothing_and_is_a_plain_file_list():
     from nadare.core.sources import pgr
 
     _u, routes, _r, _c = pgr_routes()
-    assert not any(a.stream for a in pgr.resolve(FakeFetch(routes)).archives)
+    assert not any(a.stream for a in pgr.resolve_legacy(FakeFetch(routes)).archives)
 
 
 @pytest.mark.parametrize("data", ["text", [1], 5])

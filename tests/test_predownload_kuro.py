@@ -293,8 +293,11 @@ def test_pgr_predownload_uses_the_token_chain(monkeypatch):
         seen.append((url, kwargs.get("predownload")))
         return None
 
+    def no_bundle_index(url, headers=None):
+        raise dd.DirectError(f"HTTP 404 for {url}")
+
     monkeypatch.setattr(kuro, "resolve_game", fake)
-    assert pgr.resolve_predownload(fetch=lambda u, h=None: b"{}") is None
+    assert pgr.resolve_predownload(fetch=no_bundle_index) is None
     assert seen and all(flag is True for _, flag in seen)
     assert "G143/50015_" in seen[0][0]
 

@@ -6,18 +6,37 @@ Kuro's PGR index sits behind a launcher token. It normally comes from Nadare's p
 token index (``catalog/kuro-tokens.json`` in the index repo), so a rotation needs no Nadare
 release. ``TOKEN`` is the offline fallback, a shared launcher value rather than an account
 secret. The profile's ``kuro_token`` overrides both.
+
+Kuro's launcher 3.2 moved PGR to the bundle index shared with Wuthering Waves' launcher (one
+``default`` pack, no token). PGR 7.0.0 was published only there while the token index still
+said 4.9.0, so the bundle index is read first and the token index is the fallback. A fallback
+plan older than the install is refused by the downgrade check (#1960).
 """
 
 from __future__ import annotations
 
+import dataclasses
+import logging
 import re
 
 from .. import directdl
-from . import Fetch, kuro
+from . import Fetch, default_fetch, kuro, wuwa
+
+log = logging.getLogger(__name__)
 
 TOKEN = "LWdk9D2Ep9mpJmqBZZkcPBU2YNraEWBQ"
 EXE = "PGR.exe"
 _INDEX = "https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G143/50015_{token}/index.json"
+#: Kuro launcher 3.2's global PGR index: one ``default`` bundle of one ``default`` pack.
+BUNDLE_INDEX_URL = (
+    "https://prod-alicdn-gamestarter.kurogame.com/launcher/game/"
+    f"50004_{wuwa.LAUNCHER_APP_KEY}/G143/en/index.json"
+)
+_BUNDLE = "default"
+_HINT = (
+    "Kuro may have rotated Punishing: Gray Raven's download token. Update Nadare, or "
+    "set the profile's kuro_token (see core/sources/pgr.py for where to find it)."
+)
 
 
 def index_url(token: str = TOKEN) -> str:
@@ -26,7 +45,35 @@ def index_url(token: str = TOKEN) -> str:
     return _INDEX.format(token=token)
 
 
-def resolve(fetch: Fetch | None = None, token: str | None = None) -> directdl.Plan:
+def _bundle_size(fetch: Fetch | None) -> int | None:
+    """The ``default`` pack's declared ``size`` in the bundle index, or ``None``."""
+    index = kuro._json((fetch or default_fetch)(BUNDLE_INDEX_URL, None), "index")
+    packs = index.get("resourcePacks")
+    pack = packs.get(_BUNDLE) if isinstance(packs, dict) else None
+    return kuro.config_size(pack) if isinstance(pack, dict) else None
+
+
+def _resolve_bundle(fetch: Fetch | None, *, predownload: bool) -> directdl.Plan | None:
+    plan = kuro.resolve_bundle(
+        BUNDLE_INDEX_URL,
+        game_tag="pgr",
+        exe=EXE,
+        tier=_BUNDLE,
+        fetch=fetch,
+        predownload=predownload,
+    )
+    if plan is None or predownload:
+        return plan
+    # The pack's declared size is the sum of its files; keep it for the store and disk checks
+    # the way the token index's ``config.size`` is kept (#2081).
+    size = sum(f.size for f in plan.files)
+    if size <= 0:
+        return plan
+    return dataclasses.replace(plan, extra={**plan.extra, kuro.INDEX_SIZE_KEY: size})
+
+
+def resolve_legacy(fetch: Fetch | None = None, token: str | None = None) -> directdl.Plan:
+    """The plan from the older token index (launcher 2.x and the first 3.x)."""
     return kuro.resolve_with_tokens(
         game_tag="pgr",
         group="G143",
@@ -35,11 +82,18 @@ def resolve(fetch: Fetch | None = None, token: str | None = None) -> directdl.Pl
         token=token,
         exe=EXE,
         fetch=fetch,
-        refused_hint=(
-            "Kuro may have rotated Punishing: Gray Raven's download token. Update Nadare, or "
-            "set the profile's kuro_token (see core/sources/pgr.py for where to find it)."
-        ),
+        refused_hint=_HINT,
     )
+
+
+def resolve(fetch: Fetch | None = None, token: str | None = None) -> directdl.Plan:
+    try:
+        plan = _resolve_bundle(fetch, predownload=False)
+    except directdl.DirectError as exc:
+        log.info("pgr: bundle index unavailable (%s); using the token index", exc)
+        return resolve_legacy(fetch, token)
+    assert plan is not None  # only a predownload can be absent
+    return plan
 
 
 def size_hint(
@@ -48,7 +102,13 @@ def size_hint(
     *,
     fallback: int | None = None,
 ) -> int | None:
-    """Live ``config.size`` from PGR's ``index.json``, else ``fallback`` (#2081)."""
+    """Live declared size from the bundle index, else the token index, else ``fallback`` (#2081)."""
+    try:
+        size = _bundle_size(fetch)
+    except directdl.DirectError:
+        size = None
+    if size is not None:
+        return size
     try:
         size = kuro.resolve_size(index_url(token or TOKEN), fetch=fetch)
     except directdl.DirectError:
@@ -60,6 +120,10 @@ def resolve_predownload(
     fetch: Fetch | None = None, token: str | None = None
 ) -> directdl.Plan | None:
     """The next version when Kuro offers a predownload window, else ``None``."""
+    try:
+        return _resolve_bundle(fetch, predownload=True)
+    except directdl.DirectError as exc:
+        log.info("pgr: bundle index unavailable (%s); using the token index", exc)
     return kuro.resolve_with_tokens(
         game_tag="pgr",
         group="G143",
@@ -68,9 +132,6 @@ def resolve_predownload(
         token=token,
         exe=EXE,
         fetch=fetch,
-        refused_hint=(
-            "Kuro may have rotated Punishing: Gray Raven's download token. Update Nadare, or "
-            "set the profile's kuro_token (see core/sources/pgr.py for where to find it)."
-        ),
+        refused_hint=_HINT,
         predownload=True,
     )
