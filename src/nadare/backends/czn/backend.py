@@ -51,8 +51,8 @@ from ...core import hostlibs as hostlibs  # noqa: E402, F401
 from ...core import sandbox as sandbox  # noqa: E402, F401
 from ...core import umu as umu_mod  # noqa: E402, F401
 from ...core.backends import (
+    LAUNCH_PREFIX,
     PREFIX_HELP,
-    UPDATE_CHECK_INTERVAL,
     BackendError,
     GameBackend,
     Option,
@@ -239,8 +239,6 @@ log = logging.getLogger(__name__)
 GAME_SUBDIR = gameversion.CZN_GAME_SUBDIR
 SERVICE = gameversion.CZN_SERVICE
 SHIELD_NAME = "ssr-stove-shield.exe"
-#: How old the cached published version may be before the background check asks again (#1480).
-PUBLISHED_CHECK_INTERVAL = UPDATE_CHECK_INTERVAL
 PUBLISHED_CACHE = "published-version.json"
 #: The WebView2 pipeline lives in :mod:`nadare.core.webview2` so every
 #: Wine-family backend shares one verifier and installer. Re-exported here
@@ -344,6 +342,7 @@ class CznBackend(
             "and signs in normally. See docs/SECURE-MODE.md.",
             default=False,
         ),
+        LAUNCH_PREFIX,
         Option(
             "extra_env",
             "Environment",
@@ -550,6 +549,7 @@ class CznBackend(
         problem = self._storage_problem()
         if problem is not None:
             raise BackendError(problem.message)
+        prefixguard.require_usable(self.prefix())
 
     # ---- status ------------------------------------------------------------
     def status(self) -> Status:
@@ -664,11 +664,15 @@ class CznBackend(
                 self._ensure_stub()
             if not self._webview2_installed():
                 self._ensure_webview2()
+            sandboxed = self.secure_mode_enabled()
+            if sandboxed and not self._vcredist_installed():
+                self._ensure_vcredist()
             remaining = [
                 name
                 for name, ok in (
                     ("stub", self._stub().is_file()),
                     ("webview2", self._webview2_installed()),
+                    ("Visual C++", not sandboxed or self._vcredist_installed()),
                 )
                 if not ok
             ]

@@ -21,7 +21,9 @@ from typing import Any
 from ..core import (
     diskspace,
     fastexit,
+    fstype,
     graphics,
+    pairedstorage,
     paths,
     prefixguard,
     prefixmove,
@@ -51,6 +53,7 @@ from ..core.backends import (
 )
 from ..core.events import Event, mask
 from ..core.gameversion import version_older, versions_equal
+from ..core.i18n import translate as tr
 from ..core.prefixtools import PrefixToolsMixin
 from ..core.sandboxed import SandboxMixin
 from .arknights_news import IMAGE_HOSTS
@@ -393,6 +396,14 @@ class WineGameBackend(
         problem = self._storage_problem()
         if problem is not None:
             raise BackendError(problem.message)
+        prefixguard.require_usable(self.prefix())
+
+    def _require_download_storage(self) -> None:
+        self._require_storage()
+        if self.direct_mode():
+            problem = fstype.write_problem(self.install_dir())
+            if problem:
+                raise BackendError(problem)
 
     def status(self) -> Status:
         prefix = self.prefix()
@@ -510,7 +521,10 @@ class WineGameBackend(
             # only a finished sync counts as installed.
             interrupted = self._interrupted_update() if incomplete else None
             if interrupted is not None:
-                message = "Update interrupted. RESUME finishes the update to the latest version."
+                message = (
+                    "Update interrupted. Select RESUME to finish the incomplete update "
+                    "to the latest version."
+                )
             elif incomplete:
                 # Say how much is on disk, so "Cancel" is not mistaken for "deleted" (#991).
                 # status() runs off the GUI thread; only an interrupted install walks the tree.
@@ -607,7 +621,7 @@ class WineGameBackend(
 
     def install(self) -> None:
         self.ctx.cancel.raise_if_cancelled()
-        self._require_storage()
+        self._require_download_storage()
         self._direct_attempt_failed = False
         self._ensure_default_runner(strict=False)
         # Record the prefix the install uses so uninstall may later remove an
@@ -679,7 +693,7 @@ class WineGameBackend(
 
     def update(self) -> None:
         self.ctx.cancel.raise_if_cancelled()
-        self._require_storage()
+        self._require_download_storage()
         if self.direct_mode():
             target = self.direct_target()
             if target is None or not target.is_file():
@@ -706,9 +720,22 @@ class WineGameBackend(
             raise BackendUnsupported(
                 "Repair is only available when Nadare manages the game files"
             )
-        self._require_storage()
-        if not self.install_dir().is_dir():
+        self._require_download_storage()
+        if not self.install_dir().is_dir() or (
+            storage._is_missing_or_empty(self.install_dir())
+            and (
+                pairedstorage.is_paired(self.ctx.profile)
+                or storage._drive_looks_gone(self.install_dir())
+            )
+        ):
             raise BackendNotInstalled(f"{self.display_name} is not installed")
+
+        if pairedstorage.is_paired(self.ctx.profile) and storage._is_missing_or_empty(
+            self.prefix()
+        ):
+            raise BackendError(
+                f"Wine prefix missing: connect the drive for {self.prefix()} before repairing."
+            )
         self._repairing = True
         try:
             self._sync_direct()
@@ -747,6 +774,7 @@ class WineGameBackend(
         # start, and its backup is never mistaken for disposable profile data (#1490).
         backup = prefixmove.begin_rebuild(self.ctx, self.prefix(), [self.install_dir()])
         moved: list[Path] = []
+        new_proof = None
         try:
             # _ensure_prefix creates the new prefix and runs wineboot; when it
             # returns False the VC++ step still has to run.
@@ -760,11 +788,23 @@ class WineGameBackend(
             # An install_dir outside the prefix is left alone: nothing matches
             # ``relative_to(prefix)`` and restore_inside simply moves nothing.
             moved = prefixmove.restore_inside(backup, self.prefix(), [self.install_dir()])
+            if pairedstorage.is_paired(self.ctx.profile):
+                new_proof = pairedstorage.stamp_half(self.prefix())
+                if new_proof is None:
+                    raise BackendError(
+                        tr("Could not mark the new Wine prefix. The old prefix was restored.")
+                    )
         except BaseException:
             prefixmove.roll_back(backup, self.prefix(), moved)
             prefixmove.end_rebuild(self.ctx, backup, kept=False)
             raise
-        prefixmove.end_rebuild(self.ctx, backup, kept=True)
+        # Save the new proof together with clearing the rebuild intent. A crash before
+        # this write restores the old prefix and its still-matching proof (#2517).
+        with self.ctx.config.locked():
+            if new_proof is not None:
+                layout = self.ctx.profile[pairedstorage.LAYOUT_KEY]
+                layout["halves"][pairedstorage.ROLE_PREFIX]["proof"] = new_proof
+            prefixmove.end_rebuild(self.ctx, backup, kept=True)
         self.ctx.emit(
             Event(
                 "done",

@@ -82,11 +82,7 @@ def test_without_a_game_the_selected_log_decides(qapp, tmp_path, opened):
     dlg = LogsDialog(["H"], directory=logs, follow=False)
     assert dlg._selected_path() == run  # newest first
     dlg._open_folder()
-    for row in range(dlg.files.count()):
-        if dlg.files.item(row).data(logs_dialog.Qt.ItemDataRole.UserRole) == str(
-            logs / "nadare.log"
-        ):
-            dlg.files.setCurrentRow(row)
+    dlg._select_path(logs / "nadare.log")
     dlg._open_folder()
     assert opened == [str(run.parent), str(logs)]
 

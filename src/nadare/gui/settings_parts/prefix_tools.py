@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PyQt6 import sip
 from PyQt6.QtCore import QThreadPool
@@ -21,16 +21,19 @@ from PyQt6.QtWidgets import (
     QPushButton,
 )
 
-from ...core import folderproof, gamefacts, gamefinder
+from ...core import folderproof, gamefacts
 from ...core import libraries as core_libraries
 from ...core import process as process_core
-from ...core import relink as relink_core
 from ...core.backends import create as create_backend
 from ...core.config import Config
 from .. import i18n
 from ..found_copies import FoundCopiesDialog
 from ..library_picker import resolve_other_folder
 from ..workers import CallTask
+
+if TYPE_CHECKING:
+    from ...core import gamefinder
+    from ...core import relink as relink_core
 
 
 def has_game_files(folder: Path) -> bool:
@@ -183,7 +186,9 @@ class PrefixToolsMixin:
         if not self._in_folder_model():
             return
 
-        from ..add_game import game_specs
+        from ...core import gamefinder
+        from ...core import relink as relink_core
+        from ...core.catalogspecs import game_specs
 
         spec = next(
             (item for item in game_specs() if item.kind == profile.get("backend")), None
@@ -226,9 +231,16 @@ class PrefixToolsMixin:
             self.saved.emit(name)
             return
 
+        from ...core import location
+
         recorded = core_libraries._game_folder(profile, name, None)
-        if recorded is not None and recorded.is_dir() and has_game_files(recorded):
-            # A partial download is there: only Move can keep it and its prefix together.
+        check_folders: list[Path] = list(location.game_folders(profile, name))
+        for key in ("install_dir", "prefix"):
+            raw = location._setting(profile, key)
+            if raw:
+                check_folders.append(Path(raw).expanduser())
+        if any(folder.is_dir() and has_game_files(folder) for folder in check_folders):
+            # A partial download or existing half is there: only Move can keep it safe (#2517 A-8).
             self._move_prefix()
             return
 
@@ -240,6 +252,7 @@ class PrefixToolsMixin:
             return
         library_path = resolve_other_folder(library)
         try:
+            relink_core.check_move_storage(profile)
             relink_core.check_library_target(library_path)
             relink_core.check_place(library_path, library=True)
         except relink_core.RelinkError as exc:
@@ -269,6 +282,12 @@ class PrefixToolsMixin:
                 trees = [k for k in ("install_dir", "prefix") if profile.get(k) not in (None, "")]
                 profile["owned_trees"] = trees
                 profile["owned_paths"] = {key: str(made[key].resolve()) for key in trees}
+                # Switching a paired profile back to a single-folder Linux library drops
+                # stale storage_layout (#2517 A-8).
+                from ...core import pairedstorage
+
+                profile.pop(pairedstorage.LAYOUT_KEY, None)
+                location.refresh_record(profile, name)
                 try:
                     core_libraries.add_library(config, library_path)
                 except core_libraries.LibraryError:
@@ -346,6 +365,8 @@ class PrefixToolsMixin:
 
     def _relink_prefix(self) -> None:
         """Point the profile at a prefix the user moved by hand (nothing is copied)."""
+        from ...core import relink as relink_core
+
         config, name = self._config, self._profile
         if config is None or not name or name not in config.profiles or not self._game_idle:
             return
@@ -442,6 +463,8 @@ class PrefixToolsMixin:
         The profile is passed in, never read from the page: a move finishes minutes after it
         started and the page may show another game, or no page at all, by then.
         """
+        from ...core import relink as relink_core
+
         if name not in config.profiles:
             return False
         alive = not sip.isdeleted(self)

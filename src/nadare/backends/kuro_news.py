@@ -29,6 +29,7 @@ from ..core.news import (
     feed_summary,
     http_get_json,
     https_on,
+    parse_news_id,
 )
 
 WUWA_LIST = (
@@ -69,13 +70,6 @@ MAX_ITEMS = 12
 _CMS_TZ = timezone(timedelta(hours=8))
 
 _ID_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
-
-
-def _news_id(value: Any) -> str | None:
-    if value is None or isinstance(value, bool):
-        return None
-    text = str(value).strip()
-    return text if _ID_RE.match(text) else None
 
 
 def _published_at(value: Any) -> int:
@@ -176,7 +170,7 @@ def _fetch(
     for raw in payload:
         if not isinstance(raw, dict):
             continue
-        article_id = _news_id(raw.get("articleId"))
+        article_id = parse_news_id(_ID_RE, raw.get("articleId"))
         title = str(raw.get("articleTitle") or "").strip()
         if not article_id or not title:
             continue

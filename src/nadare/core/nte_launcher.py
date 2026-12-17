@@ -23,6 +23,7 @@ from typing import Any
 
 from . import download as _dl
 from . import process, sevenzip
+from .events import Cancel, Emitter
 
 #: Official Perfect World installer carrying NTE's launcher payload.
 INSTALLER_URL = (
@@ -139,63 +140,56 @@ def tof_launcher_path(install_root: Path) -> Path:
     return _launcher_path(install_root, _tof_spec())
 
 
-def _sha256(path: Path) -> str:
+def _sha256(path: Path, cancel: Cancel | None = None) -> str:
     """Return the hex SHA-256 of ``path``."""
     from . import download
 
-    return download.hash_file(path)["sha256"]
-
-
-def _pin_is_valid(value: str) -> bool:
-    """A pinned installer hash is exactly 64 lowercase hex digits."""
-    text = str(value or "").strip().lower()
-    return len(text) == 64 and all(char in "0123456789abcdef" for char in text)
+    return download.hash_file(path, cancel=cancel)["sha256"]
 
 
 def _fetch_launcher_installer(
-    cache: Path, download: Callable[[str, Path], Any], spec: LauncherSpec
+    cache: Path, download: Callable[[str, Path], Any], spec: LauncherSpec,
+    cancel: Cancel | None = None,
 ) -> Path:
     """Download the installer into ``cache`` once, atomically, and verify its hash."""
     # The installer is downloaded and later run, so refuse a build with no usable pin before
     # asking the publisher for anything (#1593).
-    if not _pin_is_valid(spec.sha256):
+    sha = _dl.installer_sha256(spec.sha256)
+    if sha is None:
         raise spec.error(
             f"the {spec.short} installer has no valid checksum in this build; "
             "Nadare will not run an unpinned installer"
         )
     if cache.is_file():
-        actual = _sha256(cache)
-        if actual == spec.sha256:
+        actual = _sha256(cache, cancel)
+        if actual == sha:
             return cache
         cache.unlink(missing_ok=True)
 
     cache.parent.mkdir(parents=True, exist_ok=True)
-    prefix = f"{spec.short}_setup-"
-    fd, name = tempfile.mkstemp(prefix=prefix, suffix=".exe.part", dir=cache.parent)
-    os.close(fd)
-    temporary = Path(name)
-    try:
-        download(spec.url, temporary)
-        actual = _sha256(temporary)
-        if actual != spec.sha256:
-            raise spec.error(
-                f"{cache.name} SHA-256 mismatch: expected {spec.sha256}, got {actual}"
-            )
-        os.replace(temporary, cache)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+    # The downloader stages to cache.part and resumes it on the next Play.
+    download(spec.url, cache)
+    actual = _sha256(cache, cancel)
+    if actual != sha:
+        cache.unlink(missing_ok=True)
+        raise spec.error(
+            f"{cache.name} SHA-256 mismatch: expected {sha}, got {actual}"
+        )
     return cache
 
 
-def _fetch_installer(cache: Path, download: Callable[[str, Path], Any]) -> Path:
+def _fetch_installer(
+    cache: Path, download: Callable[[str, Path], Any], cancel: Cancel | None = None
+) -> Path:
     """Download and verify NTE's installer into ``cache``."""
-    return _fetch_launcher_installer(cache, download, _nte_spec())
+    return _fetch_launcher_installer(cache, download, _nte_spec(), cancel)
 
 
-def _fetch_tof_installer(cache: Path, download: Callable[[str, Path], Any]) -> Path:
+def _fetch_tof_installer(
+    cache: Path, download: Callable[[str, Path], Any], cancel: Cancel | None = None
+) -> Path:
     """Download and verify Tower of Fantasy's installer into ``cache``."""
-    return _fetch_launcher_installer(cache, download, _tof_spec())
+    return _fetch_launcher_installer(cache, download, _tof_spec(), cancel)
 
 
 def _extract(
@@ -264,10 +258,12 @@ def _ensure(
     *,
     data_dir: Path,
     download: Callable[[str, Path], Any] | None = None,
+    cancel: Cancel | None = None,
+    emit: Emitter | None = None,
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     path_for: Callable[[Path], Path],
-    fetch: Callable[[Path, Callable[[str, Path], Any]], Path],
+    fetch: Callable[..., Path],
 ) -> Path:
     """Make sure ``spec``'s launcher exists under ``install_root``.
 
@@ -288,11 +284,12 @@ def _ensure(
     if download is None:
 
         def _download(url: str, dest: Path) -> Any:
-            return _dl.download(url, dest)
+            return _dl.download(url, dest, emit=emit, cancel=cancel)
 
         download = _download
 
-    cache = fetch(data_dir / spec.cache_subdir / spec.cache_name, download)
+    path = data_dir / spec.cache_subdir / spec.cache_name
+    cache = fetch(path, download) if cancel is None else fetch(path, download, cancel)
 
     with tempfile.TemporaryDirectory(prefix=f"{spec.short.lower()}-launcher-") as tmpdir:
         outer = _extract_for(spec, sevenz, cache, Path(tmpdir) / "installer", run)
@@ -329,6 +326,8 @@ def ensure_launcher(
     *,
     data_dir: Path,
     download: Callable[[str, Path], Any] | None = None,
+    cancel: Cancel | None = None,
+    emit: Emitter | None = None,
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> Path:
@@ -338,6 +337,8 @@ def ensure_launcher(
         install_root,
         data_dir=data_dir,
         download=download,
+        emit=emit,
+        cancel=cancel,
         which=which,
         run=run,
         path_for=launcher_path,
@@ -350,6 +351,8 @@ def ensure_tof_launcher(
     *,
     data_dir: Path,
     download: Callable[[str, Path], Any] | None = None,
+    cancel: Cancel | None = None,
+    emit: Emitter | None = None,
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> Path:
@@ -359,6 +362,8 @@ def ensure_tof_launcher(
         install_root,
         data_dir=data_dir,
         download=download,
+        emit=emit,
+        cancel=cancel,
         which=which,
         run=run,
         path_for=tof_launcher_path,

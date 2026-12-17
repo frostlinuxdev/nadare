@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import diskspace, folderproof, prefixmove, storage
+from . import diskspace, folderproof, pairedstorage, prefixmove, storage
 from .events import Cancel
 
 #: Left free on the destination disk besides the size of the copy.
@@ -149,6 +149,13 @@ def _copy(
                 continue
             if not stat.S_ISREG(mode):
                 continue  # FIFO, socket or device: opening it could block forever
+            # #2517 The checkpoint already wrote this marker. Never truncate it, even
+            # briefly. The read-back digest still has to match the source.
+            if current == str(src) and name == folderproof.marker_name("move") and target.exists():
+                with open(path, "rb") as reader:
+                    digests[name] = hashlib.file_digest(reader, "sha256").hexdigest()
+                done += os.lstat(path).st_size
+                continue
             digest = hashlib.sha256()
             with open(path, "rb") as reader, open(target, "wb") as writer:
                 while chunk := reader.read(CHUNK):
@@ -208,6 +215,7 @@ def move_tree(
     progress: Callable[[int, int], None] | None = None,
     journal: dict[str, Any] | None = None,
     checkpoint: Callable[[], None] | None = None,
+    on_partial: Callable[[Path], None] | None = None,
 ) -> Moved:
     """Move ``src`` to ``dst`` (which must not exist yet)."""
     src, dst = Path(src), Path(dst)
@@ -266,6 +274,10 @@ def move_tree(
             raise RelocateError(f"{partial} appeared while starting; nothing changed.") from None
         created = True
         partial_identity = _identity(partial)
+        if on_partial is not None:
+            on_partial(partial)
+            # #2517 From this checkpoint the journal owns mount-aware cleanup on failure.
+            created = False
         if journal is not None:
             record_partial(journal, partial)
             if checkpoint is not None:
@@ -403,7 +415,12 @@ class OriginalRemoval:
     reason: str = ""
 
 
-def remove_original(old: Path, new: Path) -> OriginalRemoval:
+_PairedProofs = tuple[dict[str, Any], dict[str, Any]]
+
+
+def remove_original(
+    old: Path, new: Path, *, paired_proofs: _PairedProofs | None = None
+) -> OriginalRemoval:
     """Delete ``old`` after a verified copy to ``new`` (Move moves).
 
     Call it only once the profile points at ``new``. The original goes only while ``new``
@@ -460,7 +477,18 @@ def remove_original(old: Path, new: Path) -> OriginalRemoval:
         # The copy's bytes may still be only in memory: a power cut after the delete would
         # leave neither (storage review round 2, C1).
         os.sync()
-        outcome = removal._rmtree_safely(old)
+        if paired_proofs is None:
+            outcome = removal._rmtree_safely(old)
+        else:
+            # #2517 Either drive could change during comparison or the disk flush.
+            original, copied = paired_proofs
+            with removal.pinned_tree(old) as tree:
+                if not (
+                    folderproof.matches(f"{tree.handle}/.", "original", original)
+                    and folderproof.matches(new, "move", copied)
+                ):
+                    return OriginalRemoval(False)
+                outcome = tree.delete()
     except OSError as exc:
         return OriginalRemoval(False, f"Could not remove {old}: {exc}")
     if outcome.mounts or outcome.leftovers:
@@ -477,7 +505,12 @@ PENDING_ORIGINALS = "move_originals_pending"
 
 
 def with_pending_original(
-    changes: dict[str, Any], profile: Mapping[str, Any], old: Path, new: Path
+    changes: dict[str, Any],
+    profile: Mapping[str, Any],
+    old: Path,
+    new: Path,
+    *,
+    copy_proof: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``changes`` plus ``[old, new]`` added to the profile's pending originals."""
     current = profile.get(PENDING_ORIGINALS)
@@ -488,6 +521,9 @@ def with_pending_original(
     proof = folderproof.try_stamp(old, "original")
     if proof is not None:
         entry += [proof.dev, proof.ino, proof.token]
+        if copy_proof is not None:
+            # #2517 Older versions skip six-field entries. They cannot verify the copy.
+            entry.append(dict(copy_proof))
     entries.append(entry)
     return {**changes, PENDING_ORIGINALS: entries}
 
@@ -502,18 +538,18 @@ def _identity(folder: Path) -> tuple[int, int] | None:
 
 
 def _entry(value: Any) -> bool:
-    """``[old, new]``, b25's ``[old, new, dev, ino]`` or ``[old, new, dev, ino, token]``."""
-    if not isinstance(value, (list, tuple)) or len(value) not in (2, 4, 5):
+    """Paths, optional original identity and marker, then a paired copy proof (#2517)."""
+    if not isinstance(value, (list, tuple)) or len(value) not in (2, 4, 5, 6):
         return False
     paths_ok = all(isinstance(v, str) and v.strip() and "\x00" not in v for v in value[:2])
     ids_ok = all(isinstance(v, int) and not isinstance(v, bool) for v in value[2:4])
     token_ok = len(value) < 5 or folderproof.valid_token(value[4])
-    return paths_ok and ids_ok and token_ok
+    return paths_ok and ids_ok and token_ok and (len(value) < 6 or isinstance(value[5], dict))
 
 
 def _proven(entry: Any) -> dict[str, Any] | None:
     """The proof record of a pending original, or ``None`` (never acted on)."""
-    if not _entry(entry) or len(entry) != 5:
+    if not _entry(entry) or len(entry) < 5:
         return None
     return folderproof.record_of(entry[2:4], entry[4])
 
@@ -539,28 +575,49 @@ def pending_originals(config: Any) -> list[tuple[str, Path, Path]]:
     The record is in the config, which anyone can edit: an entry whose copy is not the game's
     own prefix, game folder or game folder home is never acted on.
     """
-    found: list[tuple[str, Path, Path]] = []
-    for name, profile in config.profiles.items():
-        if not isinstance(profile, Mapping):
+    return [
+        (name, old, new)
+        for name, profile in config.profiles.items()
+        if isinstance(profile, Mapping)
+        for old, new in _pending_for_profile(profile)
+    ]
+
+
+def _pending_for_profile(
+    profile: Mapping[str, Any],
+) -> dict[tuple[Path, Path], _PairedProofs | None]:
+    """Recheck both folders when a queued paired cleanup actually runs (#2517)."""
+    entries = profile.get(PENDING_ORIGINALS)
+    if not isinstance(entries, list):
+        return {}
+    places = _game_places(profile)
+    found: dict[tuple[Path, Path], _PairedProofs | None] = {}
+    for entry in entries:
+        proof = _proven(entry)
+        if proof is None:
             continue
-        entries = profile.get(PENDING_ORIGINALS)
-        if not isinstance(entries, list):
-            continue
-        places = _game_places(profile)
-        for entry in entries:
-            proof = _proven(entry)
-            if proof is None:
-                continue  # no proof: never acted on (round 3: a stale record is not proof)
-            old, new = (Path(os.path.expanduser(v)) for v in entry[:2])
-            try:
-                # The original must be the very folder the Move copied (same device, inode
-                # and marker), not a later backup, a folder a restored config happens to name
-                # (storage review round 3, B-F3 / C-F1) or one that got its inode number.
-                if new.resolve() in places and folderproof.matches(old, "original", proof):
-                    found.append((name, old, new))
-            except (OSError, ValueError):
+        old, new = (Path(os.path.expanduser(v)) for v in entry[:2])
+        if len(entry) == 6:
+            if pairedstorage.LAYOUT_KEY not in profile or not folderproof.matches(
+                new, "move", entry[5]
+            ):
                 continue
+        elif pairedstorage.LAYOUT_KEY in profile:
+            continue  # #2517 Older paired records cannot prove the copy survived.
+        try:
+            if new.resolve() in places and folderproof.matches(old, "original", proof):
+                found[old, new] = (proof, entry[5]) if len(entry) == 6 else None
+        except (OSError, ValueError):
+            continue
     return found
+
+
+def remove_paired_original(profile: Mapping[str, Any], old: Path, new: Path) -> OriginalRemoval:
+    """Only a committed pair with two strict proofs can authorize cleanup (#2517)."""
+    proofs = _pending_for_profile(profile).get((old, new))
+    if proofs is None:
+        return OriginalRemoval(False)
+    return remove_original(old, new, paired_proofs=proofs)
 
 
 def prune_pending_originals(profile: dict[str, Any]) -> bool:

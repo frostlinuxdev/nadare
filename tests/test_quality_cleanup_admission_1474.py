@@ -36,6 +36,8 @@ def app():
 def window(tmp_path, app, monkeypatch):
     for kind in ("warning", "information", "critical"):
         monkeypatch.setattr(QMessageBox, kind, lambda *a, **k: None)
+    # Another game's failure is a box with an Open logs button (#2503): close it.
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
     config = Config.load(tmp_path / "config.json")
     config.profiles["w"] = {"backend": "direct-wuwa", "title": "WuWa",
                             "install_dir": str(tmp_path / "wuwa"), "wuwa_quality": "sd"}

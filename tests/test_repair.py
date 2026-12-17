@@ -115,6 +115,9 @@ def test_czn_repair_refuses_while_the_game_is_running(tmp_path, monkeypatch):
 def _direct_arknights(tmp_path) -> tuple[ArknightsBackend, object]:
     install = tmp_path / "install"
     install.mkdir()
+    # An installed game has files: an empty folder outside home and off a mounted drive reads
+    # as an unplugged drive (storage._drive_looks_gone), as on CI where /tmp is not a mount.
+    (install / "Arknights.exe").write_bytes(b"MZ")
     manifest = tmp_path / "manifest.json"
     manifest.write_text("{}")
     backend = ArknightsBackend(

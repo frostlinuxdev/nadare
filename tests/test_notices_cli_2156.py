@@ -202,3 +202,48 @@ def test_the_notices_command_lives_outside_the_app_module():
     # app.py stays under its size limit (#1601); the command's code is in notices_cli.
     assert notices_cli.run.__module__ == "nadare.notices_cli"
     assert not hasattr(app, "_run_notices")
+
+
+def test_cli_backoff_reports_failure_without_retry(capsys):
+    fetch = _Fetch(error=OSError("offline"))
+    for _ in range(2):
+        code, captured = _run(capsys, all_notices=True, fetch=fetch)
+        assert code == 1 and "could not fetch" in captured.err
+        assert not captured.out
+    assert notices.load(URL, fetch=fetch) == []
+    assert fetch.calls == 1
+
+
+def test_all_shows_minimum_version_and_package(capsys):
+    payload = {"notices": [{"id": "restricted", "text": "Newer builds",
+                            "above": "0.1.0b34", "packaging": ["flatpak"],
+                            "requires": ["above", "packaging"]}]}
+    code, captured = _run(capsys, all_notices=True, fetch=_Fetch(payload))
+    assert code == 0
+    assert "0.1.0b34 or newer" in captured.out and "flatpak" in captured.out
+    assert "all games" not in captured.out and "stale" not in captured.out
+
+
+# ------------------------------------------------------------------ fixed_in and until
+def _rows(capsys, *items: dict) -> list[str]:
+    code, out = _run(capsys, all_notices=True, fetch=_Fetch({"notices": list(items)}))
+    assert code == 0
+    return out.out.splitlines()[1:]
+
+
+def test_all_shows_fixed_in_and_until_in_reaches(capsys):
+    [row] = _rows(
+        capsys,
+        {"id": "f", "text": "t", "fixed_in": "0.1.0b41", "until": "2027-01-31"},
+    )
+    assert "fixed in 0.1.0b41" in row and "until 2027-01-31" in row
+
+
+def test_all_marks_stale_once_fixed_in_is_reached(capsys):
+    [row] = _rows(capsys, {"id": "f", "text": "t", "fixed_in": RUNNING})
+    assert row.endswith("[stale]")
+
+
+def test_all_marks_ended_once_until_has_passed(capsys):
+    [row] = _rows(capsys, {"id": "f", "text": "t", "until": "2000-01-01"})
+    assert row.endswith("[ended]")

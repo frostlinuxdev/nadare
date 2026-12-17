@@ -223,7 +223,7 @@ def test_logs_dialog_save_zip_passes_the_game_folders(qtbot, tmp_path, monkeypat
     monkeypatch.setattr(
         module.QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "o.zip"), "")
     )
-    monkeypatch.setattr(module.logview, "bundle", lambda *a, **k: seen.update(k) or 0)
+    monkeypatch.setattr(module.logview, "diagnostic_bundle", lambda *a, **k: seen.update(k) or 0)
 
     dlg._save_zip()
 

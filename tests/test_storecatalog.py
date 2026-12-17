@@ -208,7 +208,11 @@ def test_every_size_in_a_page_notice_is_a_declared_hint_in_one_unit(kind, monkey
     assert not re.search(r"\d\s*GB\b", text), kind
     # The Store card shows the figure the Store sheet's download line names.
     entry = next(item for item in entries() if item.kind == kind)
-    assert backends.install_choice(kind) is None
+    asked = backends.install_choice(kind)
+    if asked is not None:
+        # NTE's voice language (#2373): the notice names the game files, each choice adds a
+        # pack to them, and "None" is exactly the declared download.
+        assert min(asked[1].values()) == backends.download_size_hint(kind), kind
     assert entry.size_bytes == backends.download_size_hint(kind)
 
 

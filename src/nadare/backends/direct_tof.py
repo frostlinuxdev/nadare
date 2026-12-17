@@ -55,7 +55,8 @@ class TofBackend(PublisherLauncherGuard, ObjectPatchMixin, DirectBackend):
     def _direct_argv(self, target: Path) -> list[str]:
         try:
             launcher = nte_launcher.ensure_tof_launcher(
-                self.install_dir(), data_dir=self._data_dir()
+                self.install_dir(), data_dir=self._data_dir(),
+                emit=self.ctx.emit, cancel=self.ctx.cancel,
             )
         except nte_launcher.TofLauncherError as exc:
             raise BackendError(f"cannot prepare the Tower of Fantasy launcher: {exc}") from exc

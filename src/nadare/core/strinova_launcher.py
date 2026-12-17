@@ -93,17 +93,6 @@ def _sha256(path: Path, cancel: Any = None) -> str:
     return _dl.hash_file(path, cancel=cancel)["sha256"]
 
 
-def _normalise_pin(value: str) -> str:
-    """The pin as compared and reported: hex digits are case-insensitive."""
-    return str(value or "").strip().lower()
-
-
-def _pin_is_valid(value: str) -> bool:
-    """A pinned installer hash is exactly 64 lowercase hex digits."""
-    text = _normalise_pin(value)
-    return len(text) == 64 and all(char in "0123456789abcdef" for char in text)
-
-
 def _check_cancel(cancel: Any) -> None:
     """Raise :class:`Cancelled` when the player asked to stop."""
     if cancel is not None:
@@ -136,8 +125,8 @@ def _fetch_installer(
     """
     # The installer is extracted and its files are then run, so refuse a build with no usable
     # pin before asking the publisher for anything.
-    sha = _normalise_pin(INSTALLER_SHA256)
-    if not _pin_is_valid(sha):
+    sha = _dl.installer_sha256(INSTALLER_SHA256)
+    if sha is None:
         raise StrinovaLauncherError(
             "the Strinova installer has no valid checksum in this build; "
             "Nadare will not unpack an unpinned installer"
@@ -736,7 +725,7 @@ def ensure_launcher(
                     "extracted from the official installer"
                 )
 
-            sha = _normalise_pin(INSTALLER_SHA256)
+            sha = _dl.installer_sha256(INSTALLER_SHA256)
             if download is None:
 
                 def _download(url: str, dest: Path) -> Any:

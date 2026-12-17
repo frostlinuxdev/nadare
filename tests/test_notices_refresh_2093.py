@@ -88,6 +88,7 @@ def _window(tmp_path, monkeypatch, calls, **config_values):
     from nadare.gui.main_window_parts import operations
 
     monkeypatch.setattr(operations.QMessageBox, "warning", lambda *a, **k: None)
+    monkeypatch.setattr(operations.QMessageBox, "exec", lambda self: 0)
     config = Config.load(tmp_path / "config.json")
     config.data.update(config_values)
     return MainWindow(config)

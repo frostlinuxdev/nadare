@@ -19,6 +19,7 @@ from . import (
     gamesandbox,
     hostlibs,
     linkrelay,
+    mangohud,
     paths,
     protoncmd,
     sandbox,
@@ -224,6 +225,46 @@ class SandboxMixin:
             )
         return located
 
+    _overlay_temp = None
+
+    def _overlay_files(self, env):
+        """Stage individual private copies for both read-only sandbox transports."""
+        updated = dict(env)
+        files = []
+        for enabled, variable, relative in (
+            ("MANGOHUD", "MANGOHUD_CONFIGFILE", "MangoHud/MangoHud.conf"),
+            ("ENABLE_VKBASALT", "VKBASALT_CONFIG_FILE", "vkBasalt/vkBasalt.conf"),
+        ):
+            if updated.get(enabled) != "1":
+                continue
+            requested = updated.pop(variable, "")
+            if enabled == "MANGOHUD" and updated.get("MANGOHUD_CONFIG"):
+                continue
+            snapshot = mangohud.overlay_snapshot(relative, requested)
+            if snapshot:
+                source, contents = snapshot
+                try:
+                    if self._overlay_temp is None:
+                        cache = paths.cache_dir()
+                        cache.mkdir(parents=True, exist_ok=True)
+                        self._overlay_temp = tempfile.TemporaryDirectory(dir=cache)
+                    staged = Path(self._overlay_temp.name) / source.name
+                    staged.write_bytes(contents)
+                    staged.chmod(0o400)
+                except OSError:
+                    self.info(f"Sandbox: could not copy {source.name}")
+                else:
+                    files.append(staged)
+                    updated[variable] = str(staged)
+                    self.info(f"Sandbox: sharing a read-only copy of {source}")
+                    continue
+            if enabled == "MANGOHUD":
+                preset = mangohud.choice(self.ctx.profile)
+                if preset in mangohud.PRESETS:
+                    updated["MANGOHUD_CONFIG"] = mangohud.PRESETS[preset]
+                    self.info("Sandbox: using the MangoHud preset")
+        return updated, files
+
     def _secure_wrap(
         self,
         argv: list[str],
@@ -290,6 +331,9 @@ class SandboxMixin:
                 pipe = self._start_link_relay(cache)
             tree = self._steam_runtime_tree(argv, thing)
             try:
+                if subject == "game":
+                    env, overlays = self._overlay_files(env)
+                    read_only = (*read_only, *overlays)
                 wrapped = gamesandbox.wrap_flatpak(
                     argv,
                     env,
@@ -364,6 +408,9 @@ class SandboxMixin:
         )
         self._sandbox_scratch = scratch
         try:
+            if subject == "game":
+                env, overlays = self._overlay_files(env)
+                read_only = (*read_only, *overlays)
             wrapped = gamesandbox.wrap(
                 argv,
                 env,
@@ -468,6 +515,9 @@ class SandboxMixin:
 
     def _cleanup_sandbox_scratch(self) -> None:
         """Delete this run's disk-backed Sandbox scratch directories (#2045)."""
+        if self._overlay_temp is not None:
+            self._overlay_temp.cleanup()
+            self._overlay_temp = None
         scratch, self._sandbox_scratch = self._sandbox_scratch, None
         if scratch is not None:
             scratch.cleanup()

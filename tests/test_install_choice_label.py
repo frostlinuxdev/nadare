@@ -25,6 +25,27 @@ def test_the_label_names_the_chosen_quality(profile, expected):
     assert backends.install_choice_label("direct-wuwa", profile) == expected
 
 
+@pytest.mark.parametrize(
+    ("profile", "expected"),
+    [
+        ({}, "Voice language: English"),  # unset falls back to default, not "none" (#2500)
+        ({"nte_voice_packs": None}, "Voice language: English"),
+        ({"nte_voice_packs": ""}, "Voice language: English"),
+        ({"nte_voice_packs": "   "}, "Voice language: English"),
+        ({"nte_voice_packs": "none"}, "Voice language: None"),
+        ({"nte_voice_packs": " NONE "}, "Voice language: None"),
+        ({"extra": {"nte_voice_packs": "ja"}}, "Voice language: Japanese"),
+        ({"extra": {"nte_voice_packs": "none"}}, "Voice language: None"),
+        ({"extra": {"nte_voice_packs": ""}}, "Voice language: English"),
+        ({"extra": {"nte_voice_packs": None}}, "Voice language: English"),
+        ({"nte_voice_packs": "", "extra": {"nte_voice_packs": "ko"}}, "Voice language: Korean"),
+        ({"nte_voice_packs": "bogus"}, "Voice language: English"),
+    ],
+)
+def test_nte_voice_label_uses_default_when_unset_and_keeps_none_choice(profile, expected):
+    assert backends.install_choice_label("direct-nte", profile) == expected
+
+
 @pytest.mark.parametrize("kind", ["direct-pgr", "wine", "no-such-kind", ""])
 def test_games_without_a_choice_have_no_label(kind):
     assert backends.install_choice_label(kind, {}) == ""

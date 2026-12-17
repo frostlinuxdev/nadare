@@ -1049,8 +1049,13 @@ def wrap(
 
     bound: list[Path] = []
 
-    def bind(path: Path | None, *, read_only: bool = False) -> None:
-        if path is None or any(_inside(path, done) for done in bound):
+    def bind(path: Path | None, *, read_only: bool = False, over_writable: bool = False) -> None:
+        # ``over_writable``: mount a read-only path even inside a writable bind. bwrap applies the
+        # later read-only bind over the writable parent, so a runner kept in the prefix or game
+        # folder cannot be changed by the game and then run outside the Sandbox next time.
+        if path is None or path in bound:
+            return
+        if not over_writable and any(_inside(path, done) for done in bound):
             return
         bound.append(path)
         flags.extend(["--ro-bind" if read_only else "--bind", str(path), str(path)])
@@ -1112,7 +1117,7 @@ def wrap(
     resolved_prefix = resolved["prefix"]
     bind(resolved_prefix)
     bind(resolved["game folder"])
-    bind(resolved["runner folder"], read_only=True)
+    bind(resolved["runner folder"], read_only=True, over_writable=True)
     alias(prefix)
     alias(install_dir)
     alias(runner_dir, read_only=True)
@@ -1392,11 +1397,23 @@ def _flatpak_spawn() -> str | None:
 
 
 def _expose(
-    flags: list[str], exposed: list[Path], path: str | Path | None, *, read_only: bool = False
+    flags: list[str],
+    exposed: list[Path],
+    path: str | Path | None,
+    *,
+    read_only: bool = False,
+    over_writable: bool = False,
 ) -> None:
-    """Add ``path`` to the Flatpak sandbox unless it is missing or already exposed."""
+    """Add ``path`` to the Flatpak sandbox unless it is missing or already exposed.
+
+    ``over_writable`` exposes a read-only path even inside a writable one: the portal mounts
+    every read-only path after the writable ones, so it ends up read-only (a runner inside the
+    prefix or game folder).
+    """
     target = _existing(path)
-    if target is None or any(_inside(target, done) for done in exposed):
+    if target is None or target in exposed:
+        return
+    if not over_writable and any(_inside(target, done) for done in exposed):
         return
     exposed.append(target)
     option = "--sandbox-expose-path-ro" if read_only else "--sandbox-expose-path"
@@ -1488,7 +1505,7 @@ def wrap_flatpak(
         pass  # exposed only if it exists; Proton then reports the real problem
     _expose(flags, exposed, prefix)
     _expose(flags, exposed, install_dir)
-    _expose(flags, exposed, runner_dir, read_only=True)
+    _expose(flags, exposed, runner_dir, read_only=True, over_writable=True)
 
     cache_root = env.get("XDG_CACHE_HOME")
     cache = Path(cache_root) / paths.app_name() / _CACHE_FOLDER if cache_root else None

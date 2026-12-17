@@ -13,14 +13,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import stat
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from . import directdl
+from . import atomicfile, directdl
 from .crc64 import crc64_file
 
 log = logging.getLogger(__name__)
@@ -55,16 +54,7 @@ def read(root: Path, game: str, *, version: str | None = None) -> dict[str, dict
     game's, or (when ``version`` is given) another version's. An entry with an unsafe path or
     no usable size and hash is left out."""
     try:
-        fd = os.open(record_path(root), os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError:
-        return {}
-    try:
-        with os.fdopen(fd, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return {}
-            raw = handle.read(_LIMIT + 1)
-        if len(raw) > _LIMIT:
-            return {}
+        raw = atomicfile.read_regular_bytes(record_path(root), max_bytes=_LIMIT)
         payload = json.loads(raw)
     except (OSError, ValueError):
         return {}

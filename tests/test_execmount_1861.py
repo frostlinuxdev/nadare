@@ -84,8 +84,8 @@ def test_the_message_says_how_to_fix_it(noexec):
     text = caught.value.message
     assert str(noexec) in text
     assert "noexec" in text
-    assert "/etc/fstab" in text
-    assert "exec" in text and "users" in text
+    assert "/etc/fstab" not in text and "remount" not in text
+    assert "folder on another drive" in text
 
 
 def test_play_is_refused_when_the_install_drive_is_noexec(noexec, tmp_path, monkeypatch):

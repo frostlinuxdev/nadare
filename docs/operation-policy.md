@@ -21,8 +21,8 @@ launch and capability tests cover the adapter-specific pieces.
   while its launch worker is active; Stop queues after cancelling that worker.
   Background probes do not queue behind it. Predownload has its own GUI controller.
 - Cancellation describes the GUI offer/cooperative worker token, not a guarantee that
-  every backend step can be interrupted. CLI SIGINT retains exit 130. Verify and quality
-  cleanup have no GUI Cancel button. Resume for install/update/repair requires the
+  every backend step can be interrupted. CLI SIGINT retains exit 130. The GUI offers Cancel for
+  Verify and Quick Verify when `verify_cancellable` is true. Quality cleanup has no Cancel button. Resume for install/update/repair requires the
   backend's `supports_resume`; predownload reuses its backend cache, without GUI Pause.
 - **C/G** account notice means CLI/GUI respectively. A notice is needed only for a
   backend requiring acknowledgment. CLI refusal is still exit 2; GUI asks in a dialog.
@@ -33,14 +33,14 @@ launch and capability tests cover the adapter-specific pieces.
 | Operation | Resources / scope | While game runs | Cancel | Resume | Account C/G | Adapter prerequisites |
 |---|---|---|---|---|---|---|
 | status | none | allowed | yes | no | no/no | CLI published-version refresh; Flatpak status report |
-| install | O / profile; GUI disk promise | Backend | yes | supports_resume | yes/yes | CLI selected-size check; GUI reservation and confirmation |
+| install | O / profile; CLI and GUI disk reservation | Backend | yes | supports_resume | yes/yes | CLI selected-size check; GUI confirmation |
 | update | O / profile | Backend | yes | supports_resume | yes/yes | backend update checks; GUI confirmation |
 | repair | O / profile | Backend | yes | supports_resume | yes/yes | best-effort remembered runtime-failure reset; GUI confirmation |
 | remake_prefix | O / profile | Backend | yes | no | yes/yes | CLI --yes (otherwise exit 2); GUI rebuild confirmation |
 | login | none | Backend | yes | no | no/no | GUI unofficial-launcher notice |
 | launch | probe O/P, hold none | Backend | yes | no | yes/yes | launchgate graphics/restart guards; GUI unofficial notice |
 | stop | none | allowed | yes | no | no/no | CLI status probe and stop result wording |
-| verify | none | Backend | no | no | no/no | backend verify; CLI formats report and not-installed hint |
+| verify, verify_quick | none | Backend | verify_cancellable | no | no/no | backend verify; CLI formats report and not-installed hint |
 | set_remember | none | Backend | yes | no | no/no | GUI payload; backend capability; persist_flag=False |
 | logout | none | Backend | yes | no | no/no | backend capability |
 | news | none | allowed | yes | no | no/no | GUI source; unavailable feed fallback |
@@ -52,8 +52,8 @@ launch and capability tests cover the adapter-specific pieces.
 O and P are acquired in that order and released in reverse order on success, error,
 cancel and partial acquisition failure. Launch permits O when P is also held; it
 refuses O alone with the existing `OPERATION_IN_PROGRESS` wording. Ordinary operations
-refuse a held O with the existing `OPERATION_BUSY` wording. A fresh GUI install promises
-`max(0, install_size_hint - tree_bytes(folder))` bytes until it ends. Promises are
+refuse a held O with the existing `OPERATION_BUSY` wording. A fresh CLI or GUI install reserves
+`max(0, diskspace.install_estimate(backend) - tree_bytes(folder))` bytes until it ends. Promises are
 accounted by filesystem and profile owner, not an installation-folder mutex. Update
 and repair do not reserve disk space.
 
@@ -79,13 +79,10 @@ this extraction, not assertions that history proves deliberate design.
 1. **Account notice on repair/rebuild.** Resolved (#1567, the GUI is the reference): the GUI
    now asks before Repair and Rebuild prefix as well, as the CLI did, because both change an
    unofficial-launcher game's files like Install and Update. Both adapters read the same set.
-2. **Install space.** `4daa2bb6` explicitly added the CLI's early space refusal;
-   `eb225dc6` explicitly added GUI concurrent reservations (#770), allowing a lone
-   install regardless of the estimate. CLI checks the selected quality's size;
-   worker reservations use the backend size hint and tolerate an unresolvable folder.
-   GUI also asks its download-size/space question before creating a worker. Preserve
-   these deliberately different interaction points and existing size/error behavior.
-   Both paths now enter the same preflight context; only GUI owns a reservation.
+2. **Install space.** The CLI checks available space up front. The GUI asks for
+   confirmation before creating the worker. Both reserve the remaining bytes during
+   preflight using the selected quality and peak space estimate. If the destination
+   or estimate is unavailable, preflight skips the reservation.
 3. **Repair runtime retry.** `db885814` added both best-effort reset paths. GUI emits
    the existing Visual C++ status event when a marker was cleared; CLI stays quiet.
    GUI propagates `BackendError`, CLI swallows it; both swallow the same five ordinary

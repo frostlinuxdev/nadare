@@ -18,7 +18,6 @@ fetches whatever is still missing or different, exactly as before.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 import shutil
@@ -31,6 +30,7 @@ from urllib.parse import quote
 
 from . import directdl, diskspace, krdiff
 from .directdl import require_https
+from .download import regular_file_md5 as _md5_of
 from .events import Cancel, Cancelled, Event, emitter
 
 log = logging.getLogger(__name__)
@@ -261,23 +261,6 @@ def predownload_files(patches: PatchPlan, plan: directdl.Plan) -> list[directdl.
 
 
 # ---- applying ---------------------------------------------------------------------------------
-
-
-def _md5_of(path: Path, cancel: Cancel | None) -> str | None:
-    """md5 of a regular file (no link followed), or ``None`` when it is not one."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError:
-        return None
-    with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            return None
-        digest = hashlib.md5()
-        while block := handle.read(krdiff.BLOCK):
-            if cancel is not None:
-                cancel.raise_if_cancelled()
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _matches(root: Path, ref: FileRef, cancel: Cancel | None) -> bool:

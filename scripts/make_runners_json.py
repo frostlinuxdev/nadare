@@ -45,7 +45,7 @@ if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
 from nadare.core import releasesig, updatecheck  # noqa: E402
-from nadare.core.runnerindex import plain_file_name  # noqa: E402
+from nadare.core.runnerindex import plain_file_name, version_key  # noqa: E402
 from nadare.core.runners import RUNNERS  # noqa: E402
 
 TAG_RE = re.compile(r"[A-Za-z0-9._-]{1,100}")
@@ -231,10 +231,6 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
-def _numbers(tag: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in re.findall(r"\d+", tag))
-
-
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -246,10 +242,10 @@ def main(argv: list[str] | None = None) -> int:
     write_body(output, body)
     row = body["runners"][args.family]
     floor = RUNNERS[args.family].tested
-    if floor and _numbers(row["tag"]) < _numbers(floor[0]):
+    if floor and version_key(row["tag"]) < version_key(floor[0]):
         print(
             f"warning: {row['tag']} is older than Nadare's built-in pin {floor[0]}; "
-            "every Nadare released so far refuses this body and keeps its own pin",
+            "clients with this floor ignore the entry for this family",
             file=sys.stderr,
         )
     print(f"wrote {output} ({row['size']} bytes, sha256 {row['sha256']})")

@@ -846,3 +846,16 @@ def test_maintainer_script_refuses_an_archive_named_for_another_tag(tmp_path):
     assert result.returncode == 2, result.stderr
     assert "tag" in result.stderr
     assert not output.exists()
+
+
+def test_publisher_warns_about_release_candidate_below_final(tmp_path):
+    tag = runners.RUNNERS["dwproton"].tested[0] + "-rc1"
+    archive = tmp_path / (tag + "-x86_64.tar.xz")
+    archive.write_bytes(b"archive")
+    result = _run_script(
+        tag, str(archive), "--epoch", "2", "--test-report", "https://example.org/test",
+        "--output", str(tmp_path / "runners.json"),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "older than Nadare's built-in pin" in result.stderr
+    assert "dwproton" in result.stderr and "family" in result.stderr

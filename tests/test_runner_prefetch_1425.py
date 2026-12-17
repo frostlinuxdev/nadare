@@ -186,8 +186,8 @@ class _Win:
         self.config = config
         self.measured = []
 
-    def _measure_stale(self, profiles):
-        self.measured.append(profiles)
+    def _clean_old_runners(self, pin):
+        self.measured.append(pin)
 
 
 def _sync_threads(monkeypatch):
@@ -203,14 +203,14 @@ def _sync_threads(monkeypatch):
     monkeypatch.setattr(threading, "Thread", T)
 
 
-def test_gui_prefetch_then_offers_the_old_runners(monkeypatch):
+def test_gui_prefetch_cleans_old_runners(monkeypatch):
     _sync_threads(monkeypatch)
     seen = []
     monkeypatch.setattr(runners, "prefetch", lambda p, **k: seen.append(p) or [Path("/new")])
     win = _Win(_Cfg({"check_updates": True}, {"g": {"backend": "wine"}}))
     win._start_runner_prefetch()
     assert seen == [{"g": {"backend": "wine"}}]
-    assert win.measured == [{"g": {"backend": "wine"}}], "the old pin is offered for deletion"
+    assert win.measured == [Path("/new")]
 
 
 def test_gui_no_offer_when_nothing_was_downloaded(monkeypatch):
@@ -309,3 +309,37 @@ def test_prefetch_downloads_the_deck_pin(deck, monkeypatch):
     runners.prefetch({"g": AZUR}, settings={})
     runners.prefetch({"g": AZUR}, settings={"steam_deck_mode": False})
     assert fetched == ["ge", "dwproton"]
+
+
+def test_quiet_cleanup_protects_other_builds(root, monkeypatch, caplog):
+    import logging
+
+    from runner_layout import make_runner
+
+    from nadare.core import process, runnercleanup, steamglue
+
+    pin = make_runner(root / runners.pinned_tag("dwproton"))
+    old, named, mapped, running, custom, linked = [
+        make_runner(root / f"dwproton-11.0-{i}") for i in range(11, 17)
+    ]
+    for path in (old, named, mapped, running, linked):
+        runners.write_file_manifest(path)
+    steam = root.parent / "steam"
+    (steam / "steamapps").mkdir(parents=True)
+    (steam / "config").mkdir()
+    steamglue.config_vdf(steam).write_text(
+        f'"CompatToolMapping" {{ "7" {{ "name" "{mapped.name}" }} }}'
+    )
+    monkeypatch.setattr(steamglue, "_ROOTS", (steam,))
+    monkeypatch.setattr(runners, "steam_runners", lambda: [linked])
+    record = process.ProcessRecord(1, [str(running / "proton")], {}, None)
+    monkeypatch.setattr(process.ProcessScanRound, "records", lambda self: (record,))
+    profiles = {"g": {"runner": named.name}}
+    runnercleanup.after_download(pin, lambda: profiles)
+    assert old.exists()
+    runners.write_file_manifest(pin)
+    with caplog.at_level(logging.INFO):
+        runnercleanup.after_download(pin, lambda: profiles)
+    assert not old.exists()
+    assert all(p.exists() for p in (pin, named, mapped, running, custom, linked))
+    assert f"Removed {old.name}, replaced by {pin.name}" in caplog.text

@@ -25,13 +25,13 @@ import struct
 import threading
 import zlib
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
-from . import paths
+from . import paths, process
 from .events import Cancel, Cancelled
+from .runlog import ContextThreadPoolExecutor as ThreadPoolExecutor
 
 
 class SevenZipError(ValueError):
@@ -1137,12 +1137,8 @@ def _sweep_dead_staging(final: Path) -> None:
             continue
         if pid == os.getpid():
             continue
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not process.pid_alive(pid):
             (final.parent / name).unlink(missing_ok=True)
-        except OSError:
-            continue  # alive (or not ours to signal): leave it
 
 
 def _write_empty(dest: Path, relative: str) -> Path:

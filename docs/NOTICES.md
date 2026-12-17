@@ -13,7 +13,10 @@ needed update can be announced without a release, including to builds that canno
       "id": "endfield-2026-10",
       "text": "Arknights: Endfield installs are failing right now; a fix is coming.",
       "severity": "warn",
-      "below": "0.1.0b11",
+      "above": "0.1.0b34",
+      "below": "0.1.0b40",
+      "packaging": ["flatpak"],
+      "requires": ["above", "packaging"],
       "kinds": ["direct-endfield"],
       "link": "https://github.com/frostlinuxdev/nadare/issues/1"
     }
@@ -27,6 +30,9 @@ needed update can be announced without a release, including to builds that canno
 | `text` | Required, plain text, up to 280 characters (control characters are stripped). |
 | `severity` | `info` (default), `warn` or `block`. The most severe applicable notice is shown; `block` has no Later button. It is only a banner: nothing is ever disabled. |
 | `below` | Optional version. The notice applies only to Nadare builds older than this. |
+| `above` | Minimum Nadare version, inclusive. |
+| `packaging` | Optional list containing `flatpak`, `appimage` or both. Only matching installations receive the notice. |
+| `requires` | List every new filter used, including `above` and `packaging`. Nadare skips a notice if it does not support a listed filter. Older builds that predate `requires` may show it more widely, so name the affected builds in the text too. |
 | `kinds` | Optional list of game kinds (for example `direct-endfield`). Applies only to users who have a profile of one of them. |
 | `link` | Optional. Shown as a *Learn more* button the user must click. Only `https://github.com/...`, `https://frostlinuxdev.github.io/...` or the host the feed came from are accepted. |
 | `added` | Optional date (`YYYY-MM-DD`) the entry was added to the index; `added_at` is accepted as another spelling. Shown by `nadare notices --all`. |
@@ -37,9 +43,9 @@ no code, nothing is opened or downloaded automatically.
 ## Listing the notices
 
 `nadare notices` prints the notices this install would show, using the same filter as the
-banner (running version and installed game kinds). `nadare notices --all` prints every notice
-the served index carries, one line each: id, severity, who it reaches (game kinds and the
-version range), the date the index recorded when there is one, and the text. A notice whose
+banner (running version, packaging and installed game kinds). `nadare notices --all` prints every notice
+the served index carries, with one line per notice showing id, severity, who it reaches (game kinds,
+packaging and version range), the date the index recorded when there is one, and the text. A notice whose
 `below` version is at or under the running version is marked `[stale]`, because no user of
 that version would be shown it. A failed fetch prints one line and exits non-zero.
 

@@ -61,15 +61,6 @@ def _read() -> dict:
         return {}
 
 
-def _unique(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate field")
-        result[key] = value
-    return result
-
-
 def _asset(spec, tag: str, file_name: Any = None) -> str:
     """The archive name for ``tag``: the entry's ``file``, else the built-in derivation."""
     if not spec.tested or not spec.pinned_asset:
@@ -113,7 +104,7 @@ def _numbers(tag: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", tag))
 
 
-def _version_key(tag: str) -> tuple[tuple[int, ...], int, int]:
+def version_key(tag: str) -> tuple[tuple[int, ...], int, int]:
     """Order numbered prereleases before their final, retaining runner build numbers."""
     prerelease = re.search(r"[-._]?(alpha|beta|preview|pre|rc)[-._]?(\d*)$", tag, re.I)
     if prerelease:
@@ -139,7 +130,7 @@ def _verified(envelope: Any) -> tuple[dict, list[str], list[str]]:
         target = Path(folder) / "runners.json"
         target.write_bytes(body.encode("utf-8"))
         releasesig.verify_detached(target, signature)
-    doc = json.loads(body, object_pairs_hook=_unique)
+    doc = json.loads(body, object_pairs_hook=indexfetch.unique_fields)
     if not isinstance(doc, dict) or type(doc.get("epoch")) is not int or doc["epoch"] < 1:
         raise ValueError("invalid epoch")
     rows = doc.get("runners")
@@ -186,10 +177,10 @@ def _verified(envelope: Any) -> tuple[dict, list[str], list[str]]:
         if "previous_tag" in row and not isinstance(row["previous_tag"], str):
             raise ValueError("invalid previous tag")
         floor, floor_hash = spec.tested
-        if _version_key(tag) < _version_key(floor):
+        if version_key(tag) < version_key(floor):
             below_floor.append(family)
             continue
-        if _version_key(tag) == _version_key(floor) and (
+        if version_key(tag) == version_key(floor) and (
             tag != floor
             or digest != floor_hash
             or row["size"] != spec.pinned_asset[1]
@@ -353,7 +344,7 @@ def _refresh_locked(bases: list[str], path: Path) -> list[Change]:
             ):
                 raise ValueError("manifest changes an accepted build")
             previous_tag = previous["tag"] if previous else spec.tested[0]
-            if _version_key(row["tag"]) < _version_key(previous_tag) and (
+            if version_key(row["tag"]) < version_key(previous_tag) and (
                 not prior or doc["epoch"] <= prior["epoch"]
                 or row.get("previous_tag") != previous_tag
             ):

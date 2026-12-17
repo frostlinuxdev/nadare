@@ -12,12 +12,10 @@ last. The record is advisory: any error reading or writing it is ignored.
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from pathlib import Path
 
 from .. import __version__
-from . import sandbox
+from . import atomicfile, sandbox
 
 #: Kept in the prefix root, next to ``drive_c``.
 RECORD_NAME = ".nadare-owner.json"
@@ -44,18 +42,9 @@ def _write(prefix: Path, path: Path, record: dict) -> None:
     try:
         if path.is_symlink():
             return
-        fd, temporary = tempfile.mkstemp(prefix=".nadare-owner.", dir=prefix)
+        atomicfile.write(path, json.dumps(record))
     except OSError:
-        return
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(record, handle)
-        os.replace(temporary, path)
-    except OSError:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
+        pass
 
 
 def check_and_record(

@@ -9,10 +9,6 @@ from __future__ import annotations
 
 import logging
 
-from PyQt6.QtWidgets import (
-    QMessageBox,
-)
-
 log = logging.getLogger("nadare.gui.main_window")
 
 
@@ -91,7 +87,7 @@ class PredownloadMixin:
                 self._auto_failure(profile, "Predownload stopped.")
 
     def _show_predownload_error(self, profile: str, message: str) -> None:
-        """The one place a predownload error is shown (tests replace this)."""
-        QMessageBox.warning(
-            self, "Predownload", f"{self._game_title(profile)}: {message}"
+        """The one place a predownload error is shown (tests replace this); offers logs (#2503)."""
+        self._warn_with_logs(
+            profile, "Predownload", f"{self._game_title(profile)}: {message}"
         )
