@@ -582,7 +582,7 @@ class GenshinBackend(HoyoVoicesMixin, DirectBackend):
 
 
 #: The installed client (offline fallback; live ``config.size`` wins when available, #2081).
-PGR_BYTES = int(68.42 * GB)
+PGR_BYTES = int(73.04 * GB)
 
 
 class PgrBackend(GraphicsApiMixin, DirectBackend):
@@ -612,10 +612,9 @@ class PgrBackend(GraphicsApiMixin, DirectBackend):
         ),
     )
     page_notice = (
-        f"Nadare downloads Punishing: Gray Raven ({human_size(PGR_BYTES)}) from Kuro's CDN "
-        "using the token the official launcher uses. Pointing Game folder at an existing "
-        "install (Steam, Heroic) checks every file against the index and downloads only what "
-        "differs.",
+        f"Nadare downloads Punishing: Gray Raven ({human_size(PGR_BYTES)}) from Kuro's servers. "
+        "Pointing Game folder at an existing install (Steam, Heroic) checks every file and "
+        "downloads only what differs.",
         "https://pgr.kurogame.net/",
         "Official site",
     )

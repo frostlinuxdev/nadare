@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""#2081: PGR live config.size hint (68.42 GB fallback) and Kuro CDN ordering/failover."""
+"""#2081: PGR live config.size hint (73.04 GB fallback, 7.0.0) and Kuro CDN ordering/failover."""
 
 from __future__ import annotations
 
@@ -46,15 +46,22 @@ def _fetch_from(routes: dict[str, bytes], seen: list[str] | None = None):
 
 
 # ---------------------------------------------------------------------------
-# Item 1: PGR size hint from live config.size + 68.42 GB fallback constant
+# Item 1: PGR size hint from live config.size + 73.04 GB fallback constant
 # ---------------------------------------------------------------------------
 
 
-def test_pgr_fallback_constant_updated_to_68_42_gb():
-    assert direct_games.PGR_BYTES == int(68.42 * GB)
+def test_pgr_fallback_constant_is_the_7_0_0_size():
+    # 7.0.0 on Kuro's bundle index: 73,039,152,231 bytes (#2378).
+    assert direct_games.PGR_BYTES == int(73.04 * GB)
     assert direct.PgrBackend.install_size_hint == direct_games.PGR_BYTES
     notice_text, _, _ = direct.PgrBackend.page_notice
     assert diskspace.human_size(direct_games.PGR_BYTES) in notice_text
+
+
+def test_pgr_notice_does_not_describe_the_cdn_token():
+    notice_text, _, _ = direct.PgrBackend.page_notice
+    assert "token" not in notice_text.lower()
+    assert "official launcher" not in notice_text.lower()
 
 
 def test_pgr_size_hint_reads_live_config_size_without_fetching_index_file():
@@ -65,7 +72,8 @@ def test_pgr_size_hint_reads_live_config_size_without_fetching_index_file():
     size = pgr.size_hint(fetch=fetch, fallback=direct_games.PGR_BYTES)
 
     assert size == LIVE_PGR_490_SIZE
-    assert seen == [pgr.index_url()]
+    # The bundle index is asked first; without it the token index's config.size is used.
+    assert seen == [pgr.BUNDLE_INDEX_URL, pgr.index_url()]
 
 
 @pytest.mark.parametrize("bad_size", [_MISSING, None, 0, -10, "not-a-number", True, False])
@@ -186,7 +194,7 @@ def test_pgr_fails_over_to_backup_cdn_when_primary_fails():
         backup + cfg["indexFile"]: (FIXTURES / "pgr_indexFile.json").read_bytes(),
     }
 
-    plan = pgr.resolve(_fetch_from(routes, seen))
+    plan = pgr.resolve_legacy(_fetch_from(routes, seen))
 
     assert seen == [
         pgr.index_url(),
@@ -199,7 +207,9 @@ def test_pgr_fails_over_to_backup_cdn_when_primary_fails():
     # When all CDNs fail, DirectError is raised after trying every CDN in priority order.
     all_fail_seen: list[str] = []
     with pytest.raises(dd.DirectError):
-        pgr.resolve(_fetch_from({pgr.index_url(): json.dumps(index_data).encode()}, all_fail_seen))
+        pgr.resolve_legacy(
+            _fetch_from({pgr.index_url(): json.dumps(index_data).encode()}, all_fail_seen)
+        )
     assert all_fail_seen == [
         pgr.index_url(),
         primary + cfg["indexFile"],
