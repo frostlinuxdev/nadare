@@ -6,12 +6,19 @@ Proton games are X11 windows (XWayland on a Wayland desktop) unless they run as 
 windows, so this reads a game's own frame in milliseconds, with no screenshot portal (slow, and
 on KDE it starts a launch-feedback animation per shot). A window that is not X11 (the desktop
 says ``_NET_ACTIVE_WINDOW`` is none) or cannot be read gives ``None``; the caller falls back.
+
+On XWayland (seen on NVIDIA with a fullscreen Proton game) a read after a pause, and sometimes
+the one after it, can return an old frame, seconds old; reads a few milliseconds later return
+the current one. So the window is read again until the picture
+changes, and that newer frame is kept; a picture that stays the same for :data:`SETTLE_LIMIT`
+is a still scene, and any of its reads is right.
 """
 
 from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +31,10 @@ _IS_VIEWABLE = 2
 
 #: Smaller windows are Wine's helper windows, not a game.
 MIN_SIZE = 64
+
+#: How long to keep reading for a newer frame, and the pause between reads (seconds).
+SETTLE_LIMIT = 0.2
+SETTLE_STEP = 0.01
 
 
 class _XImage(ctypes.Structure):
@@ -102,6 +113,25 @@ def _active_window(lib: Any, display: int) -> int:
             lib.XFree(data)
 
 
+def _read(
+    lib: Any, display: int, window: int, width: int, height: int, errors: list[int]
+) -> Frame | None:
+    image = lib.XGetImage(display, window, 0, 0, width, height, _ALL_PLANES, _ZPIXMAP)
+    try:
+        lib.XSync(display, 0)
+        if not image or errors:
+            return None
+        ximage = ctypes.cast(image, ctypes.POINTER(_XImage)).contents
+        if ximage.bits_per_pixel != 32 or ximage.byte_order != 0:  # LSBFirst only
+            return None
+        stride = ximage.bytes_per_line
+        data = ctypes.string_at(ximage.data, stride * ximage.height)
+        return Frame(ximage.width, ximage.height, stride, data)
+    finally:
+        if image:
+            lib.XDestroyImage(image)
+
+
 def capture_active_window() -> Frame | None:
     """The active X11 window's pixels, or ``None`` when there is none to read."""
     try:
@@ -121,7 +151,6 @@ def capture_active_window() -> Frame | None:
         if not display:
             return None
         previous = lib.XSetErrorHandler(ctypes.cast(on_error, ctypes.c_void_p))
-        image = None
         try:
             window = _active_window(lib, display)
             if not window:
@@ -132,19 +161,19 @@ def capture_active_window() -> Frame | None:
             width, height = attributes.width, attributes.height
             if attributes.map_state != _IS_VIEWABLE or min(width, height) < MIN_SIZE:
                 return None
-            image = lib.XGetImage(display, window, 0, 0, width, height, _ALL_PLANES, _ZPIXMAP)
-            lib.XSync(display, 0)
-            if not image or errors:
+            first = _read(lib, display, window, width, height, errors)
+            if first is None:
                 return None
-            ximage = ctypes.cast(image, ctypes.POINTER(_XImage)).contents
-            if ximage.bits_per_pixel != 32 or ximage.byte_order != 0:  # LSBFirst only
-                return None
-            stride = ximage.bytes_per_line
-            data = ctypes.string_at(ximage.data, stride * ximage.height)
-            return Frame(ximage.width, ximage.height, stride, data)
+            deadline = time.monotonic() + SETTLE_LIMIT
+            while time.monotonic() < deadline:
+                time.sleep(SETTLE_STEP)
+                newer = _read(lib, display, window, width, height, errors)
+                if newer is None:
+                    break
+                if newer.data != first.data:
+                    return newer
+            return first
         finally:
-            if image:
-                lib.XDestroyImage(image)
             lib.XSetErrorHandler(previous)
             lib.XCloseDisplay(display)
 
