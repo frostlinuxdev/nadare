@@ -271,5 +271,10 @@
   "Update available": "Update available",
   "Update now": "Update now",
   "{game} has an update": "{game} has an update",
-  "{path} is missing or empty.\n\nIf the game is on a drive that is not connected, connect the drive, then press Check again.\n\nIf you removed the game, choose Reinstall: Nadare then shows it as not installed.": "{path} is missing or empty.\n\nIf the game is on a drive that is not connected, connect the drive, then press Check again.\n\nIf you removed the game, choose Reinstall: Nadare then shows it as not installed."
+  "{path} is missing or empty.\n\nIf the game is on a drive that is not connected, connect the drive, then press Check again.\n\nIf you removed the game, choose Reinstall: Nadare then shows it as not installed.": "{path} is missing or empty.\n\nIf the game is on a drive that is not connected, connect the drive, then press Check again.\n\nIf you removed the game, choose Reinstall: Nadare then shows it as not installed.",
+  "Click, then press the key (for example Print or Ctrl+F12). Empty turns it off.": "Click, then press the key (for example Print or Ctrl+F12). Empty turns it off.",
+  "choose where screenshots go": "choose where screenshots go",
+  "Choose…": "Choose…",
+  "JPEG (smaller files)": "JPEG (smaller files)",
+  "PNG (lossless, about 6× larger)": "PNG (lossless, about 6× larger)"
 }
