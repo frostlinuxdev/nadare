@@ -14,7 +14,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from . import paths, process
+from . import atomicfile, paths, process, runlog
 
 #: The file the output goes to, directly in :func:`nadare.core.paths.logs_dir` so the
 #: support report can find it by name.
@@ -97,9 +97,20 @@ def save_report(
     folder = Path(logs) if logs is not None else paths.logs_dir()
     target = folder / LOG_NAME
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         output = result.stdout if isinstance(result.stdout, str) else ""
-        target.write_text(output, encoding="utf-8", errors="replace")
+        # Mask lines and write mode 0600 atomically, matching run logs (#2502).
+        masked_parts: list[str] = []
+        for part in output.splitlines(keepends=True):
+            if part.endswith("\r\n"):
+                ending, body = "\r\n", part[:-2]
+            elif part.endswith("\n"):
+                ending, body = "\n", part[:-1]
+            else:
+                ending, body = "", part
+            masked_parts.append(runlog.mask_log_line(body) + ending)
+        payload = "".join(masked_parts).encode("utf-8", errors="replace")
+        atomicfile.write(target, payload, mode=0o600)
     except OSError as exc:
         raise Skipped(f"could not write the log ({exc.strerror or exc})") from None
     return target

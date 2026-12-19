@@ -171,6 +171,13 @@ class ConsoleMixin:
             return "redownload"
         return "logs" if clicked is logs else "close"
 
+    def _copy_console(self) -> None:
+        from ...core import logview
+        from ..copy_feedback import flash_copied
+
+        QApplication.clipboard().setText(logview.redacted(self.console.toPlainText()))
+        flash_copied(self.console_copy)
+
     def _open_logs(self) -> None:
         # The game's own logs (Unity, Unreal, DXVK) go in the zip too, as from the main window.
         folders = {self._profile: gamelogs.folders(self._profile_data, name=self._profile)}

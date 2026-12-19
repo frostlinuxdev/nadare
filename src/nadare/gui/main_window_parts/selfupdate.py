@@ -27,7 +27,9 @@ from PyQt6.QtWidgets import (
 from ... import __version__
 from ...core import (
     diskspace,
+    hosting,
     selfupdate,
+    updatecheck,
 )
 
 log = logging.getLogger("nadare.gui.main_window")
@@ -47,15 +49,14 @@ class SelfUpdateMixin:
         """Ask the release page once per start, off the GUI thread."""
         if not self.config.data.get("check_updates", True):
             return
-        from ...core import channel, updatecheck
+        from ...core import channel
 
         if channel.is_unstable():
             # An unstable build is updated by hand: the stable release is not its next version.
             return
 
         if updatecheck.managed_updates():
-            # The AUR/Flatpak package manager owns updates; a release-page
-            # button would tempt the user into a second, mixed install.
+            # The package manager handles both the check and the update.
             return
 
         def run() -> None:
@@ -72,16 +73,28 @@ class SelfUpdateMixin:
         threading.Thread(target=run, name="nadare-update-check", daemon=True).start()
 
     def _show_update(self, info: Any) -> None:
-        self._update_url = str(info.url)
+        rebuild = updatecheck.pkgbuild_updates()
+        self._update_url = hosting.PKGBUILD_URL if rebuild else str(info.url)
         self._update_info = info
+        self._notice_update_failed = False
+        # A notice fixed by this release can now offer it (banner and game page).
+        self.game.set_update_offer(str(info.version))
+        if getattr(self, "_notice", None) is not None and not self.notice_banner.isHidden():
+            self._show_notice_banner()
         self.update_button.setText(f"Update available: v{info.version}")
-        self.update_button.setToolTip(f"{info.name}\n{info.url}")
+        self.update_button.setToolTip(f"{info.name}\n{self._update_url}")
         self.update_button.setVisible(True)
         self._update_version = str(info.version)
         if self.config.data.get("dismissed_update") != self._update_version:
+            message = f"Nadare v{info.version} is available (you have v{__version__})."
+            if rebuild:
+                self.update_banner.show_message(
+                    f"{message} Rebuild nadare-bin with the latest PKGBUILD.", "Open PKGBUILD"
+                )
+                self._set_update_tip("Get the new recipe and run makepkg -si in its folder.")
+                return
             updatable = self._self_update.can_update(info)
             short, detail = ("", "") if updatable else self._download_only_reason(info)
-            message = f"Nadare v{info.version} is available (you have v{__version__})."
             self.update_banner.show_message(
                 f"{message} {short}" if short else message,
                 "Update" if updatable else "Download",
@@ -154,6 +167,9 @@ class SelfUpdateMixin:
     def _on_update_installed(self, new: object) -> None:
         self._close_update_progress()
         self._restart_target = Path(str(new))
+        self._notice_update_failed = False
+        if self._notice_offers_update() and not self.notice_banner.isHidden():
+            self._show_notice_banner()
         self.update_button.setText("Restart to finish updating")
         self.update_banner.show_message(
             f"Nadare v{self._update_version} is installed. Restart to start using it.",
@@ -163,8 +179,16 @@ class SelfUpdateMixin:
 
     def _on_update_failed(self, message: str) -> None:
         self._close_update_progress()
-        # Not again this run: the release page is the way to get this version.
+        if self._notice_offers_update() and self._self_update.can_update(self._update_info):
+            self._notice_update_failed = True
+            self.update_banner.show_message("Nadare update failed.", "Retry")
+            if not self.notice_banner.isHidden():
+                self._show_notice_banner()
+            self._show_update_failure(message)
+            return
+        # Without a fix notice, keep the existing release page fallback.
         self._update_info = None
+        self.game.set_update_offer(None)
         self.update_banner.show_message(
             f"Nadare v{self._update_version} is available (you have v{__version__}). "
             "Nadare could not update itself; download it from the release page.",

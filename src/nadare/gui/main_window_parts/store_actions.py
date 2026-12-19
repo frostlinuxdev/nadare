@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
+from typing import Any
 
 from PyQt6.QtWidgets import (
     QDialog,
@@ -18,14 +20,31 @@ from PyQt6.QtWidgets import (
 from ...core import backends as core_backends
 from ...core import (
     diskspace,
+    fstype,
+    libraries,
+    pairedstorage,
     paths,
     steamstore,
 )
+from ...core.catalogspecs import PREFIX_ONLY_KINDS
 from ...core.storecatalog import game_of
-from ..add_game import PREFIX_ONLY_KINDS, AddGameDialog
+from ..drive_advice import linux_drive_hint
 from ..quick_install import VARIANT_CHANGED, QuickInstallDialog, facts_for
 
 log = logging.getLogger("nadare.gui.main_window")
+
+
+class _LazyAddGameDialog:
+    """Load the Add game wizard only when a dialog is actually opened."""
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        from ..add_game import AddGameDialog
+
+        return AddGameDialog(*args, **kwargs)
+
+
+#: Kept in this module's namespace so tests can patch it without importing the wizard.
+AddGameDialog = _LazyAddGameDialog
 
 
 class StoreActionsMixin:
@@ -167,8 +186,37 @@ class StoreActionsMixin:
                         )
                 return where, free, summary
 
+            # A library that holds game files only: the game is split, its Wine prefix in the
+            # Default library (#2544). The folders the split can go ahead for.
+            split_to: set[str] = set()
+
+            def split_offer(chosen: str | None) -> str:
+                split_to.clear()
+                if not chosen or kind in PREFIX_ONLY_KINDS:
+                    return ""
+                if not pairedstorage.is_split_eligible(kind):
+                    return ""
+                # A saved game-files-only role can now point to Linux (#2555).
+                if not fstype.is_windows_format(Path(chosen) / libraries.NADARE_DIR):
+                    return ""
+                problem = pairedstorage.check_prefix_library(
+                    libraries.default_root(), is_default=True
+                )
+                if problem:
+                    return (
+                        "This library holds game files only, and the Wine prefix goes in the "
+                        f"Default library, which cannot hold it right now: {problem} "
+                        f"{linux_drive_hint()}"
+                    )
+                split_to.add(chosen)
+                return (
+                    f"{linux_drive_hint()} The game files go here and the Wine prefix goes "
+                    "in the Default library."
+                )
+
             dialog = None
             choice_value = None
+            split_chosen = False
             if not assume or notice:
                 group = game_of(kind)
                 builds = group.entries if group is not None else ()
@@ -181,15 +229,17 @@ class StoreActionsMixin:
                     choice=asked[0] if asked else None,
                     choice_sizes=sizes,
                     on_choice=pick,
-                    libraries=self._library_choices(),
+                    libraries=self._library_choices(kind),
                     # What the Store detail page used to show, now before Install (#1536).
                     facts=facts_for(kind),
                     variants=[(build.variant or build.title, build.kind) for build in builds],
                     current_kind=kind,
+                    split_offer=split_offer,
                 )
                 outcome = dialog.exec()
                 accepted = outcome == QDialog.DialogCode.Accepted
                 choice_value = dialog.choice_value
+                split_chosen = dialog.split_chosen and dialog.chosen_folder in split_to
                 other_build = dialog.variant_kind if outcome == VARIANT_CHANGED else ""
                 dialog.deleteLater()
                 if other_build and other_build != kind:
@@ -197,6 +247,8 @@ class StoreActionsMixin:
                     return other_build
                 if not accepted:
                     return ""
+            if split_chosen:
+                helper.use_split_prefix()
             profile = helper.create_profile()
             if not profile:
                 QMessageBox.warning(

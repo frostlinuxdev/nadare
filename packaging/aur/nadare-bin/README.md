@@ -1,20 +1,31 @@
-# AUR `nadare-bin`
+# Build nadare-bin on Arch Linux
 
-Wraps the upstream AppImage: unpacked into `/opt/nadare`, `/usr/bin/nadare`
-symlinks to it. Builds with plain `makepkg`; no source package because
-`python-curl-cffi` is not in `extra`.
+The recipe lives in Nadare's GitHub repository. It downloads the release AppImage,
+checks its SHA-256 digest and unpacks it under `/opt/nadare`. The package installs a
+desktop entry and `/usr/bin/nadare`. You can use it without FUSE.
 
-The package is **not on the AUR yet**: these are the steps for when it is published.
+## Install
 
-Per release:
+1. Install the Arch build tools with `sudo pacman -S --needed base-devel`.
+2. Download the [repository ZIP](https://github.com/frostlinuxdev/nadare/archive/refs/heads/main.zip)
+   and extract it. Open a terminal in `nadare-main/packaging/aur/nadare-bin/`.
+   If you already have a checkout, use that folder in the checkout.
+3. Review `PKGBUILD`, including its source and checksum. Run the following as your
+   regular user and approve the dependency and installation prompts.
 
-1. Bump `pkgver`, reset `pkgrel=1`.
-2. `updpkgsums` (or copy the hash from the release's `SHA256SUMS`).
-3. `makepkg --printsrcinfo > .SRCINFO`
-4. Build in a clean chroot (`extra-x86_64-build`), run `namcap`, then push the
-   `PKGBUILD` and `.SRCINFO` to the AUR repo.
+   ```sh
+   makepkg -si
+   ```
 
-`namcap` reports `ELF files outside of a valid path ('opt/')` and RELRO/PIE
-warnings: expected for a prebuilt bundle. It also reports `libpcre.so.3` /
-`libselinux.so.1` for the bundled glib; the app starts anyway on Arch (checked
-with `nadare --version` and an offscreen GUI start), but re-check on each bump.
+4. Start Nadare from the applications menu or run `nadare`.
+
+## Update
+
+When Nadare reports a new release, choose **Open PKGBUILD**. Download a fresh copy
+of the folder as above, or update your checkout. Check that `pkgver` matches the
+version in the notice and review the changes. Close Nadare and run `makepkg -si`
+again in the updated folder.
+
+This package has no AUR entry. Nadare shows the notice, and pacman installs the
+package you build. Running `pacman -Syu` alone will not fetch new versions of
+`nadare-bin`.

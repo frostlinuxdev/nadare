@@ -38,10 +38,10 @@ def warn_if_undone(backend: Any) -> None:
 
 def _holder(backend: Any, tools: tuple) -> Any:
     """The tool whose edits are in the game, else the one with a record, else the first."""
-    from .core import externalops, externalpatch
+    from .core import externalpatch, storage
 
     try:
-        root = externalops._root(backend)
+        root = storage.installed_root(backend)
     except BackendError:
         return tools[0]
     states = {t.id: externalpatch.state(root, externalpatch.load_record(root, t.id)) for t in tools}

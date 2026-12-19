@@ -214,6 +214,10 @@ def build_manifest(
     if not isinstance(entries, list):
         raise YostarApiError(None, "manifest file list is not a list")
     files: list[dict[str, Any]] = []
+    # Yostar can list a file twice, as ``//path`` and ``/path`` (#2547). Keep one copy
+    # when size and hash agree; a repeat that differs stays, so the client parser below
+    # refuses it as before. Folded like the client's own duplicate check.
+    seen: dict[str, tuple[int, int]] = {}
     for item in entries:
         if not isinstance(item, dict):
             raise YostarApiError(None, f"malformed file entry: {item!r}")
@@ -225,6 +229,10 @@ def build_manifest(
             crc = yostar.normalize_crc64(item.get("hash", 0))
         except (TypeError, ValueError) as exc:
             raise YostarApiError(None, f"malformed file entry {path!r}: {exc}") from exc
+        folded = path.lower()
+        if seen.get(folded) == (size, crc):
+            continue
+        seen.setdefault(folded, (size, crc))
         files.append({"path": path, "size": size, "crc64": crc})
     # A parsable-but-empty payload (``file`` missing or empty) must be treated
     # as a generation failure, not published: overwriting a good manifest with

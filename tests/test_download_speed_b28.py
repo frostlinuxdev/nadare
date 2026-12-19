@@ -399,7 +399,13 @@ def test_sophon_throttle_cancel_is_forwarded(monkeypatch):
     cancel = Cancel()
     cancel.cancel()
     response = transfer.Response(io.BytesIO(b"x" * 100), "http://localhost/chunk")
-    pool = type("Pool", (), {"open": lambda self, url: response})()
+
+    class Pool:
+        def open(self, url, *, cancel):
+            assert cancel is active
+            return response
+
+    pool = Pool()
     # Cancel while reading, after Sophon's initial cancellation check.
     active = Cancel()
     reads = []

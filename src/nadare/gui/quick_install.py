@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt, QUrl
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -26,11 +26,20 @@ from PyQt6.QtWidgets import (
 from ..core import libraries
 from ..core.directkinds import DIRECT_HELP, DIRECT_HELP_BY_KIND, DIRECT_LABEL
 from .dialog_layout import fit_dialog, make_scroll_body
-from .theme import apply_theme
+from .drive_advice import (
+    MARK,
+    is_windows_library,
+    red_style,
+    windows_drive_tag,
+    windows_drive_warning,
+)
+from .theme import BAD, apply_theme
 
 #: ``exec()`` result when the user picked another version of the game: the caller opens the
 #: dialog again for :attr:`QuickInstallDialog.variant_kind` (its size and folder differ).
 VARIANT_CHANGED = 2
+#: Library list items on a Windows drive (#2565).
+_WINDOWS_ROLE = Qt.ItemDataRole.UserRole + 7
 
 #: One line on what each way of delivering a game means (was on the Store detail page).
 DELIVERY_FACTS = {
@@ -76,8 +85,7 @@ def _elide_middle(text: str, limit: int = 64) -> str:
     if len(text) <= limit:
         return text
     head = limit // 2 - 3
-    return f"{text[:head]}…{text[-(limit - head - 1):]}"
-
+    return f"{text[:head]}…{text[-(limit - head - 1) :]}"
 
 
 _LIST_ITEM = re.compile(r"\s*(?:[-*\u2022]|\d+[.)])\s")
@@ -95,6 +103,7 @@ def _reflow(text: str) -> str:
                 lines.append(line.rstrip())
         paragraphs.append("\n".join(lines))
     return "\n\n".join(paragraphs)
+
 
 class QuickInstallDialog(QDialog):
     """Size, free space, the unofficial-launcher and account notices, the install folder, once.
@@ -121,6 +130,7 @@ class QuickInstallDialog(QDialog):
         current_kind: str = "",
         account_notice: str = "",
         change_location: bool = True,
+        split_offer: Callable[[str | None], str] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("Root")
@@ -131,14 +141,18 @@ class QuickInstallDialog(QDialog):
         # not enough on Wayland; _fit_height also fixes the size, which KWin does honour.
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, False)
         self._describe = describe
+        # For the folder picked (None: the default library), the note that the game is split
+        # there, or "" when it is not (#2544).
+        self._split_offer = split_offer
         self.notice_text = notice
         self.account_notice_text = account_notice
-        self.chosen_folder = ""
+        # The first Linux library can precede a Windows Default library (#2555).
+        self.chosen_folder = libraries[0][1] if libraries else ""
         # An unreadable default library must not escape the constructor (#1207 b212): say so
         # and keep Install off until a usable folder is picked.
         self._default_unreadable = ""
         try:
-            self.folder_text, self._free, self.summary_text = describe(None)
+            self.folder_text, self._free, self.summary_text = describe(self.chosen_folder or None)
         except OSError as exc:
             reason = exc.strerror or str(exc)
             self._default_unreadable = reason
@@ -195,13 +209,27 @@ class QuickInstallDialog(QDialog):
             lib_row.addWidget(QLabel("Library"))
             combo = QComboBox()
             combo.setAccessibleName("Library")
+            # Long paths must not push the drive hint outside the viewport (#2555).
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
             for label, folder in libraries:
-                combo.addItem(label, folder)
-                combo.setItemData(combo.count() - 1, folder or label, Qt.ItemDataRole.ToolTipRole)
+                windows = is_windows_library(folder)
+                text = f"{MARK} {label}  · {windows_drive_tag()}" if windows else label
+                combo.addItem(text, folder)
+                tip = folder or label
+                index = combo.count() - 1
+                if windows:  # #2565
+                    tip = f"{tip}\n{windows_drive_warning()}"
+                    combo.setItemData(index, QColor(BAD), Qt.ItemDataRole.ForegroundRole)
+                    combo.setItemData(index, True, _WINDOWS_ROLE)
+                combo.setItemData(index, tip, Qt.ItemDataRole.ToolTipRole)
             combo.currentIndexChanged.connect(self._library_changed)
+            combo.currentIndexChanged.connect(self._mark_library)
             lib_row.addWidget(combo, 1)
             layout.addLayout(lib_row)
             self.library_combo = combo
+            self._mark_library()
         self.folder_label = self._label("")
         layout.addWidget(self.folder_label)
         row = QHBoxLayout()
@@ -212,7 +240,15 @@ class QuickInstallDialog(QDialog):
         row.addWidget(self.change_button)
         row.addStretch(1)
         layout.addLayout(row)
+        # A library that holds game files only (NTFS, exFAT): the game files go there and the
+        # Wine prefix in the Default library. There is no other way, so it is said, not asked
+        # (#2544).
+        self.split_note = QLabel("")
+        self.split_note.setWordWrap(True)
+        self.split_note.setVisible(False)
+        layout.addWidget(self.split_note)
         self._show_folder()
+        self._update_split(self.chosen_folder or None)
 
         buttons = QDialogButtonBox()
         self.install_button = buttons.addButton(
@@ -226,6 +262,23 @@ class QuickInstallDialog(QDialog):
         buttons.rejected.connect(self.reject)
         outer_layout.addWidget(buttons)
         self._fit_height()
+
+    @property
+    def split_chosen(self) -> bool:
+        """The library now picked holds game files only, so the game is split (#2544)."""
+        return not self.split_note.isHidden()
+
+    def _update_split(self, chosen: str | None) -> None:
+        text = ""
+        if self._split_offer is not None:
+            try:
+                text = self._split_offer(chosen)
+            except OSError:
+                text = ""
+        self.split_note.setText(text)
+        self.split_note.setVisible(bool(text))
+        if hasattr(self, "install_button"):
+            self._fit_height()
 
     def _add_facts(self, layout: QVBoxLayout, facts: StoreFacts) -> None:
         """Tier, delivery and the game's notice (with its link): what the Store detail page
@@ -395,6 +448,14 @@ class QuickInstallDialog(QDialog):
             combo.setCurrentIndex(index)
             combo.blockSignals(False)
 
+    def _mark_library(self, _index: int = 0) -> None:
+        """The chosen library in red when it is a Windows drive (#2565)."""
+        combo = self.library_combo
+        if combo is None:
+            return
+        windows = bool(combo.currentData(_WINDOWS_ROLE))
+        combo.setStyleSheet(f"QComboBox {{ {red_style()} }}" if windows else "")
+
     def _library_changed(self, _index: int) -> None:
         combo = self.library_combo
         if combo is None:
@@ -430,4 +491,5 @@ class QuickInstallDialog(QDialog):
         if hasattr(self, "install_button"):
             self.install_button.setEnabled(True)
         self._show_folder()
+        self._update_split(chosen)
         return True

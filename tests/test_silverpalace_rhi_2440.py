@@ -613,3 +613,18 @@ def test_replacement_during_the_final_read_is_detected(tmp_path, monkeypatch, vi
     monkeypatch.setattr(rhi, "_read", replace_after_read)
     assert rhi.set_rhi(install, "DefaultGraphicsRHI_DX11").status == "skipped"
     assert ini.read_bytes() == (b"x" * len(_ini()) if victim == "original" else _ini())
+
+
+def test_first_run_explanation_depends_on_start_method(tmp_path, monkeypatch):
+    b = _backend(tmp_path, graphics_api="dx12")
+    told = []
+    monkeypatch.setattr(b, "info", told.append)
+    monkeypatch.setattr(b, "_launcher_argv", lambda: ["launcher"])
+    monkeypatch.setattr(b, "_handoff_argv", lambda target: ["helper"])
+    b._direct_mode = "direct"
+    assert b._direct_argv(tmp_path / "game.exe") == ["helper", "-dx12"]
+    assert any("passed -dx12" in line for line in told)
+    assert not any("Engine.ini" in line for line in told)
+    b._direct_mode = "launcher"
+    assert b._direct_argv(tmp_path / "game.exe") == ["launcher"]
+    assert any("after the game's first run" in line for line in told)

@@ -858,3 +858,12 @@ def test_a_pack_says_it_is_unpacking_after_its_download(server, tmp_path):
     )
     assert unpack and unpack[0] > last_download
     assert "p.zip" in kinds[unpack[0]][1]
+
+
+def test_sophon_requires_actual_loopback_for_http():
+    for host in ("localhost", "127.0.0.1"):
+        assert dd._is_https_or_loopback(f"http://{host}:8080/path")
+        assert not dd._is_https_or_loopback(f"http://{host}:80@cdn.example/path")
+    assert dd._is_https_or_loopback("https://cdn.example/path")
+    assert not dd._is_https_or_loopback("https:///missing-host")
+    assert not dd._is_https_or_loopback("http://[")

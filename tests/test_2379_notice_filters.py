@@ -103,7 +103,9 @@ def test_a_bad_requires_drops_the_notice(bad):
 
 
 def test_the_supported_filters_are_the_ones_this_build_applies():
-    assert set(notices.SUPPORTED_FILTERS) == {"below", "kinds", "above", "packaging"}
+    assert set(notices.SUPPORTED_FILTERS) == {
+        "below", "kinds", "above", "packaging", "fixed_in", "until"
+    }
 
 
 def test_a_notice_without_new_fields_still_applies_to_everyone():

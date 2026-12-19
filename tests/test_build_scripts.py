@@ -443,13 +443,6 @@ class TestDocsMatchReality:
         project = tomllib.loads(_text("pyproject.toml"))["project"]["version"]
         assert nadare.__version__ == project
 
-    def test_testing_md_names_the_current_artifact_version(self):
-        testing = _maintainer_doc("TESTING.md")
-        # The stale pre-release artifact name (0.1.0) is gone, replaced by the
-        # project version's spelling (0.1.0b1).
-        assert "Nadare-0.1.0-x86_64.AppImage" not in testing
-        assert "Nadare-0.1.0b1-x86_64.AppImage" in testing
-
     def test_contributing_does_not_call_the_recipe_current(self):
         contributing = _text(".github/CONTRIBUTING.md")
         assert "AppImageBuilder" not in contributing

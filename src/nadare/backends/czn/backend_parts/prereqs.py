@@ -7,12 +7,10 @@ Split out of :mod:`nadare.backends.czn.backend`; the code is unchanged.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import logging
 import os
 import shutil
-import tempfile
 from pathlib import Path
 
 from ....core import (
@@ -191,15 +189,7 @@ class PrereqsMixin:
             markers.insert(0, (PREFIX_MARKER, "created by Nadare\n"))
         try:
             for name, text in markers:
-                fd, tmp = tempfile.mkstemp(dir=prefix, prefix=f".{name}.")
-                try:
-                    with os.fdopen(fd, "w") as handle:
-                        handle.write(text)
-                    os.replace(tmp, prefix / name)
-                except OSError:
-                    with contextlib.suppress(OSError):
-                        os.unlink(tmp)
-                    raise
+                atomicfile.write(prefix / name, text)
         except OSError:
             pass
 

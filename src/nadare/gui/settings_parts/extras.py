@@ -27,7 +27,7 @@ from ..workers import CallTask
 SYSTEM_WINE = "System Wine"
 
 
-def _runner_label(path: Path) -> str:
+def _runner_label(path: Path, family: str = "") -> str:
     """Picker label for an installed runner: tested builds are marked.
 
     A Steam build is marked as such and never called recommended: Nadare did not download or
@@ -36,6 +36,8 @@ def _runner_label(path: Path) -> str:
     if runners_core.runner_source(path) == "steam":
         return f"{path.name} · from Steam (not checked by Nadare)"
     standing = runners_core.standing(path)
+    if standing == "recommended" and runners_core.runner_family(path) != family:
+        standing = "tested"
     if standing == "custom":
         return path.name
     return f"{path.name} · {standing}"
@@ -57,6 +59,7 @@ def discover_runners(
     """
     entries: list[tuple[str, str]] = []
     proton_default = kind in runners_core.PROTON_DEFAULT_BACKENDS
+    family = ""
     if proton_default and include_default:
         family = runners_core.default_family(kind, deck_mode=deck_mode)
         tag = runners_core.pinned_tag(family) or "DW-Proton"
@@ -67,7 +70,7 @@ def discover_runners(
         if key in seen:
             continue
         seen.add(key)
-        entries.append((_runner_label(path), key))
+        entries.append((_runner_label(path, family), key))
     if not proton_default:
         entries.append((SYSTEM_WINE, ""))
     return entries
@@ -328,7 +331,9 @@ class ExtrasMixin:
         if index < 0 and selected in runners_core.RUNNERS:
             # A family id (``"dwproton"``) means that family's pinned, tested build.
             tag = runners_core.pinned_tag(selected) or selected
-            self.runner.insertItem(0, f"{tag} · recommended (pinned)", selected)
+            default = runners_core.default_family(self._backend_kind, deck_mode=deck)
+            label = "recommended" if selected == default else "tested"
+            self.runner.insertItem(0, f"{tag} · {label} (pinned)", selected)
             index = 0
             matched = True
         elif index < 0 and selected in ("latest", "auto"):

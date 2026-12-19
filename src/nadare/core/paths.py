@@ -199,6 +199,12 @@ def check_relative(path: object, policy: RelativePolicy) -> str:
                 raise PathProblem("component")
         return _reject_nadare_owned(text)
     norm = posixpath.normpath(text)
+    if policy.strip:
+        # Strip again after normalising: ``"a /"`` is ``"a "`` here, and the answer must be a
+        # normal form that checks to itself.
+        norm = norm.strip()
+        if not norm:
+            raise PathProblem("empty-normalised")
     if norm in (".", "..") or norm.startswith("../") or "/../" in norm:
         raise PathProblem("escape")
     if norm.startswith("/"):

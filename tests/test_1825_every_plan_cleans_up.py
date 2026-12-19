@@ -19,7 +19,7 @@ ELSEWHERE = {
     ("backends/czn/update.py", "plan"): "check-only plan, never synced",
     ("backends/czn/update.py", "to_plan"): "partial sync; czn.update._remove_dropped",
     ("core/railrepo.py", "_record_and_prune"): "is the cleanup (directdl.prune_dropped_files)",
-    ("core/sources/bpsrglobal.py", "resolve"): "direct_bpsr manifest-files.json",
+    ("core/sources/bpsrglobal.py", "_release"): "direct_bpsr manifest-files.json",
     ("core/sources/kuro.py", "resolve_game"): "Kuro retired lists (#1252)",
     ("core/sources/kuro.py", "_bundle_files"): "Kuro retired lists (#1252)",
     ("core/yostar.py", "to_plan"): "arknights _remove_dropped (#1452 step 3d)",

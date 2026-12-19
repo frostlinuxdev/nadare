@@ -70,6 +70,25 @@ class SettingsSearchForm(QFormLayout):
         self._search_rows: set[int] = set()
         self._watchers: dict[QWidget, int] = {}
         self._owners: dict[QWidget, int] = {}
+        # Re-lays the rows out once Qt has settled a row being hidden or shown.
+        self._relayout = QTimer(self)
+        self._relayout.setSingleShot(True)
+        self._relayout.setInterval(0)
+        self._relayout.timeout.connect(self._lay_out_again)
+
+    def _lay_out_again(self) -> None:
+        """Work the row heights out again at the current width.
+
+        After a row is hidden or shown QFormLayout keeps the height-for-width row
+        heights it had, as long as the width stays the same, so a row of wrapped
+        text could be left too short and its parts overlapped (until a resize).
+        """
+        self.invalidate()
+        self.setGeometry(self.geometry())
+
+    def _set_row_shown(self, row: int, visible: bool) -> None:
+        super().setRowVisible(row, visible)
+        self._relayout.start()
 
     def owner_row(self, widget: QWidget) -> int | None:
         """The row whose own label or field is ``widget`` (not a child of one)."""
@@ -83,7 +102,7 @@ class SettingsSearchForm(QFormLayout):
         if visible and not self.isRowVisible(row):
             # The search may have set Qt's own row-visible flag False. Showing the
             # page's widget does not clear it, so do it here and stop owning the row.
-            super().setRowVisible(row, True)
+            self._set_row_shown(row, True)
             self._search_rows.discard(row)
 
     def page_visible(self, row: int) -> bool:
@@ -99,16 +118,16 @@ class SettingsSearchForm(QFormLayout):
         if not self.isRowVisible(row):
             return
         self._page_visible.setdefault(row, True)
-        super().setRowVisible(row, False)
+        self._set_row_shown(row, False)
         self._search_rows.add(row)
 
     def restore_search_rows(self) -> None:
         for row in sorted(self._search_rows):
-            super().setRowVisible(row, self.page_visible(row))
+            self._set_row_shown(row, self.page_visible(row))
         self._search_rows.clear()
 
     def setRowVisible(self, row: int, visible: bool) -> None:  # noqa: N802 - Qt naming
-        super().setRowVisible(row, visible)
+        self._set_row_shown(row, visible)
         if not self._search_page._search_applying:
             self._page_visible[row] = bool(visible)
 
@@ -155,6 +174,7 @@ class SettingsSearchForm(QFormLayout):
                 # Either way the text a row shows changed: filter again after the
                 # current event returns. The page's own calls also re-apply directly.
                 self._search_page._search_reapply_soon()
+                self._relayout.start()
         return False
 
 

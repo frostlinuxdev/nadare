@@ -22,13 +22,15 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import paths, storage
+from . import pairedstorage, paths, process, storage
 from .backends import BackendError
 
 log = logging.getLogger(__name__)
 
 #: Fraction of headroom added on top of ``needed_bytes``.
 DEFAULT_MARGIN = 0.05
+#: Minimum space checked/reserved for a Wine prefix on its own device (#2517).
+PREFIX_SPACE_HINT = pairedstorage.PREFIX_MIN_FREE_BYTES
 
 
 def _existing(path: str | os.PathLike[str]) -> Path:
@@ -219,6 +221,24 @@ def live_install_size(backend: object) -> int:
         return 0
 
 
+def check_paired_space(
+    install_dir: str | os.PathLike[str],
+    install_bytes: int,
+    prefix_dir: str | os.PathLike[str],
+    prefix_bytes: int = PREFIX_SPACE_HINT,
+    *,
+    margin: float = DEFAULT_MARGIN,
+) -> None:
+    """Check free space for a paired game: combined on one device, separate on two (#2517)."""
+    need_install = max(0, int(install_bytes))
+    need_prefix = max(0, int(prefix_bytes))
+    if _device(install_dir) == _device(prefix_dir):
+        check_space(install_dir, need_install + need_prefix, margin=margin)
+        return
+    check_space(install_dir, need_install, margin=margin)
+    check_space(prefix_dir, need_prefix, margin=margin)
+
+
 def install_space(
     backend: object, margin: float = DEFAULT_MARGIN
 ) -> tuple[int, Path] | None:
@@ -238,7 +258,18 @@ def install_space(
         return None
     path = Path(folder())
     needed = max(0, size - tree_bytes(path))
-    check_space(path, needed, margin=margin)
+    profile = getattr(getattr(backend, "ctx", None), "profile", None)
+    prefix_fn = getattr(backend, "prefix", None)
+    if isinstance(profile, dict) and pairedstorage.is_paired(profile) and callable(prefix_fn):
+        prefix_path = Path(prefix_fn())
+        prefix_needed = (
+            0
+            if (prefix_path / "drive_c").is_dir()
+            else max(0, PREFIX_SPACE_HINT - tree_bytes(prefix_path))
+        )
+        check_paired_space(path, needed, prefix_path, prefix_needed, margin=margin)
+    else:
+        check_space(path, needed, margin=margin)
     return size, path
 
 
@@ -384,17 +415,7 @@ def _is_mine(record: dict[str, object]) -> bool:
 
 
 def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return True
-    return True
+    return process.pid_alive(pid)
 
 
 def _read_records(handle) -> list[dict[str, object]]:
@@ -615,14 +636,58 @@ def reserve(
     return Reservation(owner, device, promise, record_file)
 
 
+class MultiReservation:
+    """Multiple per-device reservations released together for paired storage (#2517)."""
+
+    def __init__(self, reservations: list[Reservation]) -> None:
+        self._reservations = list(reservations)
+
+    def release(self) -> None:
+        for res in reversed(self._reservations):
+            res.release()
+
+    def __enter__(self) -> MultiReservation:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+def reserve_paired(
+    install_dir: str | os.PathLike[str],
+    install_bytes: int,
+    prefix_dir: str | os.PathLike[str],
+    prefix_bytes: int = PREFIX_SPACE_HINT,
+    *,
+    owner: str,
+    margin: float = DEFAULT_MARGIN,
+) -> Reservation | MultiReservation:
+    """Reserve space for a paired install across one or two devices (#2517)."""
+    need_install = max(0, int(install_bytes))
+    need_prefix = max(0, int(prefix_bytes))
+    if _device(install_dir) == _device(prefix_dir):
+        return reserve(install_dir, need_install + need_prefix, owner=owner, margin=margin)
+    first = reserve(install_dir, need_install, owner=owner, margin=margin)
+    try:
+        second = reserve(prefix_dir, need_prefix, owner=owner, margin=margin)
+    except BaseException:
+        first.release()
+        raise
+    return MultiReservation([first, second])
+
+
 __all__ = [
     "DEFAULT_MARGIN",
+    "PREFIX_SPACE_HINT",
     "free_needed",
+    "MultiReservation",
     "Reservation",
+    "check_paired_space",
     "check_space",
     "install_estimate",
     "live_install_size",
     "reserve",
+    "reserve_paired",
     "tree_bytes",
     "free_bytes",
     "human_size",

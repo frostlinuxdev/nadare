@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core import safetycheck
+from .copy_feedback import flash_copied
 from .theme import DIM, MUTED, TEXT, TEXT_SOFT, WARN
 
 log = logging.getLogger(__name__)
@@ -245,3 +246,4 @@ class SystemCheckDialog(QDialog):
     def _copy(self) -> None:
         # The original text, so a bug report gets exactly what the command line prints.
         QApplication.clipboard().setText(self._raw or self.text.toPlainText())
+        flash_copied(self.copy_button)

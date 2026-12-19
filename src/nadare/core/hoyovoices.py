@@ -202,18 +202,9 @@ def _linked_folder(root: Path, folder: Path) -> bool:
 def _current(path: Path) -> bytes | None:
     """The list's bytes, or ``None`` when it is absent, a link or not a small regular file."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        return atomicfile.read_regular_bytes(path, max_bytes=_MAX_LIST_BYTES)
     except OSError:
         return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_LIST_BYTES:
-            return None
-        return os.read(fd, _MAX_LIST_BYTES + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
 
 
 __all__ = [

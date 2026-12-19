@@ -114,7 +114,43 @@ def _merge_file(new: Path, dest: Path) -> bool:
     return True
 
 
-def publish_yostar(out: Path, env: dict[str, str]) -> bool:
+def _count_yostar_skips(
+    failures_state: Path | None, refreshed: set[str], skipped: list[str], fail_threshold: int
+) -> None:
+    """Count runs in a row each published tag was skipped (#2547).
+
+    The generator skips a tag it cannot build and the run still succeeds, so a stuck
+    tag is silent; once a tag reaches ``fail_threshold`` a ``CANARY:`` line turns the
+    refresh heartbeat down.
+    """
+    if failures_state is None:
+        return
+    failures = _load_catalog_failures(failures_state)
+    for tag in refreshed:
+        failures.pop(tag, None)
+    for tag in skipped:
+        failures[tag] = {"count": failures.get(tag, {}).get("count", 0) + 1}
+    try:
+        _write_catalog_failures(failures_state, failures)
+    except OSError as exc:
+        # The counter is a side channel: an unwritable state folder (the refresh
+        # service sees home read-only unless it exists) must not stop the publish.
+        print(f"yostar: could not record skip counts in {failures_state}: {exc}", file=sys.stderr)
+    for tag in sorted(failures):
+        count = failures[tag]["count"]
+        if count >= fail_threshold:
+            print(
+                f"CANARY: yostar {tag} not refreshed {count} runs in a row "
+                "(the generator skipped it; see journalctl -u nadare-index-refresh)"
+            )
+
+
+def publish_yostar(
+    out: Path,
+    env: dict[str, str],
+    failures_state: Path | None = None,
+    fail_threshold: int = 3,
+) -> bool:
     """Publish generator index keys verbatim, including HBR's ``hbr-yostar``.
 
     The environment (including SALT_HBR_EN, VERSION_HBR_EN and the Azur
@@ -141,6 +177,7 @@ def publish_yostar(out: Path, env: dict[str, str]) -> bool:
                     "previously published index",
                     file=sys.stderr,
                 )
+                _count_yostar_skips(failures_state, set(), sorted(index), fail_threshold)
                 return False
             # Any other non-zero exit is a real generator failure (an
             # uncaught exception, a refused empty index, or a merge that
@@ -167,6 +204,7 @@ def publish_yostar(out: Path, env: dict[str, str]) -> bool:
         missing = sorted(set(index) - set(fresh))
         for tag in missing:
             print(f"yostar {tag}: not refreshed this run, keeping the published entry")
+        _count_yostar_skips(failures_state, set(fresh), missing, fail_threshold)
     text = json.dumps(index, indent=2, sort_keys=True) + "\n"
     if not index_path.exists() or index_path.read_text(encoding="utf-8") != text:
         _atomic_write_bytes(index_path, text.encode("utf-8"))
@@ -725,9 +763,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     env = dict(os.environ)
+    state_root = Path(env.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
     changed = False
     if not args.skip_yostar:
-        changed |= publish_yostar(args.index / "yostar", env)
+        changed |= publish_yostar(
+            args.index / "yostar",
+            env,
+            failures_state=state_root / "nadare-index" / "yostar-failures.json",
+            fail_threshold=args.catalog_fail_threshold,
+        )
     if not args.skip_czn:
         changed |= publish_czn(args.index / "czn", env)
     if not args.skip_webview2:
@@ -737,7 +781,6 @@ def main(argv: list[str] | None = None) -> int:
     if not args.skip_silverpalace:
         changed |= publish_silverpalace(args.index / "silverpalace", env)
     if args.catalog:
-        state_root = Path(env.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
         state = state_root / "nadare-index" / "catalog-checked"
         if not args.catalog_force and not catalog_due(state, args.catalog_max_age_hours):
             print("catalog: checked recently, skipping")

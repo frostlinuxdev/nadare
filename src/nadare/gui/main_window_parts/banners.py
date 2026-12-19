@@ -8,7 +8,9 @@ Split out of :mod:`nadare.gui.main_window`; the code is unchanged.
 from __future__ import annotations
 
 import logging
+import random
 import threading
+import time
 from typing import Any
 
 from PyQt6.QtCore import (
@@ -130,19 +132,28 @@ class BannersMixin:
         self.graphics_banner.action_button.setText("Copied")
 
     def _start_notices_check(self, fresh_seconds: float | None = None) -> None:
-        """Read the project's notices feed off the GUI thread: at start, then every six
-        hours and after a failed operation while the window stays open (#2093)."""
+        """Check wall time even in the tray, since Qt timers can pause during suspend."""
         from ...core import notices
 
         if getattr(self, "_notices_timer", None) is None:
             self._notices_timer = QTimer(self)
-            self._notices_timer.setInterval(int(notices.FRESH_SECONDS * 1000))
-            self._notices_timer.timeout.connect(lambda: self._start_notices_check())
+            self._notices_timer.setInterval(random.randint(30_000, 45_000))
+            self._notices_timer.timeout.connect(self._start_notices_check)
+            fresh_seconds = 0
         if not self.config.data.get("check_notices", True):
             self._notices_timer.stop()
             return
         if not self._notices_timer.isActive():
             self._notices_timer.start()
+        now = time.time()
+        elapsed = now - getattr(self, "_notice_checked_at", 0)
+        if fresh_seconds is None and 0 <= elapsed < notices.FRESH_SECONDS:
+            return
+        if getattr(self, "_notice_busy", False):
+            return
+        self._notice_busy = True
+        if fresh_seconds is None or fresh_seconds == 0:
+            self._notice_checked_at = now
         kwargs = {} if fresh_seconds is None else {"fresh_seconds": fresh_seconds}
 
         def run() -> None:
@@ -152,6 +163,8 @@ class BannersMixin:
                 pass  # the window closed before the feed arrived
             except Exception:  # noqa: BLE001 - a background check must never die
                 log.debug("notices check failed", exc_info=True)
+            finally:
+                self._notice_busy = False
 
         threading.Thread(target=run, name="nadare-notices", daemon=True).start()
 
@@ -177,16 +190,45 @@ class BannersMixin:
         self._notice = notices.pick(items, __version__, kinds, dismissed=dismissed)
         # The game page keeps its own list, dismissals or not (#2093).
         self.game.set_known_issues(items)
-        if self._notice is None:
+        self._show_notice_banner()
+
+    def _offered_version(self) -> str | None:
+        """The release the update check found, when Nadare can take the user to it."""
+        info = getattr(self, "_update_info", None)
+        return str(info.version) if info is not None else None
+
+    def _notice_offers_update(self) -> bool:
+        from ...core import notices
+
+        notice = getattr(self, "_notice", None)
+        return notice is not None and notices.update_fixes(notice, self._offered_version())
+
+    def _show_notice_banner(self) -> None:
+        """Show the picked notice; its button is "Update Nadare" when an update fixes it."""
+        notice = getattr(self, "_notice", None)
+        from ...core import notices
+
+        kinds = {str(p.get("backend") or "") for p in self.config.profiles.values()}
+        if notice is None or not notices.applies(notice, __version__, kinds):
             self.notice_banner.hide_banner()
             return
+        message = notice.text
+        if self._notice_offers_update():
+            if getattr(self, "_notice_update_failed", False):
+                action = "Retry"
+                message = f"Update failed. {message}"
+            else:
+                action = "Update Nadare"
+        else:
+            action = "Learn more" if notice.link else ""
         self.notice_banner.show_message(
-            self._notice.text,
-            "Learn more" if self._notice.link else "",
-            dismissible=self._notice.severity != "block",
+            message, action, dismissible=notice.severity != "block"
         )
 
     def _open_notice_link(self) -> None:
+        if self._notice_offers_update():
+            self._on_update_clicked()
+            return
         link = self._notice.link if self._notice is not None else None
         if link and link.startswith("https://"):
             QDesktopServices.openUrl(QUrl(link))

@@ -68,11 +68,16 @@ def check_forged_chain_hosts(
     (good), ``False`` when it connected (the system trusts it), and ``None``
     when the host could not be reached for a non-certificate reason.
     """
-    open_ = opener or urllib.request.urlopen
+    from . import download
+
     results: list[tuple[str, bool | None]] = []
     for host in DIAGNOSTIC_HOSTS:
         try:
-            response = open_(host, timeout=timeout)
+            if opener is None:
+                # Use the host CA store as before, without urllib's versioned default agent.
+                response = urllib.request.urlopen(download._request(host), timeout=timeout)  # noqa: S310
+            else:
+                response = opener(host, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - classify, never escape the probe
             results.append((host, True if _is_certificate_failure(exc) else None))
             continue

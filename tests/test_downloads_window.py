@@ -448,3 +448,26 @@ def test_the_long_title_and_queue_line_fit_a_four_button_row_in_a_normal_window(
     finally:
         _close(window, qapp)
 
+
+
+def test_starting_install_is_listed_during_busy(tmp_path, qapp, monkeypatch):
+    from nadare.gui.workers import BackendWorker
+
+    spawn = BackendController._spawn
+    window = _window(tmp_path, monkeypatch)
+    monkeypatch.setattr(BackendController, "_spawn", spawn)
+    monkeypatch.setattr(BackendWorker, "start", lambda self: self.deleteLater())
+    seen = []
+    try:
+        window.show_downloads()
+        window.controller.busy.connect(
+            lambda *_: seen.append((
+                window.controller.install_overview().running,
+                window.downloads_button.text(),
+                window.downloads.row_profiles(),
+            ))
+        )
+        assert window.controller.start("a", "install")
+        assert seen == [([("a", "install")], "Downloads (1)", ["a"])]
+    finally:
+        _close(window, qapp)

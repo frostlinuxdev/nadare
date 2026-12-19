@@ -14,6 +14,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QThreadPool, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -28,12 +29,22 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core import backends, diskspace, gamefinder, libraries, librarywalk, relink, steamstore
+from ..core import backends, diskspace, libraries, steamstore
+from ..core.catalogspecs import game_specs
 from ..core.config import Config
-from .add_game import game_specs
 from .dialog_layout import WrappedCheckBox, fit_dialog, make_scroll_body
-from .i18n import tr_n
+from .drive_advice import (
+    is_windows_library,
+    linux_drive_hint,
+    mark_label,
+    windows_drive_tag,
+    windows_drive_warning,
+)
+from .i18n import tr, tr_n
 from .workers import CallTask
+
+if TYPE_CHECKING:
+    from ..core import gamefinder
 
 log = logging.getLogger(__name__)
 
@@ -81,7 +92,9 @@ def _look_for_games(
     config: Config, roots: list[Path] | None, *, automatic: bool = False
 ) -> _Search:
     """Only explicit searches walk directories and check for broken profiles."""
-    found: list[libraries.Candidate] = []
+    from ..core import gamefinder, librarywalk
+
+    raw_found: list[libraries.Candidate] = []
     notes: list[str] = []
     origins: dict[Path, Path] = {}
     every = roots or libraries.library_roots(config)
@@ -90,8 +103,11 @@ def _look_for_games(
         more, why = libraries.scan(config, root)
         for game in more:
             origins[game.game_dir] = root
-            found.append(librarywalk.describe(game, specs.get(game.kind)))
+            raw_found.append(game)
         notes += why
+    reunited, pair_notes = libraries.reunite_pairs(raw_found)
+    notes += pair_notes
+    found = [librarywalk.describe(game, specs.get(game.kind)) for game in reunited]
     guessed: list[libraries.Candidate] = []
     repairs = {}
     if not automatic:
@@ -188,8 +204,18 @@ class LibrariesPanel(QWidget):
             row = QHBoxLayout(line)
             row.setContentsMargins(0, 0, 0, 0)
             name = "Default library" if is_default else libraries.display_path(root)
-            label = QLabel(f"{name}  ·  {_free_text(root, must_exist=not is_default)}")
-            label.setToolTip(str(root))
+            role_tag = (
+                f"  ·  {tr('Game files only')}"
+                if not is_default and libraries.library_role(self._config, root) == "game_files"
+                else ""
+            )
+            windows = is_windows_library("" if is_default else root)
+            drive_tag = f"  ·  {windows_drive_tag()}" if windows else ""
+            label = QLabel(
+                f"{name}{role_tag}{drive_tag}  ·  {_free_text(root, must_exist=not is_default)}"
+            )
+            label.setToolTip(f"{root}\n{windows_drive_warning()}" if windows else str(root))
+            mark_label(label, windows)  # #2565
             label.setWordWrap(True)
             row.addWidget(label, 1)
             remove = None
@@ -233,13 +259,38 @@ class LibrariesPanel(QWidget):
     def add_folder(self, path: str) -> str:
         """Add ``path`` as a library; returns the reason it was refused, or ``""``."""
         added: list[Path] = []
-        error = self._save(lambda c: added.append(libraries.add_library(c, path)))
+        error = self._save(
+            lambda c: added.append(libraries.add_library(c, path, allow_game_files_only=True))
+        )
         if error:
             self._say(error)
             return error
-        self._say("")
+        is_game_only = bool(
+            added
+            and self._config is not None
+            and libraries.library_role(self._config, added[0]) == "game_files"
+        )
+        has_game_only = is_game_only or (
+            self._config is not None
+            and any(
+                libraries.library_role(self._config, r) == "game_files"
+                for r in libraries.library_roots(self._config)
+            )
+        )
+        if is_game_only:
+            self._say(
+                tr(
+                    "Added {path} as game files only (Wine prefixes stay on a Linux drive).",
+                    path=libraries.display_path(added[0]),
+                )
+                + " " + linux_drive_hint()
+            )
+        else:
+            self._say("")
         self._rebuild()
-        self.find_games_later(added, quiet=True)
+        # Scan all configured libraries when a game-files-only library is involved so
+        # reunite_pairs() can match halves across drives (#2517 A-13).
+        self.find_games_later(None if has_game_only else added, quiet=True)
         return ""
 
     def remove(self, root: Path) -> None:
@@ -337,6 +388,8 @@ class LibrariesPanel(QWidget):
         config = self._config
         if config is None:
             return []
+        from ..core import gamefinder, relink
+
         for note in search.notes:
             log.info("library scan: %s", note)
         # Profiles may have changed while a worker scanned a copy: offer only games that
@@ -354,6 +407,7 @@ class LibrariesPanel(QWidget):
         def new(c: libraries.Candidate) -> bool:
             return (
                 search.origins[c.game_dir] in current
+                and (c.partner_dir is None or search.origins.get(c.partner_dir) in current)
                 and c.kind not in steamstore.installed_kinds(config.profiles)
             )
 
@@ -384,12 +438,19 @@ class LibrariesPanel(QWidget):
 
         def label(c: libraries.Candidate) -> str:
             version = f"  {c.version}" if c.version and len(c.version) <= 64 else ""
+            if c.partner_dir is not None:
+                return (
+                    f"{c.title}{version}  (game files: {libraries.display_path(c.game_dir)}, "
+                    f"Wine prefix: {libraries.display_path(c.partner_dir)})"
+                    "  · confirm reuniting both folders"
+                )
             text = f"{c.title}{version}  ({libraries.display_path(c.game_dir)})"
             if c.prefix and c.install_dir and c.prefix in c.install_dir.parents:
                 text += f"  · use Wine prefix {libraries.display_path(c.prefix)}"
             return text
 
-        items = [(label(c), True) for c in found]
+        # Reunited paired halves always start unticked so the player confirms explicitly (#2517).
+        items = [(label(c), not c.needs_confirmation) for c in found]
         for game in guessed:
             note = "through Steam" if steamstore.app_id_of(game.kind) else "guessed, no Nadare file"
             items.append((f"{label(game)}  · {note}", False))

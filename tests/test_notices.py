@@ -162,12 +162,12 @@ class _Fetch:
         return value
 
 
-def test_a_good_feed_is_cached_for_six_hours(cache_home):
+def test_a_good_feed_is_cached_for_fifteen_minutes(cache_home):
     fetch = _Fetch(_doc(_n()))
     assert [i.id for i in notices.load(URL, fetch=fetch, now=1000.0)] == ["n1"]
-    assert [i.id for i in notices.load(URL, fetch=fetch, now=1000.0 + 5 * HOUR)] == ["n1"]
+    assert [i.id for i in notices.load(URL, fetch=fetch, now=1000.0 + 899)] == ["n1"]
     assert fetch.calls == 1
-    notices.load(URL, fetch=fetch, now=1000.0 + 6 * HOUR + 1)
+    notices.load(URL, fetch=fetch, now=1000.0 + 900)
     assert fetch.calls == 2
 
 
@@ -217,3 +217,14 @@ def test_the_feed_url_comes_from_the_index_base(monkeypatch):
     assert notices.feed_url() == "https://idx.example/index/notices.json"
     monkeypatch.setenv("NADARE_INDEX_BASE", "")
     assert notices.feed_url() == ""
+
+
+def test_notices_read_limit_applies_before_json_parsing(monkeypatch):
+    import io
+
+    from nadare.core import download
+
+    body = b"{}".ljust(notices.MAX_BYTES + 1)
+    monkeypatch.setattr(download, "http_open", lambda *a, **kw: io.BytesIO(body))
+    with pytest.raises(download.DownloadError, match="too large"):
+        notices._default_fetch(URL, 10)

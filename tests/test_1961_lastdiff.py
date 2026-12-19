@@ -105,11 +105,16 @@ def test_the_real_feed_yields_patch_rows_joined_to_its_objects():
     planned = nte.plan_from_xml(xml, ROOT, "1.4.9", patches=diff)
     rows = planned.extra[lastdiff.EXTRA_KEY]
     by_path = {rf.path: rf for rf in planned.files}
-    assert len(rows) == 36  # several rows can lead to one object, from older versions
+    assert len(rows) == 270  # 36 direct edges and the history that can reach them
+    assert sum(row.new_md5 == by_path[row.path].md5 for row in rows) == 36
+    sources = {(row.path, row.old_md5, row.old_size) for row in rows}
     assert len({row.path for row in rows}) == 9
     for row in rows:
         target = by_path[row.path]
-        assert row.new_md5 == target.md5 and row.new_size == target.size
+        if row.new_md5 == target.md5:
+            assert row.new_size == target.size
+        else:
+            assert (row.path, row.new_md5, row.new_size) in sources
         assert row.patch.url == f"{ROOT}/Res/{row.patch.md5[0]}/{row.patch.md5}.{row.patch.size}"
         assert len(row.old_md5) == 32 and row.old_size > 0 and row.patch.size > 0
 

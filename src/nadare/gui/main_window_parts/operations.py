@@ -20,12 +20,12 @@ from ...core import friendly, gamefacts, operation_policy, playtime, process
 from ...core.backends import (
     Status,
 )
-from ...core.config import Config
+from ...core.config import Config, profile_value
 from ...core.events import Event
 from ...core.exitcode import STOPPED_EXIT_CODES
 from ...core.news import NewsResult
 from ...core.verification import VerifyResult
-from .. import clickguard, notify
+from .. import clickguard, i18n, notify
 from ..game_view import OPERATION_TITLES, can_pause_kind
 from ..game_view_parts.status import (
     _OPERATION_LABELS as _OPERATION_LABELS,
@@ -228,6 +228,9 @@ class OperationsMixin:
         Only installs and updates ask (they keep what they downloaded); a first install also
         offers to remove the game, which goes through the Remove dialog and its own checks.
         """
+        if self._forget_play_update(profile):
+            self.controller.cancel(profile)
+            return
         # The user's own download wins over a background probe next to it: a paused or
         # waiting install/update is the operation Cancel on its row is about.
         operation = (
@@ -294,6 +297,8 @@ class OperationsMixin:
             self.controller.resume(self._current_profile)
 
     def _on_paused(self, profile: str, operation: str) -> None:
+        if operation == "update":
+            self._forget_play_update(profile)
         if self._closing:
             return
         self._operations.paused(profile, operation)
@@ -303,7 +308,30 @@ class OperationsMixin:
             self.game.set_paused(self._operations.view(profile).paused)
 
     # ---- controller fan-out -------------------------------------------------
+    def _offer_automatic(self, profile: str, choice: str, message: str) -> None:
+        if profile_value(self.config.profiles.get(profile, {}), "graphics_api") != choice:
+            return
+        answer = QMessageBox.question(
+            self, self._game_title(profile),
+            message + "\n\n" + i18n.tr("Switch back to Automatic?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes or profile not in self.config.profiles:
+            return
+        try:
+            with self.config.edit_settings(profile) as draft:
+                if draft.profile and profile_value(draft.profile, "graphics_api") == choice:
+                    draft.profile["graphics_api"] = "auto"
+            if profile == self._current_profile:
+                self._sync_graphics_api(profile)
+        except OSError as exc:
+            QMessageBox.critical(self, i18n.tr("Graphics API"), str(exc))
+
     def _on_event(self, profile: str, event: Event) -> None:
+        choice = (event.data or {}).get("graphics_choice")
+        if choice and not self._stale_worker_result(profile, "launch"):
+            self._offer_automatic(profile, choice, event.message)
         notice = (event.data or {}).get("notify")
         if notice and profile == self._current_profile:
             # Play can turn a switch off before opening the official launcher (#2455).
@@ -575,7 +603,7 @@ class OperationsMixin:
             if self.config.mark_played(profile):
                 with self.config.locked():
                     self.config.save()
-                self.library.refresh(self.config.profiles)
+                self._refresh_library_cards()
 
     def _launch_exit_failed(self, profile: str, exit_code: int) -> bool:
         """A non-zero exit soon after the start; a stop's signal code or a late exit is a quit."""
@@ -604,7 +632,7 @@ class OperationsMixin:
                     self.config.save()
                 except OSError:
                     log.warning("could not save restored play history", exc_info=True)
-            self.library.refresh(self.config.profiles)
+            self._refresh_library_cards()
         self._finish_launch_sheet(profile)
         self._mark_status_error(profile, message)
         # A refusal for missing graphics packages points at the banner: show it again (#2379).
@@ -632,6 +660,7 @@ class OperationsMixin:
                     log.warning("could not save official-art provenance", exc_info=True)
 
     def _on_succeeded(self, profile: str, operation: str, exit_code: int) -> None:
+        play = operation == "update" and self._forget_play_update(profile)
         if operation == "launch":
             self._finish_launch_sheet(profile)
         if self._closing or self._stale_worker_result(profile, operation):
@@ -672,6 +701,10 @@ class OperationsMixin:
         late_check = operation in SILENT_OPERATIONS and profile in self._busy
         if profile == self._current_profile and not late_check:
             self.game.finish(operation, exit_code)
+        if play and exit_code == 0:
+            # Play already passed the launch notices. The worker slot is free now (#2492).
+            if self._start(profile, "launch"):
+                return
         if operation == "status":
             self._after_status(profile)
         else:
@@ -680,8 +713,6 @@ class OperationsMixin:
             # The login/launch path can discover that Remember me cannot save
             # too; do not leave the box ticked with no explanation.
             self._show_remember_notice(profile)
-        if operation in ("install", "update", "launch"):
-            self._maybe_offer_runner_cleanup()
         if operation in ("install", "update"):
             self._maybe_offer_quality_cleanup(profile)
         self._notify_finished(profile, operation, True)
@@ -717,6 +748,8 @@ class OperationsMixin:
             self._set_side_status(f"Error · {self._game_title(profile)}")
 
     def _on_failed(self, profile: str, operation: str, message: str) -> None:
+        if operation == "update":
+            self._forget_play_update(profile)
         if operation == "launch":
             self._finish_launch_sheet(profile)
         if self._closing or self._stale_worker_result(profile, operation):
@@ -759,10 +792,10 @@ class OperationsMixin:
             # The terms dialog below says what to do; a Retry box first only fails again.
             self.game.fail(self._operations.view(profile).failure or message, quiet=terms)
         elif not terms:
-            # Not the page on screen: say which game this is about.
+            # Not the page on screen: say which game this is about and offer its logs (#2503).
             operation_title = OPERATION_TITLES.get(operation, operation.capitalize())
-            QMessageBox.warning(
-                self,
+            self._warn_with_logs(
+                profile,
                 f"{self._game_title(profile)}: {operation_title}",
                 friendly.split(message)[0],  # the raw details stay in the game's OUTPUT
             )
@@ -785,6 +818,17 @@ class OperationsMixin:
             self._maybe_finish_background_close()
         if terms:
             self._offer_terms(profile, operation)
+
+    def _warn_with_logs(self, profile: str, title: str, text: str) -> None:
+        """Show a warning with an Open logs button for ``profile`` (#2503)."""
+        box = QMessageBox(QMessageBox.Icon.Warning, title, text, parent=self)
+        logs = box.addButton(i18n.tr("Open logs"), QMessageBox.ButtonRole.ActionRole)
+        close = box.addButton(i18n.tr("Close"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(close)
+        box.setEscapeButton(close)
+        box.exec()
+        if box.clickedButton() is logs:
+            self._show_logs(profile)
 
     def _is_terms_failure(self, profile: str, operation: str, message: str) -> bool:
         """True when a login/launch stopped only because the game's terms are not accepted."""
@@ -858,6 +902,8 @@ class OperationsMixin:
         self._start(profile, "status", silent=True)
 
     def _on_cancelled(self, profile: str, operation: str) -> None:
+        if operation == "update":
+            self._forget_play_update(profile)
         if operation == "launch":
             self._finish_launch_sheet(profile)
         if self._closing or self._stale_worker_result(profile, operation):

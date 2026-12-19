@@ -11,11 +11,12 @@ Documents, or a folder another game already uses is never a game's own folder. A
 from __future__ import annotations
 
 import os
+import shlex
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from . import location
+from . import fstype, location
 from .paths import real as _real
 
 #: Folders under the home that hold the user's own files.
@@ -161,14 +162,103 @@ def _owner_uid(path: Path) -> int | None:
         return None
 
 
+# These drives often give every new folder the same owner. A FUSE block device need
+# not be NTFS (exfat-fuse looks the same). Plain "fuse" can even be the document portal.
+_MOUNT_OWNED = {
+    "ntfs": "NTFS",
+    "ntfs3": "NTFS",
+    "fuseblk": "NTFS or exFAT",
+    "exfat": "exFAT",
+    "vfat": "FAT",
+    "msdos": "FAT",
+    "fat": "FAT",
+}
+
+_MOVE = (
+    "Choose a folder on a Linux drive, such as ~/Games. For an installed game, use "
+    "“Move game…” then “Another folder…”. For a new install, use “Change location…” if shown."
+)
+
+
+def _format_hint(kind: str | None) -> str:
+    if kind == "fuseblk":
+        return f"This may be an {_MOUNT_OWNED[kind]} drive. "
+    if kind in _MOUNT_OWNED:
+        return f"This drive uses {_MOUNT_OWNED[kind]}. "
+    return ""
+
+
 def ownership_hint(path: str | os.PathLike[str]) -> str:
-    """What to do about a prefix that belongs to another user (#2328)."""
+    """What to do about a prefix that belongs to another user (#2328).
+
+    A Linux file system stores the owner per file, so ``chown`` fixes a prefix copied or
+    restored as root. On NTFS, exFAT and FAT the mount decides the owner, and an unknown type
+    (the file-chooser portal shows only ``fuse``) gives no basis for that advice.
+    """
+    kind = fstype.fs_type(path)
+    head = f"The Wine prefix {path} belongs to another user, so Wine refuses to use it. "
+    if kind in fstype._HAS_LINKS:
+        return (
+            f"{head}This usually happens after a folder is copied or restored as root. "
+            "Take it back with:\n"
+            f"  sudo chown -R \"$(id -u):$(id -g)\" {shlex.quote(os.fspath(path))}\n"
+            f"then try again. Or: {_MOVE}"
+        )
+    return f"{head}{_format_hint(kind)}{_MOVE}"
+
+
+def drive_owner_problem(
+    path: str | os.PathLike[str], *, advice: str = fstype.PICK_FOLDER
+) -> str | None:
+    """A foreign owner on a drive that may assign that owner to new prefixes too."""
+    here = Path(os.path.realpath(os.fspath(path)))
+    existing = fstype._nearest_existing(here)
+    owner = _owner_uid(existing) if existing is not None else None
+    # A host root directory can show up as uid 65534 in the Flatpak.
+    if owner is None or owner == _my_uid():
+        return None
+    kind = fstype.fs_type(path)
+    if kind not in _MOUNT_OWNED:
+        return None
     return (
-        f"The Wine prefix {path} belongs to another user, so Wine refuses to use it. This "
-        "usually happens after a drive is remounted or copied as root. Take it back with:\n"
-        f"  sudo chown -R \"$(id -u):$(id -g)\" '{path}'\n"
-        "or remount the drive so that your user owns it, then try again."
+        f"{existing} belongs to another user. {_format_hint(kind)}"
+        f"Wine may refuse a new prefix here. {advice}"
     )
+
+
+def colon_hint(path: str | os.PathLike[str]) -> str:
+    """What to do when Proton cannot make its C: drive link."""
+    return f"Wine cannot create the c: link it needs in {path}. {_MOVE}"
+
+
+def destination_problem(
+    path: str | os.PathLike[str], *, library: bool = False, saved: bool = False
+) -> str | None:
+    """Check the actual prefix or the library's games directory before using it."""
+    folder = Path(path).expanduser()
+    advice = _MOVE if saved else fstype.PICK_FOLDER
+    problem = fstype.write_problem(folder)
+    if problem:
+        return problem
+    if not saved and fstype.is_ntfs(folder):
+        # NTFS holds game files only (#2544); a prefix already there keeps working.
+        return fstype.ntfs_problem(folder, advice=advice)
+    if not library:
+        foreign = foreign_owner(folder)
+        if foreign is not None:
+            return ownership_hint(foreign)
+    return drive_owner_problem(folder, advice=advice) or fstype.prefix_problem(
+        folder, advice=advice
+    )
+
+
+def require_usable(prefix: str | os.PathLike[str]) -> None:
+    """Recheck saved paths after the missing-drive check, before setup or download."""
+    from .backends import BackendError
+
+    problem = destination_problem(prefix, saved=True)
+    if problem:
+        raise BackendError(problem)
 
 
 def foreign_owner(prefix: str | os.PathLike[str]) -> Path | None:

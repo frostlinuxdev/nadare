@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import copy as copy  # noqa: E402, F401
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import Qt, pyqtSignal
 
@@ -42,7 +42,6 @@ from ..core import app_uninstall as app_uninstall  # noqa: E402, F401
 from ..core import community as community  # noqa: E402, F401
 from ..core import flatpakmove, gamefolders, importmove, sandbox, steamdeck
 from ..core import libraries as core_libraries
-from ..core import relink as relink_core
 from ..core.backends import Option
 from ..core.config import Config
 from . import i18n
@@ -91,6 +90,9 @@ from .settings_parts.shared import (
     _fill_monitor_combo,
     _text_to_env,
 )
+
+if TYPE_CHECKING:
+    from ..core import relink as relink_core
 
 #: Native language names for the picker; an unknown code shows as-is.
 LANGUAGE_NAMES = {"en": "English"}
@@ -433,6 +435,10 @@ class SettingsPage(
             "is in the background. It needs a desktop that shows notifications."
         )
         self.keep_in_tray = QCheckBox(i18n.tr("Close to the tray instead of quitting"))
+        self.tray_icon = QComboBox()
+        self.tray_icon.addItem(i18n.tr("Colour"), "colour")
+        self.tray_icon.addItem(i18n.tr("Monochrome light"), "light")
+        self.tray_icon.addItem(i18n.tr("Monochrome dark"), "dark")
         if tray.tray_available():
             self.keep_in_tray.setToolTip(
                 i18n.tr(
@@ -443,6 +449,8 @@ class SettingsPage(
         else:
             self.keep_in_tray.setEnabled(False)
             self.keep_in_tray.setToolTip(i18n.tr("This desktop does not show tray icons."))
+            self.tray_icon.setEnabled(False)
+            self.tray_icon.setToolTip(i18n.tr("This desktop does not show tray icons."))
         self.hide_uninstalled = QCheckBox("Hide games that are not installed in the sidebar")
         self.steam_deck_mode = QCheckBox(i18n.tr("Steam Deck mode"))
         self.steam_deck_mode.setToolTip(
@@ -469,6 +477,7 @@ class SettingsPage(
         launcher_form.addRow("", self.inhibit_sleep)
         launcher_form.addRow("", self.notify_when_done)
         launcher_form.addRow("", self.keep_in_tray)
+        launcher_form.addRow(i18n.tr("Tray icon"), self.tray_icon)
         launcher_form.addRow("", self.hide_uninstalled)
         launcher_form.addRow("", self.steam_deck_mode)
         launcher_form.addRow("", self.sandbox_steam_runtime)
@@ -719,6 +728,36 @@ class SettingsPage(
             layout.addWidget(clear_button)
         return row
 
+    def _choose_move_library(
+        self, config: Config, title: str, start: str, *, offer_split_prefix: bool = False
+    ) -> str | None:
+        """Pick a library for Move, optionally offering prefix-only split to a Linux drive."""
+        if (
+            not offer_split_prefix
+            or "_choose_library" in self.__dict__
+            or type(self)._choose_library is not _DEFAULT_CHOOSE_LIBRARY
+        ):
+            return self._choose_library(config, title, start)
+        from .library_picker import SPLIT_PREFIX_CHOICE
+
+        picker = LibraryPicker(
+            config, title, self, include_default=False, offer_split_prefix=True
+        )
+        try:
+            accepted = picker.exec() == QDialog.DialogCode.Accepted
+            split_chosen = accepted and picker.split_prefix_chosen()
+            chosen = picker.chosen() if accepted else None
+        finally:
+            picker.deleteLater()
+        if not accepted:
+            return None
+        if split_chosen:
+            return SPLIT_PREFIX_CHOICE
+        if chosen is not None:
+            return str(chosen)
+        picked = QFileDialog.getExistingDirectory(self, title, start)
+        return picked or None
+
     def _choose_library(self, config: Config, title: str, start: str) -> str | None:
         """Pick a library from the list, or another folder through the folder dialog.
 
@@ -822,6 +861,36 @@ class SettingsPage(
 
     def _show_placement(self) -> None:
         """Say where the game is (#1229): its library, or outside them, and any stray path."""
+        paired = (
+            gamefolders.paired_placement(self._config, self._profile)
+            if self._config is not None and self._profile
+            else None
+        )
+        if paired is not None:
+            self._set_widget_visible(self.import_move_button, False)
+            self._set_widget_visible(self.reset_stray_button, False)
+            inst_lib = (
+                libraries_display(paired.install_library)
+                if paired.install_library is not None
+                else i18n.tr("Outside your libraries")
+            )
+            pref_lib = (
+                libraries_display(paired.prefix_library)
+                if paired.prefix_library is not None
+                else i18n.tr("Outside your libraries")
+            )
+            self.place_label.setText(
+                i18n.tr(
+                    "Game files: {install_folder} ({install_lib})\n"
+                    "Wine prefix: {prefix_folder} ({prefix_lib})",
+                    install_folder=str(paired.install_folder),
+                    install_lib=inst_lib,
+                    prefix_folder=str(paired.prefix_folder),
+                    prefix_lib=pref_lib,
+                )
+            )
+            self._set_widget_visible(self.place_label, True)
+            return
         place = (
             gamefolders.placement(self._config, self._profile)
             if self._config is not None and self._profile
@@ -873,6 +942,8 @@ class SettingsPage(
         if not library:
             return
         library = str(resolve_other_folder(library))
+        from ..core import relink as relink_core
+
         try:
             move = importmove.plan(config, name, library)
         except relink_core.RelinkError as exc:
@@ -932,3 +1003,5 @@ __all__ = [
     "_fill_monitor_combo",
     "_text_to_env",
 ]
+
+_DEFAULT_CHOOSE_LIBRARY = SettingsPage._choose_library

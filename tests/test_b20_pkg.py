@@ -112,6 +112,66 @@ def test_aur_recipe_version_is_consistent_across_pkgbuild_and_srcinfo():
     assert 'provides=("${_pkgname}=${pkgver}")' in pkgbuild
 
 
+_AUR_PKGBUILD = "packaging/aur/nadare-bin/PKGBUILD"
+_AUR_SRCINFO = "packaging/aur/nadare-bin/.SRCINFO"
+
+
+def _aur_optdepends() -> list[str]:
+    text = _text(_AUR_PKGBUILD)
+    block = re.search(r"^optdepends=\((.*?)^\)$", text, re.M | re.S)
+    assert block is not None
+    return re.findall(r"'([^']+)'", block.group(1))
+
+
+def _aur_depends() -> list[str]:
+    text = _text(_AUR_PKGBUILD)
+    block = re.search(r"^depends=\((.*?)^\)$", text, re.M | re.S)
+    assert block is not None
+    return re.findall(r"'([^']+)'", block.group(1))
+
+
+def test_aur_optdepends_match_the_current_code():
+    deps = _aur_optdepends()
+    names = {dep.split(":", 1)[0].strip() for dep in deps}
+    assert {"umu-launcher", "wine", "mingw-w64-gcc", "7zip", "bubblewrap",
+            "gnome-keyring", "kwallet", "vulkan-tools", "mangohud", "xdg-utils",
+            "xdg-user-dirs", "polkit", "xdelta3", "python-gobject",
+            "webkit2gtk-4.1"} <= names
+    # Features removed in code: FGO/lepton (podman) and the retired C CZN stub; p7zip
+    # is no longer an Arch package (7zip is).
+    assert "podman" not in names
+    assert "p7zip" not in names
+    by_name = {dep.split(":", 1)[0].strip(): dep.split(":", 1)[1].strip() for dep in deps}
+    assert "Silver Palace" in by_name["mingw-w64-gcc"]
+    assert "Chaos Zero Nightmare" not in by_name["mingw-w64-gcc"]
+    assert "PCSDK" not in by_name["mingw-w64-gcc"]
+    for dep in deps:
+        assert dep.split(":", 1)[1].strip()
+
+
+def test_aur_srcinfo_matches_the_pkgbuild():
+    pkgbuild = _text(_AUR_PKGBUILD)
+    srcinfo = _text(_AUR_SRCINFO)
+    assert 'provides=("${_pkgname}=${pkgver}")' in pkgbuild
+    for dep in _aur_depends():
+        assert f"\tdepends = {dep}" in srcinfo
+    for dep in _aur_optdepends():
+        assert f"\toptdepends = {dep}" in srcinfo
+    assert "\toptdepends = podman" not in srcinfo
+    match = re.search(r"^sha256sums=\('([0-9a-f]+)'\)$", pkgbuild, re.M)
+    assert match is not None
+    assert f"\tsha256sums = {match.group(1)}" in srcinfo
+
+
+def test_aur_package_installs_the_bundle_metadata_paths():
+    pkgbuild = _text(_AUR_PKGBUILD)
+    # The AppImage ships these names (stage_appimage_metadata.sh), not the old ones.
+    assert "usr/share/applications/io.github.frostlinuxdev.Nadare.desktop" in pkgbuild
+    assert "usr/share/applications/nadare.desktop" not in pkgbuild
+    assert "usr/share/icons/hicolor/scalable/apps/nadare.svg" in pkgbuild
+    assert "usr/share/metainfo/io.github.frostlinuxdev.Nadare.appdata.xml" in pkgbuild
+
+
 # ---------------------------------------------------------------------------
 # review wave 3: findings fixed in b20
 # ---------------------------------------------------------------------------

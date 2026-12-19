@@ -27,7 +27,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import atomicfile, backends, flatpakfs, fstype, location, paths, prefixguard, relocate
+from . import (
+    atomicfile,
+    backends,
+    flatpakfs,
+    fstype,
+    location,
+    pairedstorage,
+    paths,
+    prefixguard,
+    relocate,
+    storage,
+)
 from .config import MAX_PROFILE_NAME, valid_profile_name
 from .directkinds import HELD_BACK_KINDS
 from .paths import inside as _inside
@@ -41,6 +52,8 @@ MANIFEST_NAME = "nadare-game.json"
 #: Where :func:`write_manifest` writes before the atomic replace; a kill can leave it behind.
 MANIFEST_TMP_NAME = f".{MANIFEST_NAME}.tmp"
 MANIFEST_SCHEMA = 1
+#: Schema version for paired-storage half manifests (only relative paths inside that half, #2517).
+MANIFEST_PAIRED_SCHEMA = 2
 MANIFEST_MAX_BYTES = 16 * 1024
 CONFIG_KEY = "libraries"
 
@@ -64,6 +77,13 @@ class Manifest:
     version: str | None = None
     complete: bool = True
     install_id: str | None = None
+    #: Paired-storage fields (#2517); None/empty for standard single-folder schema-1 manifests.
+    role: str | None = None
+    pair_id: str | None = None
+    partner_dir: Path | None = None
+    partner_install_id: str | None = None
+    partner_made_by_nadare: tuple[str, ...] = ()
+    needs_confirmation: bool = False
 
 
 #: What :func:`scan` finds: a game on disk that no profile uses yet.
@@ -100,6 +120,17 @@ def library_roots(config) -> list[Path]:
         if root not in roots:
             roots.append(root)
     return roots
+
+
+def install_libraries(config) -> list[tuple[Path, bool]]:
+    """Library roots and whether they are Windows drives, Linux choices first (#2555)."""
+    default = default_root()
+    # The saved role can predate a remount. Check where the game would actually go.
+    choices = [
+        (root, fstype.is_windows_format(root if root == default else root / NADARE_DIR))
+        for root in library_roots(config)
+    ]
+    return sorted(choices, key=lambda choice: choice[1])
 
 
 def _unsafe_reason(root: Path) -> str:
@@ -212,12 +243,31 @@ def normalise_entries(config) -> bool:
     return changed
 
 
-def add_library(config, path: str | os.PathLike[str]) -> Path:
+def library_role(config, path: str | os.PathLike[str]) -> str:
+    """``"game_files"`` for a drive added only for game files, else ``"full"`` (#2517)."""
+    root = _real(path)
+    if root == default_root():
+        return "full"
+    for entry in _stored(config):
+        if not isinstance(entry, Mapping):
+            continue
+        raw = entry.get("path")
+        if isinstance(raw, str) and "\x00" not in raw and _real(raw) == root:
+            return "game_files" if entry.get("role") == "game_files" else "full"
+    return "full"
+
+
+def add_library(
+    config, path: str | os.PathLike[str], *, allow_game_files_only: bool = False
+) -> Path:
     """Remember ``path`` as a library and return it resolved. The caller saves the config.
 
     A library may hold other files: games go in ``<path>/Nadare/<Game>``. The top of a drive is
     fine for the same reason. Refused: the filesystem root, home, a folder containing home, a
     personal folder, and a library that is already listed.
+
+    With ``allow_game_files_only=True``, a writable drive that fails only prefix checks
+    (e.g. NTFS/exFAT) is accepted and recorded with ``role="game_files"`` (#2517).
     """
     mapped = library_of(path)
     text = os.path.expanduser(str(mapped))
@@ -234,10 +284,16 @@ def add_library(config, path: str | os.PathLike[str]) -> Path:
         raise LibraryError(out_of_reach)
     if root.exists() and not root.is_dir():
         raise LibraryError(f"{root} is a file, not a folder.")
-    # The games' Wine prefixes live in the library (#2006).
-    no_prefix = fstype.prefix_problem(root)
+    # Nadare/ itself can be a different mount from the selected root.
+    role = "full"
+    no_prefix = prefixguard.destination_problem(root / NADARE_DIR, library=True)
     if no_prefix:
-        raise LibraryError(no_prefix)
+        if allow_game_files_only and pairedstorage.is_game_files_only_drive(
+            root / NADARE_DIR, library=True
+        ):
+            role = "game_files"
+        else:
+            raise LibraryError(no_prefix)
     if root in library_roots(config):
         raise LibraryError(f"{root} is already a library.")
     for other in library_roots(config):
@@ -246,7 +302,10 @@ def add_library(config, path: str | os.PathLike[str]) -> Path:
             raise LibraryError(
                 f"{root} is inside the library {other}: its games are already there."
             )
-    config.data[CONFIG_KEY] = [*_stored(config), {"path": str(root)}]
+    entry: dict[str, Any] = {"path": str(root)}
+    if role == "game_files":
+        entry["role"] = "game_files"
+    config.data[CONFIG_KEY] = [*_stored(config), entry]
     return root
 
 
@@ -323,10 +382,48 @@ def write_manifest(
     folder.mkdir(parents=True, exist_ok=True)
     # A unique private temp name (a link planted in the game-writable folder is never
     # followed), fsync and a folder sync, so a crash leaves the old manifest or the new (#2322).
-    atomicfile.write(
-        target, json.dumps(data, indent=1) + "\n", mode=0o644, sync_dir=True
-    )
+    atomicfile.write(target, json.dumps(data, indent=1) + "\n", mode=0o644, sync_dir=True)
     return target
+
+
+def write_paired_manifest(
+    profile: Mapping[str, Any],
+    half: pairedstorage.Half,
+    pair_id: str,
+    *,
+    maker: str | None = None,
+) -> Path | None:
+    """Write a schema-2 manifest inside one half's own wrapper folder (#2517).
+
+    Never writes the other half's path: only a relative path inside ``half.folder`` and
+    the game's ``pair_id``.
+    """
+    if half.folder is None or not pairedstorage.valid_pair_id(pair_id):
+        return None
+    # #2517 Neither startup nor a late Move callback may claim a substituted tree.
+    if half.proof is not None and not pairedstorage.verify_half_proof(half):
+        return None
+    folder = _real(half.folder)
+    target = _real(half.path)
+    if not _inside(target, folder) or target == folder:
+        return None
+    field = half.role
+    made = [field] if half.owned else []
+    data: dict[str, Any] = {
+        "schema": MANIFEST_PAIRED_SCHEMA,
+        "backend": str(profile.get("backend") or ""),
+        "title": str(profile.get("title") or ""),
+        "role": field,
+        "pair_id": pair_id,
+        field: target.relative_to(folder).as_posix(),
+        "made_by_nadare": made,
+    }
+    if made and isinstance(maker, str) and maker:
+        data["install_id"] = maker
+    out = folder / MANIFEST_NAME
+    folder.mkdir(parents=True, exist_ok=True)
+    atomicfile.write(out, json.dumps(data, indent=1) + "\n", mode=0o644, sync_dir=True)
+    return out
 
 
 def _game_folder(
@@ -348,6 +445,19 @@ def record_new_game(
     An imported game, a generic kind and a folder Nadare cannot write get nothing; never an
     error, the game works without it.
     """
+    layout = pairedstorage.active_layout(profile)
+    if layout is not None:
+        first: Path | None = None
+        for half in layout.halves():
+            if not half.owned or half.folder is None:
+                continue
+            try:
+                written = write_paired_manifest(profile, half, layout.pair_id, maker=maker)
+            except OSError:
+                continue
+            if first is None and written is not None:
+                first = written
+        return first
     game_dir = _game_folder(profile, name, default_root)
     if game_dir is None:
         return None
@@ -382,9 +492,8 @@ def _matches(manifest: Manifest | None, profile: Mapping[str, Any]) -> bool:
         return False
     # The title is part of the manifest: a rename must reach disk, or Find games would bring
     # the old name back (#W10-F3).
-    return (
-        manifest.kind == profile.get("backend")
-        and manifest.title == str(profile.get("title") or "")
+    return manifest.kind == profile.get("backend") and manifest.title == str(
+        profile.get("title") or ""
     )
 
 
@@ -395,6 +504,75 @@ def sync_game(config, name: str, *, remember_library: bool = True) -> bool:
     except ValueError as exc:
         log.warning("skipping %s: a stored folder is not a valid path: %s", name, exc)
         return False
+
+
+def _sync_paired_game(
+    config,
+    name: str,
+    profile: Mapping[str, Any],
+    layout: pairedstorage.PairedLayout,
+    *,
+    remember_library: bool,
+) -> bool:
+    """Refresh schema-2 manifests and remember libraries for a paired game (#2517)."""
+    if not _has_game_folders(profile):
+        return False
+    others = {n: p for n, p in config.profiles.items() if n != name}
+    used_others = _used_folders(others)
+    maker = config.data.get("install_id")
+    changed = False
+    for half in layout.halves():
+        if not half.owned or half.folder is None:
+            continue
+        folder = half.folder
+        try:
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            if any(u == folder or folder in u.parents for u in used_others):
+                continue
+        except OSError:
+            continue
+        manifest = read_manifest(folder)
+        foreign = manifest and manifest.install_id and manifest.install_id != maker
+        want_made = (half.role,) if half.owned else ()
+        matches = (
+            manifest is not None
+            and manifest.role == half.role
+            and manifest.pair_id == layout.pair_id
+            and manifest.kind == profile.get("backend")
+            and manifest.title == str(profile.get("title") or "")
+            and tuple(manifest.made_by_nadare) == want_made
+        )
+        if not foreign and not matches:
+            # Preserve the evidence used by the storage guard, even when a damaged
+            # schema-2 manifest failed full validation during startup (#2517).
+            identity = storage._read_manifest_pair_info(folder)
+            if identity is not None:
+                role, pair_id = identity
+                if role not in (None, half.role) or pair_id not in (None, layout.pair_id):
+                    continue
+            try:
+                write_paired_manifest(
+                    profile,
+                    half,
+                    layout.pair_id,
+                    maker=manifest.install_id if manifest else maker,
+                )
+            except OSError:
+                pass
+        if remember_library:
+            library = library_root_for(folder)
+            if library is not None:
+                try:
+                    add_library(
+                        config,
+                        library,
+                        allow_game_files_only=(half.role == pairedstorage.ROLE_INSTALL),
+                    )
+                    changed = True
+                except LibraryError:
+                    pass
+    return changed
 
 
 def _sync_game(config, name: str, *, remember_library: bool = True) -> bool:
@@ -408,6 +586,11 @@ def _sync_game(config, name: str, *, remember_library: bool = True) -> bool:
     profile = config.profiles.get(name)
     if not isinstance(profile, Mapping):
         return False
+    layout = pairedstorage.active_layout(profile)
+    if layout is not None:
+        return _sync_paired_game(
+            config, name, profile, layout, remember_library=remember_library
+        )
     try:
         game_dir = _game_folder(profile, name, None)
         if game_dir is None or game_dir.is_symlink() or not game_dir.is_dir():
@@ -546,6 +729,15 @@ def backfill(config) -> bool:
             changed = True
     except (OSError, ValueError):
         log.warning("could not settle an interrupted move into a library", exc_info=True)
+    # And an interrupted paired move across one or two drives (#2517).
+    from . import pairedmove  # noqa: PLC0415 - pairedmove imports this module
+
+    try:
+        for note in pairedmove.finish_interrupted(config):
+            log.warning("interrupted paired move: %s", note)
+            changed = True
+    except (OSError, ValueError):
+        log.warning("could not settle an interrupted paired move", exc_info=True)
     for name in list(config.profiles):
         profile = config.profiles.get(name)
         try:
@@ -600,16 +792,33 @@ def _read(game_dir: Path) -> Manifest:
         raise ValueError("the manifest is not valid JSON") from None
     if not isinstance(data, dict):
         raise ValueError("the manifest is not a JSON object")
-    if data.get("schema") != MANIFEST_SCHEMA:
-        raise ValueError(f"unknown manifest version {data.get('schema')!r}")
+    schema = data.get("schema")
+    if schema not in (MANIFEST_SCHEMA, MANIFEST_PAIRED_SCHEMA):
+        raise ValueError(f"unknown manifest version {schema!r}")
     kind, title = data.get("backend"), data.get("title")
     if not _catalog_kind(kind):
         raise ValueError(f"{kind!r} is not a catalog game this Nadare knows")
     if not isinstance(title, str):
         raise ValueError("the title is not text")
+    role: str | None = None
+    pair_id: str | None = None
+    if schema == MANIFEST_PAIRED_SCHEMA:
+        role_val = data.get("role")
+        pair_val = data.get("pair_id")
+        if role_val not in _FOLDERS:
+            raise ValueError(f"unknown paired role {role_val!r}")
+        if not pairedstorage.valid_pair_id(pair_val):
+            raise ValueError("pair_id is damaged")
+        role = str(role_val)
+        pair_id = str(pair_val)
+        other_field = "prefix" if role == "install" else "install"
+        if data.get(other_field) is not None:
+            raise ValueError(f"paired {role} manifest must not name {other_field}")
     made = data.get("made_by_nadare", [])
     if not isinstance(made, list) or not all(isinstance(m, str) and m in _FOLDERS for m in made):
         raise ValueError("made_by_nadare is damaged")
+    if role is not None and any(m != role for m in made):
+        raise ValueError(f"paired {role} manifest can only claim {role}")
     found: dict[str, Path | None] = {}
     for field in _FOLDERS:
         value = data.get(field)
@@ -632,6 +841,8 @@ def _read(game_dir: Path) -> Manifest:
             # Uninstall would delete the whole folder, other games' too (storage review B2).
             raise ValueError(f"{field} must be a folder inside the game folder, not the folder")
         found[field] = target
+    if role is not None and found[role] is None:
+        raise ValueError(f"paired {role} manifest names no {role} folder")
     if found["install"] is None and found["prefix"] is None:
         raise ValueError("the manifest names no folder")
     # Nadare only ever makes ``install`` and ``prefix`` directly in the game folder. Anything
@@ -649,6 +860,8 @@ def _read(game_dir: Path) -> Manifest:
         made_by_nadare=tuple(
             m for m in made if found.get(m) is not None and found[m] == standard[m]
         ),
+        role=role,
+        pair_id=pair_id,
     )
 
 
@@ -745,6 +958,74 @@ def scan(config, root: str | os.PathLike[str]) -> tuple[list[Candidate], list[st
             continue
         found.append(manifest)
     return found, notes
+
+
+def reunite_pairs(candidates: Iterable[Candidate]) -> tuple[list[Candidate], list[str]]:
+    """Pair schema-2 install and prefix halves that share ``(kind, pair_id)`` (#2517).
+
+    Standard single-folder candidates pass through unchanged. Reunited pairs ALWAYS carry
+    ``needs_confirmation=True`` so the player confirms before reuniting after a lost config.
+    Missing halves and duplicate/ambiguous ``pair_id``s are reported in ``notes`` and never
+    auto-paired or fabricated.
+    """
+    ready: list[Candidate] = []
+    notes: list[str] = []
+    groups: dict[tuple[str, str], dict[str, list[Candidate]]] = {}
+    for item in candidates:
+        if item.role is None:
+            ready.append(item)
+            continue
+        if not item.pair_id or item.role not in _FOLDERS:
+            notes.append(f"{item.game_dir}: skipped, damaged paired manifest")
+            continue
+        bucket = groups.setdefault((item.kind, item.pair_id), {"install": [], "prefix": []})
+        bucket[item.role].append(item)
+
+    for (kind, pair_id), bucket in groups.items():
+        installs = bucket["install"]
+        prefixes = bucket["prefix"]
+        if len(installs) > 1 or len(prefixes) > 1:
+            paths_text = ", ".join(str(c.game_dir) for c in installs + prefixes)
+            notes.append(
+                f"{paths_text}: skipped, duplicate pair_id ({pair_id[:8]}) is ambiguous — "
+                "recover the right folders on purpose"
+            )
+            continue
+        if installs and not prefixes:
+            inst = installs[0]
+            notes.append(
+                f"{inst.game_dir}: skipped, {inst.title} is missing its Wine prefix half — "
+                "reconnect the Linux drive or recover on purpose"
+            )
+            continue
+        if prefixes and not installs:
+            pref = prefixes[0]
+            notes.append(
+                f"{pref.game_dir}: skipped, {pref.title} is missing its game files half — "
+                "reconnect the game drive or recover on purpose"
+            )
+            continue
+        inst, pref = installs[0], prefixes[0]
+        ready.append(
+            Manifest(
+                game_dir=inst.game_dir,
+                kind=kind,
+                title=inst.title or pref.title or kind,
+                install_dir=inst.install_dir,
+                prefix=pref.prefix,
+                made_by_nadare=inst.made_by_nadare,
+                version=inst.version,
+                complete=inst.complete and pref.complete,
+                install_id=inst.install_id,
+                role=None,
+                pair_id=pair_id,
+                partner_dir=pref.game_dir,
+                partner_install_id=pref.install_id,
+                partner_made_by_nadare=pref.made_by_nadare,
+                needs_confirmation=True,
+            )
+        )
+    return ready, notes
 
 
 # ---- games whose manifest is gone (step 4) ------------------------------------------------------
@@ -905,10 +1186,110 @@ def _free_name(base: str, taken: Iterable[str]) -> str:
         index += 1
 
 
+def reclaim_matching_trees(config, name: str, profile: dict[str, Any]) -> None:
+    """Recover a manual add's ownership only for the exact local manifest (#2526)."""
+    if profile.get("owned_trees") is not None or not _catalog_kind(profile.get("backend")):
+        return
+    chosen = {}
+    for field, key in _FOLDERS.items():
+        value = profile.get(key)
+        if value:
+            path = Path(str(value)).expanduser()
+            if not path.is_absolute() or path.name != field or path.is_symlink():
+                return
+            chosen[key] = path
+    if not chosen:
+        return
+    folder = next(iter(chosen.values())).parent
+    if folder.is_symlink():
+        return
+    manifest = read_manifest(folder)
+    if not manifest or manifest.kind != profile.get("backend"):
+        return
+    for key in _FOLDERS.values():
+        if getattr(manifest, key) != chosen.get(key):
+            return
+    made = made_here(config, manifest)
+    if made:
+        owned = [_FOLDERS[field] for field in made]
+        profile["owned_trees"] = owned
+        profile["owned_paths"] = {key: str(chosen[key]) for key in owned}
+        if folder != default_root() / name:
+            profile["owned_dirs"] = [str(folder)]
+
+
 def adopt(config, candidate: Candidate) -> str:
     """Add a profile for ``candidate`` and return its name. The caller saves the config."""
     base = _slugify(short_name(candidate.kind) or candidate.title) or "game"
     made = made_here(config, candidate)
+    is_paired = bool(
+        candidate.pair_id
+        and pairedstorage.valid_pair_id(candidate.pair_id)
+        and candidate.partner_dir is not None
+        and candidate.install_dir is not None
+        and candidate.prefix is not None
+    )
+    if is_paired:
+        assert candidate.partner_dir is not None
+        assert candidate.install_dir is not None
+        assert candidate.prefix is not None
+        assert candidate.pair_id is not None
+        local_id = config.data.get("install_id")
+        made_install = "install" in made
+        made_prefix = bool(
+            candidate.partner_install_id
+            and candidate.partner_install_id == local_id
+            and "prefix" in candidate.partner_made_by_nadare
+        )
+        folder_name = candidate.partner_dir.name
+        taken = set(config.profiles)
+        if not made_prefix and candidate.partner_dir.parent == default_root():
+            taken.add(folder_name)
+        name = _free_name(base, taken)
+        if (
+            made_prefix
+            and candidate.partner_dir.parent == default_root()
+            and folder_name not in config.profiles
+            and valid_profile_name(folder_name)
+        ):
+            name = folder_name
+        if not valid_profile_name(name):  # pragma: no cover
+            raise LibraryError(f"cannot make a profile name for {candidate.title}")
+        owned: list[str] = []
+        owned_paths: dict[str, str] = {}
+        if made_install:
+            owned.append("install_dir")
+            owned_paths["install_dir"] = str(candidate.install_dir.resolve())
+        if made_prefix:
+            owned.append("prefix")
+            owned_paths["prefix"] = str(candidate.prefix.resolve())
+        owned_dirs = pairedstorage.legacy_owned_dirs(
+            candidate.game_dir, made_install, candidate.partner_dir, made_prefix
+        )
+        layout = pairedstorage.build_layout(
+            pair_id=candidate.pair_id,
+            install_path=candidate.install_dir,
+            install_folder=candidate.game_dir if made_install else None,
+            install_owned=made_install,
+            prefix_path=candidate.prefix,
+            prefix_folder=candidate.partner_dir if made_prefix else None,
+            prefix_owned=made_prefix,
+        )
+        values: dict[str, Any] = {
+            "backend": candidate.kind,
+            "title": candidate.title,
+            "install_dir": str(candidate.install_dir),
+            "prefix": str(candidate.prefix),
+            pairedstorage.LAYOUT_KEY: layout,
+        }
+        if owned:
+            values["owned_trees"] = owned
+            values["owned_paths"] = owned_paths
+        if owned_dirs:
+            values["owned_dirs"] = owned_dirs
+        config.add_profile(name, **values)
+        location.refresh_record(config.profiles[name], name)
+        return name
     folder_name = candidate.game_dir.name
     # Remove may delete profiles/<name> as profile data, independently of owned_trees.
     # An imported game must have a separate data folder.
@@ -961,6 +1342,7 @@ __all__ = [
     "MANIFEST_NAME",
     "MANIFEST_TMP_NAME",
     "MANIFEST_SCHEMA",
+    "MANIFEST_PAIRED_SCHEMA",
     "GameSpec",
     "Manifest",
     "NADARE_DIR",
@@ -974,6 +1356,7 @@ __all__ = [
     "find_unmarked",
     "install_id",
     "library_roots",
+    "library_role",
     "library_of_game_dir",
     "library_root_for",
     "made_here",
@@ -983,8 +1366,10 @@ __all__ = [
     "record_new_game",
     "record_profile_dir_ownership",
     "remove_library",
+    "reunite_pairs",
     "reusable_folder",
     "scan",
     "sync_game",
     "write_manifest",
+    "write_paired_manifest",
 ]

@@ -21,7 +21,6 @@ import os
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
-from urllib.parse import urlparse
 
 from . import atomicfile, download, process, winereg
 
@@ -63,21 +62,12 @@ _REPLACEMENTS_KEY = "Software\\Wine\\Fonts\\Replacements"
 _LOG = "winetricks.log"
 _FORCED = "winetricks.log.forced"
 
-_GITHUB_HOSTS = (
-    "github.com",
-    "objects.githubusercontent.com",
-    "release-assets.githubusercontent.com",
-)
 
 Fetch = Callable[[str, Path, str, int], object]
 
 
 def _github_only(url: str) -> bool:
-    parsed = urlparse(url)
-    host = parsed.hostname or ""
-    return parsed.scheme == "https" and any(
-        host == h or host.endswith("." + h) for h in _GITHUB_HOSTS
-    )
+    return download.github_release_allowed(url, subdomains=True)
 
 
 def github_fetch(url: str, dest: Path, sha256: str, size: int, *, emit=None, cancel=None):

@@ -51,6 +51,7 @@ def _mask_urls_and_jwts(text: str) -> str:
     out = _QUERY_SECRET_RE.sub(lambda m: m.group(1) + _REDACTED, text)
     return _JWT_RE.sub(_REDACTED, out)
 
+
 #: An HTTP cookie header carries several ``name=value;`` pairs: an unquoted value runs to the
 #: end of the line, a quoted one to its closing quote, so no pair after the first leaks (#1593).
 _COOKIE_RE = re.compile(
@@ -67,7 +68,10 @@ def _mask_cookies(text: str) -> str:
 #: value is redacted: a short or punctuation-bearing secret would otherwise slip
 #: past the length heuristic below.
 _TOKEN_VALUE_RE = re.compile(
-    _TOKEN_KEYS.pattern
+    # Short field names also occur as prose labels such as Session: Wayland.
+    # Match those only as assignments or quoted dictionary keys.
+    r"(?i)(" + _TOKEN_KEYS.pattern.removeprefix("(?i)")
+    + r"""|\b(?:session|sid|secret_key|auth)(?=\s*=|\\?["']))"""
     # A quoted value runs to its closing quote (escapes allowed) plus anything glued to it,
     # so a secret that itself contains a quote does not leak its tail.
     # A JSON or repr key is quoted, so one closing quote may sit before the separator (#924).
@@ -103,9 +107,12 @@ _SECRET_OR_PLACEHOLDER_RE = re.compile(
     f"(?:{_PLACEHOLDER_RE.pattern})|(?:{_LONG_SECRET_RE.pattern})"
 )
 
-#: A run log's crash signal name (``signal=SIGSEGV``) is short but carries upper case, so the
-#: heuristic would mask it; a log that cannot name the crash is useless (#1126).
-_KNOWN_SIGNAL_RE = re.compile(r"signal=SIG(?:ILL|ABRT|BUS|FPE|SEGV)")
+#: A run log's crash signal name (``signal=SIGSEGV``) and structured ``[end]`` outcome
+#: (``outcome=failed``, ``outcome=cancelled``) are short but carry ``=`` or upper case, so the
+#: heuristic would mask them (#1126, #2504).
+_KNOWN_SIGNAL_RE = re.compile(
+    r"signal=SIG(?:ILL|ABRT|BUS|FPE|SEGV)|outcome=(?:ok|failed|cancelled)"
+)
 
 #: Lines Wine and winedbg print for a crash: the page fault or exception line, a backtrace frame,
 #: the register dump, the module list and the faulting instruction. Their hex addresses say
@@ -141,11 +148,54 @@ _WINE_NAME_RE = re.compile(
 _ENV_NAME_RE = re.compile(r"_*[A-Z]+[0-9]{0,3}(?:_+[A-Z]+[0-9]{0,3})+")
 
 #: A hex address, a ``start-end`` module range or a ``module+0xoffset``, as such a line prints it.
-_HEX_ADDRESS_RE = re.compile(
-    r"(?:[A-Za-z_]\w*\+0x)?(?:0x)?[0-9a-fA-F]+(?:-(?:0x)?[0-9a-fA-F]+)?"
-)
+_HEX_ADDRESS_RE = re.compile(r"(?:[A-Za-z_]\w*\+0x)?(?:0x)?[0-9a-fA-F]+(?:-(?:0x)?[0-9a-fA-F]+)?")
 
 _REDACTED = "<redacted>"
+
+#: Email addresses scrubbed from app logs (#2506).
+_EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
+
+#: Uniform-case 32-character hexadecimal digest (MD5 file checksums, #2506).
+_MD5_RE = re.compile(r"(?:[0-9a-f]{32}|[0-9A-F]{32})")
+_IDENT_RE = re.compile(r"[A-Za-z_][\w-]*")
+
+
+def mask_emails(text: str) -> str:
+    """Replace email addresses in ``text`` with ``<email>`` (#2506)."""
+    return _EMAIL_RE.sub("<email>", text)
+
+
+def _is_md5(value: str) -> bool:
+    """True for a 32-char uniform-case hex MD5 digest (leaves asset hashes intact, #2506)."""
+    return bool(_MD5_RE.fullmatch(value))
+
+
+#: Words that say the value next to them is a checksum, not a secret (#2506).
+_HASH_WORD_RE = re.compile(
+    r"(?:^|[_-])(?:md5|md5sum|hash|checksum|digest|etag|crc|sum|expected|actual|got)(?:$|[_-])",
+    re.I,
+)
+#: The same word just before a bare value: ``md5 <hex>``, ``got <hex>``, ``checksum: <hex>``.
+_HASH_LABEL_BEFORE_RE = re.compile(
+    r"(?:md5|hash|checksum|digest|etag|crc|sum|expected|actual|got)\W{0,3}$", re.I
+)
+
+
+def _labelled_md5(match: re.Match[str], name: str = "") -> bool:
+    """True when the 32-hex value of ``match`` is shown as a checksum or a file name.
+
+    A 128-bit session token is 32 hex characters as well, so the digest shape alone is no
+    reason to keep a value: it needs a hash-like key (``md5=``, ``expected=``), a hash word
+    just before it, or to be part of a file name (``Res/0/<md5>.4096``).
+    """
+    if name:
+        return bool(_HASH_WORD_RE.search(name))
+    text = match.string
+    before = text[max(0, match.start() - 24) : match.start()]
+    if _HASH_LABEL_BEFORE_RE.search(before):
+        return True
+    return before.endswith("/") or text[match.end() : match.end() + 1] == "."
+
 
 #: ``user:password@`` credentials embedded in a URL must never be logged; the
 #: password is redacted while the rest of the URL stays readable.
@@ -355,11 +405,15 @@ def mask(text: str) -> str:
             return value
         if _KNOWN_SIGNAL_RE.fullmatch(value):
             return value
+        if _is_md5(value) and _labelled_md5(match):
+            return value
         if _HEX_ADDRESS_RE.fullmatch(value) and _on_wine_crash_line(match):
             return value
         if any(low <= match.start() and match.end() <= high for low, high in names):
             return value
         name, equals, rest = value.partition("=")
+        if equals and _IDENT_RE.fullmatch(name) and _is_md5(rest) and _labelled_md5(match, name):
+            return value
         if _ENV_NAME_RE.fullmatch(name):
             # The name stays readable; what follows ``=`` is judged on its own (#2164).
             return name + equals + _SECRET_OR_PLACEHOLDER_RE.sub(_replace, rest)
@@ -399,3 +453,30 @@ def contains_value(event: Event, needle: str) -> bool:
 
 def emitter(emit: Emitter | None) -> Emitter:
     return emit if emit is not None else (lambda _e: None)
+
+
+def patch_step(say: Emitter, number: int, total: int) -> Emitter:
+    """Scale individual downloads into the current patch's share of the bar."""
+    label = f"Applying update patch {number} of {total}"
+    say(Event("step", label))
+    if total == 1:
+        return say
+    high = 0.0
+    say(Event("progress", label, (number - 1) / total))
+
+    def forward(event: Event) -> None:
+        nonlocal high
+        if event.kind != "progress":
+            say(event)
+            return
+        # Retries and additional downloads within one patch cannot roll the bar back.
+        # Reserve the end of the step for applying and checking the output.
+        high = max(high, min(0.95, event.progress or 0.0))
+        say(Event("progress", label, (number - 1 + high) / total))
+
+    return forward
+
+
+def patch_finished(say: Emitter, number: int, total: int) -> None:
+    if total > 1:
+        say(Event("progress", f"Applying update patch {number} of {total}", number / total))

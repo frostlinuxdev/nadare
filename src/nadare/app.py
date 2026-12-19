@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib
 import logging
 import os
 import signal
@@ -26,11 +27,12 @@ from . import (
     external_cli,
     launchnotice,
     login_paste,
+    logs_cli,
     notices_cli,
     qtbridge,
     remove_cli,
 )
-from .core import channel, fdlimit, flatpakreport, i18n, operation_policy, paths, tls, vkprobe
+from .core import channel, fdlimit, i18n, paths, tls, vkprobe
 from .core import logging as nadare_logging
 from .core.backends import BackendError, BackendNotInstalled, BackendUnsupported
 from .core.backends import create as create_backend
@@ -52,6 +54,28 @@ log = nadare_logging.get_logger("app")
 #: Set after the root warning has been shown, so a CLI ``gui`` command does not
 #: print it twice.
 _root_warned = False
+
+
+def __getattr__(name: str):
+    """Load the heavy command-only policy/report modules on first use.
+
+    Importing ``nadare.app`` (the CLI entry and the GUI's root warning) must not
+    pull in downloads, vcredist or operation locks before a command needs them.
+    """
+    if name in ("operation_policy", "flatpakreport"):
+        value = importlib.import_module(f".core.{name}", __package__)
+    elif name == "_LOCKED_COMMANDS":
+        policy = __getattr__("operation_policy")
+        value = frozenset(
+            command
+            for command in COMMANDS
+            if command.replace("-", "_") in policy.POLICIES
+            and policy.policy_for(command).resources
+        )
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
 
 
 def _make_output_encoding_safe() -> None:
@@ -94,6 +118,7 @@ COMMANDS = (
     "list",
     "doctor",
     "report",
+    "logs",
     "notices",
     "status",
     "install",
@@ -116,6 +141,7 @@ KEEP_COMMANDS = (
     "gui",
     "doctor",
     "report",
+    "logs",
     "status",
     "list",
     "install",
@@ -227,6 +253,7 @@ def build_parser() -> argparse.ArgumentParser:
         "list": "list configured profiles",
         "doctor": "report GPU/Vulkan, DXVK readiness and runner freshness",
         "report": "build a redacted local support report",
+        "logs": "inspect timelines, list runs, save diagnostic bundles, or print the logs folder",
         "notices": "list the project's notices from the index",
         "status": "show a profile's status",
         "install": "install the game for a profile",
@@ -252,7 +279,7 @@ def build_parser() -> argparse.ArgumentParser:
             sp = sub.add_parser(command, description=main_help[command])
         else:
             sp = sub.add_parser(command, help=main_help[command])
-        if command not in ("list", "doctor", "notices"):
+        if command not in ("list", "doctor", "notices", "logs"):
             sp.add_argument(
                 "-p", "--profile", default=None, help="profile name (default: active profile)"
             )
@@ -310,6 +337,8 @@ def build_parser() -> argparse.ArgumentParser:
                 "-o", "--output", type=Path, default=None, help="write report to this file"
             )
             sp.add_argument("--stdout", action="store_true", help="print only the report")
+        if command == "logs":
+            logs_cli.add_arguments(sp)
         if command == "notices":
             notices_cli.add_arguments(sp)
 
@@ -508,16 +537,10 @@ def _run_list(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
-#: CLI installation commands; the resource policy itself lives in core.
-_LOCKED_COMMANDS = frozenset(
-    command for command in COMMANDS
-    if command.replace("-", "_") in operation_policy.POLICIES
-    and operation_policy.policy_for(command).resources
-)
-
-
 def _operation_lock(command: str, name: str, action: str | None = None):
     """Use the shared profile resource lifetime (CLI spelling is accepted there)."""
+    from .core import operation_policy
+
     if command == "patch":
         # ``patch status`` only reads; apply, update and remove hold the install lock (#1866).
         command = {
@@ -561,39 +584,60 @@ def _run_patch(args: argparse.Namespace, backend: Any, name: str, printer: Any) 
 
 
 @contextlib.contextmanager
-def _cli_launch_log(name: str, printer):
-    """Keep a private per-run log even when a shortcut has no terminal (#2474)."""
+def _cli_run_log(name: str, operation: str, printer):
+    """Write a shared RunLog for any CLI backend operation (#2504)."""
     from .core import runlog
-    from .core.events import mask
 
     try:
-        path = runlog.run_log_path(paths.logs_dir(), name, "launch")
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        rl = runlog.RunLog(name, operation, logs_dir=paths.logs_dir())
+        rl.open()
     except OSError:
-        yield printer
+        yield printer, None
         return
 
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        def note(line):
-            with contextlib.suppress(OSError):
-                stream.write(mask(line) + "\n")
-                stream.flush()
+    def emit(event):
+        rl.write_event(event)
+        printer(event)
 
-        def emit(event):
-            if event.kind != "progress":
-                note(f"[{event.kind}] {event.message}")
-            printer(event)
+    try:
+        yield emit, rl
+    except (Cancelled, KeyboardInterrupt):
+        rl.finish(outcome="cancelled")
+        raise
+    except BackendUnsupported as exc:
+        rl.write_line(f"error: {exc.message}", important=True)
+        rl.finish(outcome="failed", exit_code=exc.code, reason=exc.message)
+        raise
+    except BackendError as exc:
+        rl.write_line(f"error: {exc.message}", important=True)
+        rl.finish(outcome="failed", exit_code=exc.code, reason=exc.message)
+        raise
+    except Exception as exc:
+        rl.write_line(f"error: {exc}", important=True)
+        rl.finish(outcome="failed", exit_code=1, reason=str(exc))
+        raise
+    finally:
+        rl.close()
 
-        note(f"launch | nadare {__version__}")
-        with contextlib.suppress(OSError):
-            runlog.prune_game(path.parent, protect=[path])
-        yield emit
+
+def _finish_cli_run_log(rl, code: int) -> None:
+    if rl is None:
+        return
+    from .core import exitcode
+
+    sig = exitcode.crash_signal(code)
+    rl.finish(
+        outcome="ok" if code == 0 else "failed",
+        exit_code=code,
+        signal_name=sig or None,
+    )
 
 
 def _run_backend_command(
     args: argparse.Namespace, config: Config, name: str, cancel: Cancel, printer: Any
 ) -> int:
+    from .core import operation_policy
+
     backend = create_backend(name, config, emit=printer, cancel=cancel)
     command = args.command
     if command == "patch":
@@ -625,6 +669,8 @@ def _run_backend_command(
         refresh = getattr(backend, "refresh_published_version", None)
         if callable(refresh):
             refresh()
+        from .core import flatpakreport
+
         status = flatpakreport.status_of(backend)
         from .core.gamefacts import CommonStatus
 
@@ -714,6 +760,9 @@ def _run_backend_command(
         return 0
     if command == "stop":
         was_running = bool(backend.status().running)
+        launcher_open = getattr(backend, "launcher_open", None)
+        if not was_running and callable(launcher_open):
+            was_running = bool(launcher_open())
         backend.stop()
         if not was_running:
             print(f"{name}: not running")
@@ -1062,6 +1111,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             return 1
 
     if args.command == "report":
+        from .core import atomicfile
         from .core.report import build_report, print_to_stdout
 
         report = build_report(
@@ -1078,16 +1128,15 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             f"{date.today().isoformat()}.txt"
         )
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                stream.write(report)
-            os.chmod(target, 0o600)
+            atomicfile.write(target, report, mode=0o600, make_parent=True)
         except OSError as exc:
             print(f"[error] cannot write report: {exc}", file=sys.stderr)
             return 1
         print(target)
         return 0
+
+    if args.command == "logs":
+        return logs_cli.run(args, config)
 
     if args.command == "notices":
         return notices_cli.run(args, config)
@@ -1197,12 +1246,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     try:
         name = _resolve_profile(args, config)
         with _operation_lock(args.command, name, getattr(args, "action", None)):
-            output = (
-                _cli_launch_log(name, printer)
-                if args.command == "launch" else contextlib.nullcontext(printer)
-            )
-            with output as emit:
+            with _cli_run_log(name, args.command, printer) as (emit, rl):
                 code = _run_backend_command(args, config, name, cancel, emit)
+                _finish_cli_run_log(rl, code)
     except Cancelled:
         print(f"\n[{i18n.translate('cancelled')}]", file=sys.stderr)
         code = 130

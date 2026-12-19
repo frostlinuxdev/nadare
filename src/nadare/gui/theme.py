@@ -456,6 +456,39 @@ def app_icon() -> QIcon:
     return icon
 
 
+def _mark_svg(colour: str) -> bytes:
+    """The snowflake from the brand SVG without its tile, drawn in ``colour`` only."""
+    text = BRAND_SVG.read_text(encoding="utf-8")
+    text = re.sub(r"<rect\b[^>]*/>", "", text)  # the blue rounded square
+    # Without the tile the snowflake reaches 33-223 of 256: crop so it fills a small icon.
+    text = text.replace('viewBox="0 0 256 256"', 'viewBox="28 28 200 200"', 1)
+    text = re.sub(r'(stroke|fill)="#[0-9a-fA-F]{6}"', rf'\1="{colour}"', text)
+    return text.encode("utf-8")
+
+
+def monochrome_icon(mode: str) -> QIcon:
+    """The Nadare snowflake in one colour, for desktops with symbolic panel icons (#2281).
+
+    ``light`` is white (for dark panels), ``dark`` is black (for light panels). The tile is
+    left out: it is opaque, so tinting the whole mark gave a plain square.
+    """
+    from PyQt6.QtCore import QByteArray
+    from PyQt6.QtSvg import QSvgRenderer
+
+    renderer = QSvgRenderer(QByteArray(_mark_svg("#ffffff" if mode == "light" else "#000000")))
+    icon = QIcon()
+    for size in (16, 22, 24, 32, 48, 64):
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        if renderer.isValid():
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            renderer.render(painter)
+            painter.end()
+        icon.addPixmap(pixmap)
+    return icon
+
+
 #: ``state`` variants understood by the ``QLabel#Pill`` selectors.
 BADGE_STATES = {
     "running": ("good", "PLAYING"),

@@ -56,7 +56,8 @@ def _version_text(version: object, *, download: bool = False) -> str:
     text = str(version or "").strip()
     if not text:
         return ""
-    text = text if text[0] in "vV" and text[1:2].isdigit() else f"v{text}"
+    # Only a number gets the v: a pending download is named in words ("HD files", #2373).
+    text = f"v{text}" if text[0].isdigit() else text
     build, separator, _client = text.partition("+client-")
     parts = build.split(".")
     if separator and len(parts) > 4:
@@ -96,6 +97,12 @@ BUSY_ELSEWHERE = (
     "This page catches up when it is done."
 )
 
+
+
+def _sentence(text: str) -> str:
+    """``text`` ending in a full stop, so a notice joined after it reads as a new sentence."""
+    text = text.rstrip()
+    return text if text.endswith((".", "!", "?", ":")) else f"{text}."
 
 class StatusMixin:
     """Mixin for :class:`GameView`; see the module text."""
@@ -273,7 +280,7 @@ class StatusMixin:
             text = f"{found} {text}" if text else found
         unfinished = self._unfinished_removal_detail()
         if unfinished:
-            text = f"{text} {unfinished}" if text else unfinished
+            text = f"{_sentence(text)} {unfinished}" if text else unfinished
         data = gamefacts.CommonStatus.from_status(self._status).extensions
         leftover = data.get("leftover_files")
         if isinstance(leftover, int) and not isinstance(leftover, bool) and leftover > 0:

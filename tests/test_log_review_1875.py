@@ -274,7 +274,6 @@ def test_a_last_line_without_a_newline_is_shown(qapp, tmp_path):
     logs.mkdir()
     (logs / "nadare.log").write_text("first\nfatal: died mid-line", encoding="utf-8")
     dlg = LogsDialog([], directory=logs, follow=False)
-    assert "fatal: died mid-line" in dlg.view.toPlainText()
     assert "fatal: died mid-line" in dlg.current_text()
 
 
@@ -290,7 +289,7 @@ def test_following_a_finished_partial_line_shows_it_once(qapp, tmp_path):
         handle.write(" done\nnext\n")
     os.utime(log, (100, 100))
     dlg._tick()
-    shown = dlg.view.toPlainText()
+    shown = dlg.current_text()
     assert shown.count("half") == 1
     assert "half done\nnext" in shown
 

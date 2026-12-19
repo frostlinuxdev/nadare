@@ -18,7 +18,10 @@ custom_background  # user-picked image (Settings → Appearance)
 ```
 
 Set them by hand in `config.json`, or via **Settings → Appearance → Background**
-(which writes `custom_background`). Files are read at runtime; nothing is copied.
+(which writes `custom_background`). Settings copies an external image into
+`<Nadare data>/custom-art/<profile>/` when possible and stores the copy's path.
+Images already in Nadare's data, cache or configuration folders stay in place.
+A path entered by hand is read directly.
 
 ## Art provenance and precedence
 
