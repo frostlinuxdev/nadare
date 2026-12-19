@@ -47,24 +47,16 @@ def _tool(backend: GameBackend, tool_id: str) -> externalpatch.ExternalTool:
     raise BackendError(f"this game has no tool called {tool_id!r}")
 
 
-def _root(backend: GameBackend) -> Path:
-    storage.require_backend(backend)
-    root = Path(backend.install_dir())  # type: ignore[attr-defined]
-    if not root.is_dir():
-        raise BackendError("the game is not installed")
-    return root.resolve()
-
-
 def status(backend: GameBackend, tool_id: str) -> str:
     """``none``, ``applied``, ``partial`` or ``undone`` (the originals are back)."""
     tool = _tool(backend, tool_id)
-    root = _root(backend)
+    root = storage.installed_root(backend)
     return externalpatch.state(root, externalpatch.load_record(root, tool.id))
 
 
 def status_line(backend: GameBackend, tool: externalpatch.ExternalTool) -> str:
-    record = externalpatch.load_record(_root(backend), tool.id)
-    state = externalpatch.state(_root(backend), record)
+    record = externalpatch.load_record(storage.installed_root(backend), tool.id)
+    state = externalpatch.state(storage.installed_root(backend), record)
     line = f"{tool.id} {state}"
     if record is not None:
         line += f" ({tool.short} {record.tag})"
@@ -617,7 +609,7 @@ def run(
         raise BackendError(f"{tool.short} is turned off for now: {off}")
     if not consent:
         raise BackendError(f"{tool.short} runs only after you accept the notice")
-    root = _root(backend)
+    root = storage.installed_root(backend)
     if tool.headless:
         _need_display(tool)
     _ready(backend, tool)
@@ -1264,7 +1256,7 @@ def restore(
     for another game build and refuse.
     """
     tool = _tool(backend, tool_id)
-    root = _root(backend)
+    root = storage.installed_root(backend)
     record = externalpatch.load_record(root, tool.id)
     if record is not None and externalpatch.state(root, record) == "undone":
         # A game update or Repair already put the Japanese files back: only the record is left.
@@ -1312,7 +1304,7 @@ def warn_if_changed(backend: GameBackend) -> bool:
     if not offered(backend):
         return False
     try:
-        root = _root(backend)
+        root = storage.installed_root(backend)
     except BackendError:
         return False
     for tool in offered(backend):
@@ -1335,7 +1327,7 @@ def warn_if_changed(backend: GameBackend) -> bool:
 def forget(backend: GameBackend, tool_id: str) -> None:
     """Drop Nadare's record of the tool's edits (the files themselves are not touched)."""
     tool = _tool(backend, tool_id)
-    root = _root(backend)
+    root = storage.installed_root(backend)
     record = externalpatch.load_record(root, tool.id)
     if externalpatch.state(root, record) in externalpatch.IN_PLACE:
         raise BackendError(

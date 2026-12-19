@@ -38,17 +38,15 @@ def make(logs, profile="G", **kw):
 
 def test_lists_the_profiles_logs_and_selects_the_newest(qapp, logs):
     dlg = make(logs)
-    assert dlg.files.count() >= 2
-    assert "new run" in dlg.view.toPlainText() or "installing" in dlg.view.toPlainText()
+    assert dlg.tree.topLevelItemCount() >= 2
+    assert "new run" in dlg.current_text() or "installing" in dlg.current_text()
 
 
-def test_shows_only_the_latest_run_until_unticked(qapp, logs):
+def test_shows_all_sessions_without_latest_only_toggle(qapp, logs):
     dlg = make(logs, operation="launch")
-    assert dlg.latest_only.isChecked()
-    text = dlg.view.toPlainText()
-    assert "new run" in text and "old run" not in text
-    dlg.latest_only.setChecked(False)
-    assert "old run" in dlg.view.toPlainText()
+    assert not hasattr(dlg, "latest_only")
+    text = dlg.current_text()
+    assert "new run" in text and "old run" in text
 
 
 def _settle(qapp, ms: int = 400) -> None:
@@ -62,8 +60,8 @@ def test_search_filters_lines(qapp, logs):
     dlg = make(logs, operation="launch")
     dlg.search.setText("boom")
     _settle(qapp)
-    assert dlg.view.toPlainText().strip().splitlines()[-1].startswith("ERROR boom")
-    assert "fine" not in dlg.view.toPlainText()
+    assert "ERROR boom" in dlg.current_text()
+    assert "fine" not in dlg.current_text()
 
 
 def test_current_text_is_redacted_by_default(qapp, logs):
@@ -76,8 +74,7 @@ def test_current_text_is_redacted_by_default(qapp, logs):
 
 def test_all_profiles_view_lists_the_app_log_too(qapp, logs):
     dlg = LogsDialog(["G"], profile=None, directory=logs, follow=False)
-    labels = [dlg.files.item(i).text() for i in range(dlg.files.count())]
-    assert any("Nadare" in label for label in labels)
+    assert "app line" in dlg.current_text()
 
 
 def test_refresh_picks_up_appended_lines(qapp, logs):
@@ -85,7 +82,7 @@ def test_refresh_picks_up_appended_lines(qapp, logs):
     with (logs / "G-launch.log").open("a", encoding="utf-8") as fh:
         fh.write("late line\n")
     dlg.refresh()
-    assert "late line" in dlg.view.toPlainText()
+    assert "late line" in dlg.current_text()
 
 
 def test_the_support_report_button_asks_for_the_selected_profiles_report(qapp, logs):
@@ -94,7 +91,7 @@ def test_the_support_report_button_asks_for_the_selected_profiles_report(qapp, l
     dlg.report_requested.connect(got.append)
     dlg.report_btn.click()
     assert got == ["G"]
-    assert "support report" in dlg.report_btn.text().lower()
+    assert "report a problem" in dlg.report_btn.text().lower()
 
 
 def test_the_support_report_button_falls_back_to_the_first_profile(qapp, logs):
@@ -117,8 +114,14 @@ def test_zip_button_saves_every_log_of_the_profile(qapp, logs, tmp_path, monkeyp
     dlg.zip_btn.click()
     with zipfile.ZipFile(target) as zf:
         names = set(zf.namelist())
-        assert {"README.txt", "G-launch.log", "G-install.log"} <= names
-        assert os.path.expanduser("~") not in zf.read("G-launch.log").decode()
+        assert {
+            "README.txt",
+            "report.txt",
+            "timeline.txt",
+            "raw/G-launch.log",
+            "raw/G-install.log",
+        } <= names
+        assert os.path.expanduser("~") not in zf.read("raw/G-launch.log").decode()
 
 
 def test_zip_button_is_disabled_when_there_are_no_logs(qapp, tmp_path):
@@ -192,17 +195,19 @@ def test_typing_quickly_filters_once(qapp, logs, monkeypatch):
     assert calls == [], "filtered while still typing"
     _settle(qapp)
     assert calls == ["boom"]
-    assert "fine" not in dlg.view.toPlainText()
+    assert "fine" not in dlg.current_text()
 
 
 def test_enter_filters_at_once(qapp, logs):
     dlg = make(logs, operation="launch")
     dlg.search.setText("boom")
     dlg.search.returnPressed.emit()
-    assert "fine" not in dlg.view.toPlainText()
+    assert "fine" not in dlg.current_text()
 
 
 def test_the_tickboxes_still_render_at_once(qapp, logs):
+    home = os.path.expanduser("~")
     dlg = make(logs, operation="launch")
-    dlg.latest_only.setChecked(False)
-    assert "old run" in dlg.view.toPlainText()
+    assert home not in dlg.current_text()
+    dlg.redact_box.setChecked(False)
+    assert home in dlg.current_text()

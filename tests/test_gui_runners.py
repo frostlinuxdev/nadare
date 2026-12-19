@@ -58,11 +58,13 @@ def _wait(qapp, predicate, seconds=15.0):
 
 # ---- picker ------------------------------------------------------------------
 def test_picker_marks_the_recommended_build_and_the_default(root):
+    ge = _make(root, runners.pinned_tag("ge") + "-x86_64")
     _make(root, "dwproton-11.0-13-x86_64")
     _make(root, "dwproton-11.0-19-x86_64")
     _make(root, "MyCustomProton")
     entries = dict(discover_runners("stove-czn"))
     labels = list(entries)
+    assert f"{ge.name} · tested" in entries
     assert labels[0].startswith("Default · recommended") and entries[labels[0]] == ""
     assert "dwproton-11.0-19-x86_64 · recommended" in entries
     assert "dwproton-11.0-13-x86_64 · older" in entries  # an old pin, not untested
@@ -88,6 +90,9 @@ def test_a_family_id_in_a_profile_is_not_shown_as_missing(root, tmp_path, qapp):
         page.load(config, "czn")
         assert "Missing" not in page.runner.currentText()
         assert "recommended" in page.runner.currentText()
+        page._reload_runners("ge")
+        assert "tested" in page.runner.currentText()
+        assert "recommended" not in page.runner.currentText()
     finally:
         page.deleteLater()
 
@@ -271,54 +276,62 @@ def _window(tmp_path):
     return window
 
 
-def test_a_new_download_triggers_one_cleanup_offer_and_deleting_works(
-    root, tmp_path, qapp, monkeypatch
-):
-    from PyQt6.QtWidgets import QMessageBox
+@pytest.fixture
+def downloaded_pin(root, monkeypatch):
+    from nadare.core import process, steamglue
 
+    monkeypatch.setattr(process.ProcessScanRound, "records", lambda self: ())
+    monkeypatch.setattr(steamglue, "_ROOTS", ())
     old = _make(root, "dwproton-11.0-13-x86_64")
+    pin = _make(root, runners.pinned_tag("dwproton"))
+    for path in (old, pin):
+        runners.write_file_manifest(path)
+    data = dict(runner="dwproton", tag=pin.name, path=str(pin), tested=True, runner_finished=True)
+    return old, pin, data
+
+
+def test_download_quietly_deletes_unused_runner(downloaded_pin, tmp_path, qapp, monkeypatch):
+    from nadare.core.events import Event
+
+    old, pin, data = downloaded_pin
     window = _window(tmp_path)
-    asked: list[str] = []
+    asked = []
     monkeypatch.setattr(
-        "nadare.gui.main_window.QMessageBox.question",
-        lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.Yes,
+        "nadare.gui.main_window.QMessageBox.question", lambda *a, **k: asked.append(True)
     )
     try:
-        window._start("czn", "install")  # records what is installed
-        _make(root, "dwproton-11.0-19-x86_64")  # the operation downloaded the pin
-        window._on_succeeded("czn", "install", 0)
-        assert _wait(qapp, lambda: bool(asked))
-        assert "dwproton-11.0-13" in asked[0] and "recommended build is kept" in asked[0]
-        # The meaningful completion condition is the deletion itself, not an
-        # intermediate status label (other background work may overwrite it).
-        assert _wait(qapp, lambda: not old.exists())
-        assert (root / "dwproton-11.0-19-x86_64").exists()
+        window._on_runner_download_event("czn", Event("done", data=data))
+        assert _wait(qapp, lambda: not old.exists(), 3)
+        assert pin.exists()
+        assert not asked
     finally:
         window.close()
 
 
-def test_no_offer_when_no_runner_was_downloaded_or_nothing_is_unused(
-    root, tmp_path, qapp, monkeypatch
-):
-    asked: list = []
-    monkeypatch.setattr(
-        "nadare.gui.main_window.QMessageBox.question", lambda *a, **k: asked.append(1)
-    )
-    _make(root, "dwproton-11.0-13-x86_64")
-    _make(root, "dwproton-11.0-19-x86_64")
+def test_no_cleanup_without_download_or_unused_runner(downloaded_pin, tmp_path, qapp, monkeypatch):
+    from nadare.core.events import Event
+
+    old, pin, data = downloaded_pin
     window = _window(tmp_path)
+    calls = []
+
+    def cleanup(path):
+        calls.append(path)
+        window._clean_old_runners(Path(path))
+
+    # Observe dispatch synchronously so a late cleanup cannot escape the negative assertions.
+    monkeypatch.setattr(window, "_maybe_offer_runner_cleanup", cleanup)
     try:
         window._start("czn", "install")
-        window._on_succeeded("czn", "install", 0)  # nothing new appeared
-        _wait(qapp, lambda: False, 0.5)
-        assert asked == []
+        window._on_succeeded("czn", "install", 0)
+        window._on_runner_download_event("czn", Event("error", data=data))
+        window._on_runner_download_event("czn", Event("done", data={**data, "tested": False}))
+        assert not calls and old.exists()
 
-        window._start("czn", "update")
-        _make(root, "dwproton-11.0-20-x86_64")  # new, but the default profile uses the pin
-        window._on_succeeded("czn", "update", 0)
-        _wait(qapp, lambda: False, 0.5)
-        # 11.0-13 and 11.0-20 are unused old builds, so this one does ask once.
-        assert len(asked) == 1
+        window.config.profiles["czn"]["runner"] = old.name
+        window._on_runner_download_event("czn", Event("done", data=data))
+        assert calls == [str(pin)]
+        assert old.exists() and pin.exists()
     finally:
         window.close()
 
@@ -518,3 +531,48 @@ def test_the_background_signal_object_outlives_the_dialog(root, qapp):
     assert sip.isdeleted(dialog)
     assert not sip.isdeleted(worker)
     worker.size_ready.emit("gone", 1)  # a late thread's emit reaches no slot and does not crash
+
+
+@pytest.mark.parametrize("index,latest", [(0, False), (1, True)])
+def test_download_choice_progress_and_cancel(root, qapp, monkeypatch, index, latest):
+    from nadare.core.events import Cancelled, Event
+    from nadare.gui.runners_dialog import RunnerDownload
+
+    seen = []
+
+    def install(family, *, latest, emit, cancel):
+        seen.append((family, latest))
+        emit(Event("progress", "Downloading", 0.5))
+        for _ in range(200):
+            if cancel.cancelled:
+                raise Cancelled()
+            time.sleep(0.01)
+        raise AssertionError("missing cancel")
+
+    monkeypatch.setattr(runners, "install", install)
+    dlg = RunnerDownload()
+    assert dlg.family.count() == 2 and not dlg.latest.isChecked()
+    dlg.family.setCurrentIndex(index)
+    dlg.latest.setChecked(latest)
+    dlg.download.click()
+    assert _wait(qapp, lambda: dlg.progress.value() == 50)
+    assert seen == [("ge" if index else "dwproton", latest)]
+    dlg.reject()
+    assert _wait(qapp, lambda: dlg.download.isEnabled())
+    assert "cancel" in dlg.status.text().lower()
+    assert not list(root.iterdir())
+
+
+def test_download_error_keeps_dialog_open(root, qapp, monkeypatch):
+    from nadare.gui.runners_dialog import RunnerDownload
+
+    def mismatch(*args, **kwargs):
+        raise runners.RunnerError("Checksum mismatch")
+
+    monkeypatch.setattr(runners, "install", mismatch)
+    dlg = RunnerDownload()
+    dlg.show()
+    dlg.download.click()
+    assert _wait(qapp, lambda: "Checksum mismatch" in dlg.status.text())
+    assert dlg.isVisible() and dlg.download.isEnabled() and not list(root.iterdir())
+    dlg.close()

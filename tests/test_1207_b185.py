@@ -20,7 +20,7 @@ def test_a_rotated_log_that_is_larger_is_read_again(qapp, tmp_path):
     path = tmp_path / "G-launch.log"
     path.write_text("first\n", encoding="utf-8")
     dlg = LogsDialog(["G"], profile="G", operation="launch", directory=tmp_path, follow=False)
-    assert "first" in dlg.view.toPlainText()
+    assert "first" in dlg.current_text()
 
     replacement = tmp_path / "replacement.tmp"
     replacement.write_text("a much longer replacement line\n", encoding="utf-8")
@@ -30,6 +30,6 @@ def test_a_rotated_log_that_is_larger_is_read_again(qapp, tmp_path):
 
     dlg._tick()
 
-    shown = dlg.view.toPlainText()
+    shown = dlg.current_text()
     assert "first" not in shown, "old text kept and the rotated file's tail appended"
-    assert shown.strip() == "a much longer replacement line"
+    assert "a much longer replacement line" in shown

@@ -152,8 +152,8 @@ def test_failure_dialog_for_background_profile_uses_the_friendly_title(
     seen: list[tuple[str, str]] = []
     monkeypatch.setattr(
         main_window_mod.QMessageBox,
-        "warning",
-        lambda _parent, title, message: seen.append((title, message)),
+        "exec",
+        lambda box: seen.append((box.windowTitle(), box.text())) or 0,
     )
     try:
         window._on_failed("beta", "login", "boom")

@@ -524,7 +524,9 @@ class OptionsMixin:
                 if not editor.values():
                     problems.append((f"{option.label}: {tr(NOTHING_CHECKED)}", editor))
                 continue
-            if option.kind != "args" or not isinstance(editor, QLineEdit):
+            if option.kind != "args" and option.key != "launch_prefix":
+                continue
+            if not isinstance(editor, QLineEdit):
                 continue
             value = editor.text().strip()
             try:

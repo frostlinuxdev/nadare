@@ -1,34 +1,72 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Nadare contributors
-"""The in-app log viewer: pick a log, watch the latest run, search and copy."""
+"""Per-game timeline Logs dialog: collapsible runs, filters, live follow and copy (#2508)."""
 
 from __future__ import annotations
 
+import html as _html
+import logging
 import os
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices, QFontDatabase, QTextCursor
+from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QFont, QFontDatabase
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from ..core import logview, paths, runlog
+from ..core import logfmt, logview, paths, report, runlog, timeline
 from . import i18n
+from .copy_feedback import flash_copied
+from .library_cards import FlowLayout
+from .theme import (
+    ACCENT,
+    ACCENT_HI,
+    BAD,
+    BORDER,
+    CONSOLE_BG,
+    DIM,
+    INFO,
+    MUTED,
+    PANEL_2,
+    TEXT,
+    TEXT_SOFT,
+    WARN,
+)
+
+_BADGE_META: dict[str, tuple[str, str]] = {
+    "running": ("● Running", ACCENT_HI),
+    "failed": ("✕ Failed", BAD),
+    "ok": ("✓ Finished", ACCENT),
+    "interrupted": ("⚠ Interrupted", WARN),
+    "cancelled": ("⊘ Cancelled", MUTED),
+}
+
+_ROLE_KIND = Qt.ItemDataRole.UserRole
+_ROLE_KEY = Qt.ItemDataRole.UserRole + 1
+_ROLE_RAW = Qt.ItemDataRole.UserRole + 2
+_ROLE_PATH = Qt.ItemDataRole.UserRole + 3
+_ROLE_ATT_GAME = Qt.ItemDataRole.UserRole + 4
+_ROLE_LOADED = Qt.ItemDataRole.UserRole + 5
+
+_SCOPE_APP = "__nadare_app__"
+_SCOPE_ALL = "__all_games__"
 
 
 def _human_size(size: int) -> str:
@@ -39,10 +77,107 @@ def _when(timestamp: float) -> str:
     return i18n.format_datetime(datetime.fromtimestamp(timestamp))
 
 
-class LogsDialog(QDialog):
-    """Browse Nadare's app log and per-game operation logs."""
+def _badge_label(status: str) -> tuple[str, str]:
+    label, color = _BADGE_META.get(status, ("✓ Finished", ACCENT))
+    return i18n.tr(label), color  # i18n: dynamic
 
-    #: Ask for the one-button support report (distro, GPU, doctor, profile, recent logs).
+
+def _run_key(run: timeline.TimelineRun) -> str:
+    return f"{run.path}|{run.run_id or ''}|{run.started.isoformat()}"
+
+
+def _status_strip_html(run: timeline.TimelineRun | None) -> str:
+    """Format the status strip above the timeline tree for the active/latest run."""
+    if run is None:
+        empty = _html.escape(i18n.tr("No logs recorded yet."))
+        return f'<span style="color:{MUTED};">{empty}</span>'
+    badge_text, color = _badge_label(run.status)
+    local_start = run.started.astimezone().replace(tzinfo=None)
+    when_txt = logfmt.format_when(local_start)
+    dur_txt = logfmt.format_duration(run.duration_secs, running=(run.status == "running"))
+    parts = [
+        f'<span style="color:{color};">{_html.escape(badge_text)}</span>',
+        _html.escape(logfmt.operation_label(run.op)),
+    ]
+    if run.status == "running":
+        age = logfmt.format_age(local_start)
+        hm = local_start.strftime("%H:%M")
+        parts.append(_html.escape(f"started {hm} ({age})" if age else f"started {hm}"))
+        parts.append(
+            f'<span style="color:{MUTED};">{_html.escape(i18n.tr("updating live"))}</span>'
+        )
+    elif run.status == "failed":
+        if dur_txt:
+            parts.append(_html.escape(f"{when_txt}, after {dur_txt}"))
+        else:
+            parts.append(_html.escape(when_txt))
+        reason = run.failure_reason or run.note
+        if reason:
+            parts.append(f'<span style="color:{BAD};">{_html.escape(reason)}</span>')
+    else:
+        if when_txt:
+            parts.append(_html.escape(when_txt))
+        if dur_txt:
+            parts.append(_html.escape(dur_txt))
+        if run.note:
+            note_color = WARN if run.status == "interrupted" else MUTED
+            parts.append(f'<span style="color:{note_color};">{_html.escape(run.note)}</span>')
+    return " · ".join(parts)
+
+
+def _format_run_header(run: timeline.TimelineRun, *, show_profile: bool) -> str:
+    badge_text, _ = _badge_label(run.status)
+    local_start = run.started.astimezone().replace(tzinfo=None)
+    when_txt = logfmt.format_when(local_start)
+    dur_txt = logfmt.format_duration(run.duration_secs, running=(run.status == "running"))
+    op_txt = logfmt.operation_label(run.op)
+    if show_profile and run.profile:
+        op_txt = f"{run.profile} · {op_txt}"
+    bits = [f"{badge_text}   {op_txt}", when_txt]
+    if dur_txt:
+        bits.append(dur_txt)
+    # Flatpak and AppImage tell two copies of the game apart; a code checkout is not news (#2508).
+    if run.build and run.build.lower() != "source":
+        bits.append(run.build)
+    if run.error_count > 0:
+        noun = "error" if run.error_count == 1 else "errors"
+        bits.append(f"{run.error_count} {noun}")
+    if run.status == "failed" and run.failure_reason:
+        bits.append(run.failure_reason)
+    elif run.status == "interrupted":
+        bits.append("Ended unexpectedly")
+    return " · ".join(b for b in bits if b)
+
+
+def _format_event_line(ev: timeline.TimelineEvent, *, redact: bool) -> tuple[str, str, str]:
+    """Return ``(display_line, raw_line, hex_color)`` for one timeline event."""
+    msg = report.redact_for_share(ev.msg) if redact else ev.msg
+    raw = report.redact_for_share(ev.raw or ev.msg) if redact else (ev.raw or ev.msg)
+    hms = ev.ts.astimezone().strftime("%H:%M:%S")
+    if ev.kind == "step":
+        tag, color = "STEP  ", INFO
+    elif ev.kind == "run_end":
+        tag = "END   "
+        color = BAD if ev.level == "error" else ACCENT
+    elif ev.level == "error":
+        tag, color = "ERROR ", BAD
+    elif ev.level == "warn":
+        tag, color = "WARN  ", WARN
+    elif ev.source.startswith("nadare"):
+        tag, color = "NADARE", ACCENT_HI
+    elif ev.kind == "progress":
+        tag, color = "PROG  ", MUTED
+    elif ev.is_wine_noise:
+        tag, color = "WINE  ", DIM
+    else:
+        tag, color = "      ", TEXT_SOFT
+    return f"{hms}  {tag}  {msg}", raw, color
+
+
+class LogsDialog(QDialog):
+    """Per-game unified chronological timeline viewer (#2508)."""
+
+    #: Ask for the support report (distro, GPU, doctor, profile, recent logs).
     report_requested = pyqtSignal(str)
 
     def __init__(
@@ -56,216 +191,332 @@ class LogsDialog(QDialog):
         game_folders: Mapping[str, tuple[Path | None, Path | None]] | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Logs")
-        #: Each game's (install, prefix): the zip also takes the logs the game wrote there.
+        self.setWindowTitle(i18n.tr("Logs"))
         self._game_folders = dict(game_folders or {})
         self.setMinimumSize(720, 440)
-        self.resize(900, 560)
+        self.resize(1100, 660)
         self._profiles = list(profiles)
         self._profile = profile
         self._operation = operation
         self._directory = Path(directory) if directory is not None else paths.logs_dir()
-        self._file_text = ""
-        #: A last line with no newline yet: shown, but following appends only whole lines.
-        self._partial = ""
-        self._raw_text = ""
-        #: Bytes of the selected file already shown, up to its last complete line (#624).
-        self._read_upto = 0
-        #: (device, inode) of the file shown, to notice a rotation under the same name.
-        self._file_id: tuple[int, int] | None = None
-        self._listed: set[str] = set()  # the runs in the list when it was last loaded
-        self._stat: tuple[int, int] | None = None
+        self._scope: str = profile if profile is not None else _SCOPE_ALL
+        self._mode = "summary"
+        self._timeline = timeline.GameTimeline(profile=profile, runs=(), orphan_events=())
+        self._error_items: list[QTreeWidgetItem] = []
+        self._error_cursor = 0
+        self._file_sigs: dict[str, tuple[int, int, int, int]] = {}
+        self._initialized_expansion = False
+        self._expanded_runs: set[str] = set()
+        self._expanded_groups: set[str] = set()
+        self._mono_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        self._run_font = QFont(self.font())
+        self._run_font.setBold(True)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(14)
-        heading = QLabel("Logs")
-        heading.setObjectName("Title")
-        heading.setWordWrap(True)
-        layout.addWidget(heading)
+
+        title_text = f"{i18n.tr('Logs')} · {profile}" if profile else i18n.tr("Logs")
+        self._heading = QLabel(title_text)
+        self._heading.setObjectName("Title")
+        self._heading.setWordWrap(True)
+        layout.addWidget(self._heading)
+
         note = QLabel(
-            "Nadare's own log and the logs from each game operation. Copy or save a "
-            "run to include it in a bug report; the redaction box hides your username "
-            "and file paths first."
+            i18n.tr(
+                "Everything Nadare did for this game, newest first. Your username and folders "
+                "are hidden when you copy or save."
+            )
+            if profile
+            else i18n.tr(
+                "Nadare's own log and the logs from each game operation, newest first. Your "
+                "username and folders are hidden when you copy or save."
+            )
         )
         note.setObjectName("Subtitle")
         note.setWordWrap(True)
         layout.addWidget(note)
 
-        content = QHBoxLayout()
-        content.setSpacing(12)
-        self.files = QListWidget()
-        self.files.setObjectName("LogsList")
-        self.files.setMinimumWidth(270)
-        self.files.setAlternatingRowColors(True)
-        content.addWidget(self.files, 1)
+        # Status strip matching #2516 look.
+        self.status_strip = QLabel("")
+        self.status_strip.setTextFormat(Qt.TextFormat.RichText)
+        self.status_strip.setWordWrap(True)
+        self.status_strip.setStyleSheet(
+            f"border:1px solid {BORDER}; border-radius:8px; padding:8px 12px; color:{TEXT};"
+        )
+        layout.addWidget(self.status_strip)
 
-        right = QVBoxLayout()
-        right.setSpacing(8)
-        options = QHBoxLayout()
+        # Row 1: scope selector, Summary/Detailed mode, search, Jump to error.
+        row1 = QHBoxLayout()
+        row1.setSpacing(8)
+        self.scope_combo = QComboBox()
+        self._populate_scopes()
+        self.scope_combo.currentIndexChanged.connect(self._on_scope_changed)
+        row1.addWidget(self.scope_combo)
+
+        self.mode_summary_btn = QPushButton(i18n.tr("Summary"))
+        self.mode_summary_btn.setObjectName("GhostButton")
+        self.mode_summary_btn.setCheckable(True)
+        self.mode_summary_btn.setChecked(True)
+        self.mode_summary_btn.clicked.connect(lambda: self._set_mode("summary"))
+        row1.addWidget(self.mode_summary_btn)
+
+        self.mode_detailed_btn = QPushButton(i18n.tr("Detailed"))
+        self.mode_detailed_btn.setObjectName("GhostButton")
+        self.mode_detailed_btn.setCheckable(True)
+        self.mode_detailed_btn.clicked.connect(lambda: self._set_mode("detailed"))
+        row1.addWidget(self.mode_detailed_btn)
+
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Filter lines…")
+        self.search.setPlaceholderText(i18n.tr("Search…"))
         self.search.setClearButtonEnabled(True)
-        options.addWidget(self.search, 1)
-        self.latest_only = QCheckBox("Latest run only")
-        self.latest_only.setChecked(True)
-        options.addWidget(self.latest_only)
-        self.redact_box = QCheckBox("Hide my username and paths")
+        row1.addWidget(self.search, 1)
+
+        self.jump_error_btn = QPushButton(i18n.tr("Jump to error"))
+        self.jump_error_btn.setObjectName("GhostButton")
+        self.jump_error_btn.clicked.connect(self._jump_to_error)
+        row1.addWidget(self.jump_error_btn)
+        layout.addLayout(row1)
+
+        # Row 2: level chips, source chips, verbose toggle (Detailed only), redact box.
+        row2 = FlowLayout(spacing=6)
+        self.level_chips: dict[str, QPushButton] = {}
+        for key, label in (
+            ("error", i18n.tr("Errors")),
+            ("warn", i18n.tr("Warnings")),
+            ("info", i18n.tr("Info")),
+        ):
+            btn = QPushButton(label)
+            btn.setObjectName("GhostButton")
+            btn.setCheckable(True)
+            btn.setChecked(True)
+            btn.toggled.connect(self._on_filter_toggled)
+            self.level_chips[key] = btn
+            row2.addWidget(btn)
+
+        self.source_chips: dict[str, QPushButton] = {}
+        for key, label, default_on in (
+            ("nadare", i18n.tr("Nadare"), True),
+            ("wine", i18n.tr("Wine/DXVK"), True),
+            ("game", i18n.tr("Game logs"), True),
+            ("bg", i18n.tr("Background"), False),
+        ):
+            btn = QPushButton(label)
+            btn.setObjectName("GhostButton")
+            btn.setCheckable(True)
+            btn.setChecked(default_on)
+            btn.toggled.connect(self._on_filter_toggled)
+            self.source_chips[key] = btn
+            row2.addWidget(btn)
+
+        self.verbose_box = QCheckBox(i18n.tr("Verbose logging"))
+        self.verbose_box.setChecked(logging.getLogger("nadare").level <= logging.DEBUG)
+        self.verbose_box.setVisible(False)
+        self.verbose_box.toggled.connect(self._on_verbose_toggled)
+        row2.addWidget(self.verbose_box)
+
+        self.redact_box = QCheckBox(i18n.tr("Hide my username and paths"))
         self.redact_box.setChecked(True)
         self.redact_box.setToolTip(i18n.tr(logview.REDACT_OFF_HINT))  # i18n: dynamic
-        options.addWidget(self.redact_box)
-        right.addLayout(options)
+        self.redact_box.toggled.connect(self._render)
+        row2.addWidget(self.redact_box)
+        layout.addLayout(row2)
 
-        self.view = QPlainTextEdit()
-        self.view.setObjectName("LogsView")
-        self.view.setObjectName("Console")
-        self.view.setReadOnly(True)
-        self.view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.view.setMaximumBlockCount(200_000)
-        self.view.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
-        right.addWidget(self.view, 1)
+        # Single-pane timeline tree (lines wrap, no horizontal scrollbar).
+        self.tree = QTreeWidget()
+        self.tree.setObjectName("Console")
+        self.tree.setHeaderHidden(True)
+        self.tree.setWordWrap(True)
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.tree.setIndentation(18)
+        self.tree.setStyleSheet(
+            f"QTreeWidget {{ background:{CONSOLE_BG}; border:1px solid {BORDER}; "
+            f"border-radius:8px; padding:4px; }} "
+            f"QTreeWidget::item {{ padding:3px 4px; }}"
+        )
+        self.tree.itemExpanded.connect(self._on_item_expanded)
+        self.tree.itemCollapsed.connect(self._on_item_collapsed)
+        self.tree.currentItemChanged.connect(self._on_current_item_changed)
+        self.view = self.tree  # alias for layout checks
+        layout.addWidget(self.tree, 1)
 
+        # Bottom action buttons.
         buttons = QHBoxLayout()
-        self.copy = QPushButton("Copy")
+        buttons.setSpacing(8)
+        self.copy = QPushButton(i18n.tr("Copy"))
         self.copy.setObjectName("GhostButton")
         self.copy.clicked.connect(self._copy)
         buttons.addWidget(self.copy)
-        self.save = QPushButton("Save as…")
-        self.save.setObjectName("GhostButton")
-        self.save.clicked.connect(self._save_as)
-        buttons.addWidget(self.save)
-        self.zip_btn = QPushButton("Save all as zip…")
+
+        self.zip_btn = QPushButton(i18n.tr("Save bundle (.zip)"))
         self.zip_btn.setObjectName("GhostButton")
         self.zip_btn.setToolTip(
-            "Every log listed here in one zip to attach to a bug report; the redaction "
-            "box decides whether your username and paths are hidden."
+            i18n.tr(
+                "Every log listed here in one zip to attach to a bug report; the redaction "
+                "box decides whether your username and paths are hidden."
+            )
         )
         self.zip_btn.clicked.connect(self._save_zip)
         buttons.addWidget(self.zip_btn)
-        self.folder = QPushButton("Open folder")
-        self.folder.setObjectName("GhostButton")
-        self.folder.clicked.connect(self._open_folder)
-        buttons.addWidget(self.folder)
-        self.report_btn = QPushButton("Get support report")
+
+        self.report_btn = QPushButton(i18n.tr("Report a problem"))
         self.report_btn.setObjectName("GhostButton")
         self.report_btn.setToolTip(
-            "Distro, GPU, doctor checks, this game's settings and its recent logs in one "
-            "redacted text, to copy or save. Nothing is uploaded."
+            i18n.tr(
+                "Distro, GPU, doctor checks, this game's settings and its recent logs in one "
+                "redacted text, to copy or save. Nothing is uploaded."
+            )
         )
         self.report_btn.clicked.connect(self._request_report)
         buttons.addWidget(self.report_btn)
+
+        self.folder = QPushButton(i18n.tr("Open folder"))
+        self.folder.setObjectName("GhostButton")
+        self.folder.clicked.connect(self._open_folder)
+        buttons.addWidget(self.folder)
+
         buttons.addStretch(1)
-        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button = QPushButton(i18n.tr("Refresh"))
         self.refresh_button.setObjectName("GhostButton")
         self.refresh_button.clicked.connect(self.refresh)
         buttons.addWidget(self.refresh_button)
-        content.addLayout(right, 3)
-        layout.addLayout(content, 1)
         layout.addLayout(buttons)
+
         margins = layout.contentsMargins()
-        want_w = max(900, buttons.sizeHint().width() + margins.left() + margins.right())
+        want_w = max(960, buttons.sizeHint().width() + margins.left() + margins.right())
+        want_h = 620
         screen = self.screen() or QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
             want_w = min(want_w, avail.width())
-        self.resize(want_w, 560)
+            want_h = min(want_h, avail.height())
+        self.resize(want_w, want_h)
 
-        self.files.currentRowChanged.connect(self._load_selected)
-        self.files.currentRowChanged.connect(self._update_folder_hint)
-        # Filtering re-reads the whole tail: wait until typing pauses, not every keystroke
-        # (#624). Enter filters at once.
+        # Debounced search (200 ms); Enter filters immediately.
         self._search_delay = QTimer(self)
         self._search_delay.setSingleShot(True)
         self._search_delay.setInterval(200)
         self._search_delay.timeout.connect(self._render)
         self.search.textChanged.connect(self._search_delay.start)
         self.search.returnPressed.connect(self._search_now)
-        self.latest_only.toggled.connect(self._render)
-        self.redact_box.toggled.connect(self._render)
 
-        self._reload_files()
-        self.zip_btn.setEnabled(self.files.count() > 0)
+        self._style_chips()
         self._load_selected()
         self._update_folder_hint()
 
         self._timer = QTimer(self)
-        self._timer.setInterval(1000)
+        self._timer.setInterval(2000)
         self._timer.timeout.connect(self._tick)
         if follow:
             self._timer.start()
 
-    # ---- file list -----------------------------------------------------------
-    def _selected_path(self) -> Path | None:
-        item = self.files.currentItem()
-        if item is None:
-            return None
-        value = item.data(Qt.ItemDataRole.UserRole)
-        return Path(value) if value else None
+    # ---- scope & filter controls ---------------------------------------------
+    def _populate_scopes(self) -> None:
+        self.scope_combo.blockSignals(True)
+        self.scope_combo.clear()
+        seen: set[str] = set()
+        if self._profile:
+            self.scope_combo.addItem(self._profile, self._profile)
+            seen.add(self._profile)
+        for name in self._profiles:
+            if name not in seen:
+                self.scope_combo.addItem(name, name)
+                seen.add(name)
+        self.scope_combo.addItem(i18n.tr("Nadare (app)"), _SCOPE_APP)
+        self.scope_combo.addItem(i18n.tr("All games"), _SCOPE_ALL)
+        for idx in range(self.scope_combo.count()):
+            if self.scope_combo.itemData(idx) == self._scope:
+                self.scope_combo.setCurrentIndex(idx)
+                break
+        self.scope_combo.blockSignals(False)
 
-    def _reload_files(self) -> None:
-        """Rebuild the list, keeping the current file selected when possible."""
-        current = self._selected_path()
-        files = logview.list_logs(
-            self._profiles, self._directory, profile=self._profile
+    def _on_scope_changed(self, _index: int) -> None:
+        data = self.scope_combo.currentData()
+        self._scope = str(data) if data else _SCOPE_ALL
+        self._profile = None if self._scope in {_SCOPE_APP, _SCOPE_ALL} else self._scope
+        title_text = (
+            f"{i18n.tr('Logs')} · {self._profile}" if self._profile else i18n.tr("Logs")
         )
-        self.files.blockSignals(True)
-        self.files.clear()
-        self._listed = {str(log.path) for log in files}
-        for log in files:
-            item_text = f"{log.label}   {_human_size(log.size)}  {_when(log.mtime)}"
-            self.files.addItem(item_text)
-            item = self.files.item(self.files.count() - 1)
-            if item is not None:
-                item.setData(Qt.ItemDataRole.UserRole, str(log.path))
-                item.setToolTip(str(log.path))
-        target = -1
-        if current is not None:
-            for row in range(self.files.count()):
-                item = self.files.item(row)
-                if item is not None and item.data(Qt.ItemDataRole.UserRole) == str(current):
-                    target = row
-                    break
-        if target < 0:
-            for row, log in enumerate(files):
-                if (
-                    self._operation is not None
-                    and log.operation == self._operation
-                    and (self._profile is None or log.profile == self._profile)
-                ):
-                    target = row
-                    break
-        if target < 0 and self.files.count():
-            target = 0
-        self.files.setCurrentRow(target)
-        self.files.blockSignals(False)
-        if hasattr(self, "zip_btn"):
-            self.zip_btn.setEnabled(bool(files))
-        if hasattr(self, "folder"):
-            self._update_folder_hint()
+        self._heading.setText(title_text)
+        self._initialized_expansion = False
+        self._expanded_runs.clear()
+        self._expanded_groups.clear()
+        self._load_selected()
+        self._update_folder_hint()
 
-    # ---- content -------------------------------------------------------------
+    def _set_mode(self, mode: str) -> None:
+        self._mode = "detailed" if mode == "detailed" else "summary"
+        self.mode_summary_btn.setChecked(self._mode == "summary")
+        self.mode_detailed_btn.setChecked(self._mode == "detailed")
+        self.verbose_box.setVisible(self._mode == "detailed")
+        self._style_chips()
+        self._render()
+
+    def _on_filter_toggled(self, _checked: bool) -> None:
+        self._style_chips()
+        self._render()
+
+    def _on_verbose_toggled(self, checked: bool) -> None:
+        logging.getLogger("nadare").setLevel(logging.DEBUG if checked else logging.INFO)
+
+    def _style_chips(self) -> None:
+        active_css = f"color:{ACCENT_HI}; border:1px solid {ACCENT};"
+        self.mode_summary_btn.setStyleSheet(active_css if self._mode == "summary" else "")
+        self.mode_detailed_btn.setStyleSheet(active_css if self._mode == "detailed" else "")
+        for btn in (*self.level_chips.values(), *self.source_chips.values()):
+            btn.setStyleSheet(active_css if btn.isChecked() else "")
+
+    def _active_levels(self) -> set[str]:
+        lvls = {k for k, btn in self.level_chips.items() if btn.isChecked()}
+        if self._mode == "detailed" and "info" in lvls:
+            lvls.add("debug")
+        return lvls
+
+    def _active_sources(self) -> set[str]:
+        srcs = {k for k, btn in self.source_chips.items() if btn.isChecked()}
+        srcs.add("system")
+        return srcs
+
+    # ---- loading & rendering -------------------------------------------------
+    def _scan_signatures(self) -> dict[str, tuple[int, int, int, int]]:
+        files = logview.list_logs(self._profiles, self._directory, profile=self._profile)
+        sigs: dict[str, tuple[int, int, int, int]] = {}
+        for lf in files:
+            try:
+                st = lf.path.stat()
+                sigs[str(lf.path)] = (st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino)
+            except OSError:
+                continue
+        app_path = self._directory / "nadare.log"
+        if app_path.is_file():
+            try:
+                st = app_path.stat()
+                sigs[str(app_path)] = (st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino)
+            except OSError:
+                pass
+        return sigs
+
     def _load_selected(self, _row: int = -1) -> None:
-        path = self._selected_path()
-        if path is None:
-            self._file_text = ""
-            self._partial = ""
-            self._stat = None
-            self._render()
-            return
-        text, end_offset, partial_bytes = logview.read_tail_with_size(path)
-        try:
-            stat = path.stat()
-            self._stat = (stat.st_size, stat.st_mtime_ns)
-            self._file_id = (stat.st_dev, stat.st_ino)
-        except OSError:
-            self._stat = None
-            self._file_id = None
-        # A half-written last line is kept apart, so following can append whole lines; it is
-        # still shown, or a crash's last words (no newline) would never be seen (#1875 review).
-        cut = text.rfind("\n") + 1
-        self._file_text = text[:cut]
-        self._partial = text[cut:]
-        self._read_upto = max(0, end_offset - partial_bytes)
+        """Build the timeline from disk and render the tree."""
+        self._file_sigs = self._scan_signatures()
+        if self._scope == _SCOPE_APP:
+            orphans = timeline.parse_app_log(self._directory, profile=None)
+            self._timeline = timeline.GameTimeline(
+                profile=None, runs=(), orphan_events=tuple(orphans)
+            )
+        else:
+            self._timeline = timeline.build_timeline(
+                self._profiles,
+                self._directory,
+                profile=self._profile,
+                game_folders=self._game_folders,
+                include_app_log=True,
+                include_system=True,
+            )
+        has_any = bool(self._timeline.runs or self._timeline.orphan_events)
+        if hasattr(self, "zip_btn"):
+            self.zip_btn.setEnabled(has_any)
         self._render()
 
     def _search_now(self) -> None:
@@ -273,39 +524,367 @@ class LogsDialog(QDialog):
         self._render()
 
     def _render(self, *_args: object) -> None:
-        self._search_delay.stop()  # anything that renders also applies the current search
-        text = self._file_text + self._partial
-        if self.latest_only.isChecked():
-            parts = logview.sessions(text)
-            text = parts[-1] if parts else ""
-        text = logview.filter_lines(text, self.search.text())
-        self._raw_text = text
-        shown = logview.redacted(text) if self.redact_box.isChecked() else text
-        self.view.setPlainText(shown)
+        self._search_delay.stop()
+        self._capture_expanded_state()
+        redact = self.redact_box.isChecked()
+        query = self.search.text()
+        if query:
+            # Keep debounce parity with logview.filter_lines.
+            logview.filter_lines("", query)
+        levels = self._active_levels()
+        sources = self._active_sources()
+        show_bg = self.source_chips["bg"].isChecked()
+        show_profile = self._profile is None
+
+        runs = [
+            r
+            for r in self._timeline.runs
+            if r.op != "background" or show_bg or r.status == "failed"
+        ]
+        if self._operation and not self._initialized_expansion:
+            # Prefer matching operation first when opened for a specific op.
+            matching = [r for r in runs if r.op == self._operation]
+            others = [r for r in runs if r.op != self._operation]
+            runs = matching + others
+
+        if not self._initialized_expansion and runs:
+            self._expanded_runs.add(_run_key(runs[0]))
+            for r in runs:
+                if r.status == "failed":
+                    self._expanded_runs.add(_run_key(r))
+                    break
+            self._initialized_expansion = True
+
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        self._error_items = []
+        self._error_cursor = 0
+
+        for run in runs:
+            rkey = _run_key(run)
+            header_text = _format_run_header(run, show_profile=show_profile)
+            if redact:
+                header_text = report.redact_for_share(header_text)
+            run_item = QTreeWidgetItem([header_text])
+            run_item.setFont(0, self._run_font)
+            _, badge_color = _badge_label(run.status)
+            run_item.setForeground(0, QBrush(QColor(badge_color)))
+            run_item.setBackground(0, QBrush(QColor(PANEL_2)))
+            run_item.setData(0, _ROLE_KIND, "run")
+            run_item.setData(0, _ROLE_KEY, rkey)
+            run_item.setData(0, _ROLE_RAW, header_text)
+            if run.path is not None:
+                run_item.setData(0, _ROLE_PATH, str(run.path))
+                run_item.setToolTip(0, str(run.path))
+
+            self._populate_run_children(
+                run_item, run, levels=levels, sources=sources, query=query, redact=redact
+            )
+            self.tree.addTopLevelItem(run_item)
+            run_item.setExpanded(rkey in self._expanded_runs)
+
+        # Orphan events (out-of-run nadare.log lines, unattached game logs, system logs).
+        visible_orphans = timeline.filter_timeline_events(
+            self._timeline.orphan_events,
+            mode=self._mode,
+            levels=levels,
+            sources=sources,
+            query=query,
+        )
+        if visible_orphans:
+            sec_title = (
+                i18n.tr("Nadare (app log)")
+                if self._scope == _SCOPE_APP
+                else i18n.tr("Other events & logs")
+            )
+            orphan_key = f"orphans:{self._scope}"
+            sec_item = QTreeWidgetItem([sec_title])
+            sec_item.setFont(0, self._run_font)
+            sec_item.setForeground(0, QBrush(QColor(ACCENT_HI)))
+            sec_item.setBackground(0, QBrush(QColor(PANEL_2)))
+            sec_item.setData(0, _ROLE_KIND, "orphans")
+            sec_item.setData(0, _ROLE_KEY, orphan_key)
+            sec_item.setData(0, _ROLE_RAW, sec_title)
+            app_log_file = self._directory / "nadare.log"
+            if self._scope == _SCOPE_APP or app_log_file.is_file():
+                sec_item.setData(0, _ROLE_PATH, str(app_log_file))
+            self._append_event_items(sec_item, visible_orphans, redact=redact)
+            self.tree.addTopLevelItem(sec_item)
+            sec_item.setExpanded(
+                self._scope == _SCOPE_APP or orphan_key in self._expanded_runs or not runs
+            )
+
+        self.tree.blockSignals(False)
+        self.status_strip.setText(_status_strip_html(runs[0] if runs else None))
+        self.jump_error_btn.setEnabled(bool(self._error_items))
+
+    def _populate_run_children(
+        self,
+        run_item: QTreeWidgetItem,
+        run: timeline.TimelineRun,
+        *,
+        levels: set[str],
+        sources: set[str],
+        query: str,
+        redact: bool,
+    ) -> None:
+        visible = timeline.filter_timeline_events(
+            run.events,
+            mode=self._mode,
+            levels=levels,
+            sources=sources,
+            query=query,
+        )
+        self._append_event_items(run_item, visible, redact=redact)
+
+        if "game" in sources:
+            for att in run.attachments:
+                if query and query.lower() not in att.msg.lower():
+                    continue
+                self._add_attachment_item(run_item, att, redact=redact)
+
+        if run.status == "running" and not query:
+            state_item = QTreeWidgetItem(["--- STILL RUNNING (updating live) ---"])
+            state_item.setFont(0, self._mono_font)
+            state_item.setForeground(0, QBrush(QColor(ACCENT_HI)))
+            state_item.setData(0, _ROLE_KIND, "state")
+            state_item.setData(0, _ROLE_RAW, "--- [state: STILL RUNNING] ---")
+            run_item.addChild(state_item)
+        elif run.status == "interrupted" and not query:
+            state_item = QTreeWidgetItem(
+                ["--- INTERRUPTED (no [end] line; process exited or was killed) ---"]
+            )
+            state_item.setFont(0, self._mono_font)
+            state_item.setForeground(0, QBrush(QColor(WARN)))
+            state_item.setData(0, _ROLE_KIND, "state")
+            state_item.setData(0, _ROLE_RAW, "--- [state: INTERRUPTED] ---")
+            run_item.addChild(state_item)
+
+    def _append_event_items(
+        self,
+        parent: QTreeWidgetItem,
+        events_list: list[timeline.TimelineEvent],
+        *,
+        redact: bool,
+    ) -> None:
+        for item in timeline.collapse_events(events_list):
+            if isinstance(item, timeline.EventGroup):
+                summary = report.redact_for_share(item.summary) if redact else item.summary
+                hms = item.ts.astimezone().strftime("%H:%M:%S")
+                grp = QTreeWidgetItem([f"{hms}  ▸ {summary}"])
+                grp.setFont(0, self._mono_font)
+                grp.setForeground(0, QBrush(QColor(MUTED)))
+                grp.setData(0, _ROLE_KIND, "group")
+                grp.setData(0, _ROLE_KEY, item.group_id)
+                grp.setData(0, _ROLE_RAW, summary)
+                for ev in item.events:
+                    self._add_event_leaf(grp, ev, redact=redact)
+                parent.addChild(grp)
+                grp.setExpanded(item.group_id in self._expanded_groups)
+            elif item.kind == "attachment":
+                self._add_attachment_item(parent, item, redact=redact)
+            else:
+                self._add_event_leaf(parent, item, redact=redact)
+
+    def _add_event_leaf(
+        self, parent: QTreeWidgetItem, ev: timeline.TimelineEvent, *, redact: bool
+    ) -> QTreeWidgetItem:
+        disp, raw, color = _format_event_line(ev, redact=redact)
+        child = QTreeWidgetItem([disp])
+        child.setFont(0, self._mono_font)
+        child.setForeground(0, QBrush(QColor(color)))
+        child.setData(0, _ROLE_KIND, "event")
+        child.setData(0, _ROLE_RAW, raw)
+        parent.addChild(child)
+        if ev.level == "error":
+            self._error_items.append(child)
+        return child
+
+    def _add_attachment_item(
+        self, parent: QTreeWidgetItem, att: timeline.TimelineEvent, *, redact: bool
+    ) -> QTreeWidgetItem:
+        label = att.shared_label(att.msg) if redact else att.msg
+        hms = att.ts.astimezone().strftime("%H:%M:%S")
+        node = QTreeWidgetItem([f"{hms}  FILE    {label}"])
+        node.setFont(0, self._mono_font)
+        node.setForeground(0, QBrush(QColor(ACCENT_HI)))
+        node.setData(0, _ROLE_KIND, "attachment")
+        node.setData(0, _ROLE_RAW, label)
+        node.setData(0, _ROLE_PATH, str(att.attachment) if att.attachment else "")
+        node.setData(0, _ROLE_ATT_GAME, att.source.startswith("game:"))
+        node.setData(0, _ROLE_LOADED, False)
+        # Placeholder enables the expand arrow; replaced lazily on expand.
+        placeholder = QTreeWidgetItem([i18n.tr("Loading…")])
+        placeholder.setForeground(0, QBrush(QColor(DIM)))
+        node.addChild(placeholder)
+        parent.addChild(node)
+        return node
+
+    # ---- tree state & interactions -------------------------------------------
+    def _capture_expanded_state(self) -> None:
+        if not self._initialized_expansion:
+            return
+        for idx in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(idx)
+            if top is None:
+                continue
+            key = top.data(0, _ROLE_KEY)
+            if key:
+                if top.isExpanded():
+                    self._expanded_runs.add(str(key))
+                else:
+                    self._expanded_runs.discard(str(key))
+            for j in range(top.childCount()):
+                ch = top.child(j)
+                if ch is not None and ch.data(0, _ROLE_KIND) == "group":
+                    gkey = str(ch.data(0, _ROLE_KEY) or "")
+                    if ch.isExpanded():
+                        self._expanded_groups.add(gkey)
+                    else:
+                        self._expanded_groups.discard(gkey)
+
+    def _on_item_expanded(self, item: QTreeWidgetItem) -> None:
+        kind = item.data(0, _ROLE_KIND)
+        if kind in {"run", "orphans"}:
+            key = item.data(0, _ROLE_KEY)
+            if key:
+                self._expanded_runs.add(str(key))
+        elif kind == "group":
+            key = item.data(0, _ROLE_KEY)
+            if key:
+                self._expanded_groups.add(str(key))
+        elif kind == "attachment" and not item.data(0, _ROLE_LOADED):
+            self._load_attachment_body(item)
+
+    def _on_item_collapsed(self, item: QTreeWidgetItem) -> None:
+        kind = item.data(0, _ROLE_KIND)
+        if kind in {"run", "orphans"}:
+            key = item.data(0, _ROLE_KEY)
+            if key:
+                self._expanded_runs.discard(str(key))
+        elif kind == "group":
+            key = item.data(0, _ROLE_KEY)
+            if key:
+                self._expanded_groups.discard(str(key))
+
+    def _load_attachment_body(self, item: QTreeWidgetItem) -> None:
+        raw_path = item.data(0, _ROLE_PATH)
+        is_game = bool(item.data(0, _ROLE_ATT_GAME))
+        item.setData(0, _ROLE_LOADED, True)
+        item.takeChildren()
+        if not raw_path:
+            return
+        body = logview.read_head_and_tail(Path(raw_path), head_bytes=8192, tail_bytes=32768)
+        if self.redact_box.isChecked():
+            body = report.redact_for_share(body, game_log=is_game)
+        if not body.strip():
+            body = "(empty file)"
+        leaf = QTreeWidgetItem([body.rstrip("\n")])
+        leaf.setFont(0, self._mono_font)
+        leaf.setForeground(0, QBrush(QColor(TEXT_SOFT)))
+        leaf.setData(0, _ROLE_KIND, "attachment_body")
+        leaf.setData(0, _ROLE_RAW, body)
+        item.addChild(leaf)
+
+    def _on_current_item_changed(
+        self, current: QTreeWidgetItem | None, _prev: QTreeWidgetItem | None
+    ) -> None:
+        self._update_folder_hint()
+        if current is None:
+            return
+        top = current
+        while top.parent() is not None:
+            top = top.parent()
+        key = top.data(0, _ROLE_KEY)
+        for run in self._timeline.runs:
+            if _run_key(run) == key:
+                self.status_strip.setText(_status_strip_html(run))
+                break
+
+    def _jump_to_error(self) -> None:
+        if not self._error_items:
+            return
+        target = self._error_items[self._error_cursor % len(self._error_items)]
+        self._error_cursor = (self._error_cursor + 1) % len(self._error_items)
+        ancestor = target.parent()
+        while ancestor is not None:
+            ancestor.setExpanded(True)
+            ancestor = ancestor.parent()
+        self.tree.setCurrentItem(target)
+        self.tree.scrollToItem(target)
+
+    # ---- text extraction, copy, save, folder ---------------------------------
+    def _select_path(self, path: Path) -> None:
+        target = str(path)
+        for idx in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(idx)
+            if top is not None and top.data(0, _ROLE_PATH) == target:
+                self.tree.setCurrentItem(top)
+                return
+
+    def _selected_path(self) -> Path | None:
+        cur = self.tree.currentItem()
+        while cur is not None:
+            val = cur.data(0, _ROLE_PATH)
+            if val:
+                return Path(str(val))
+            cur = cur.parent()
+        if self._timeline.runs and self._timeline.runs[0].path is not None:
+            return self._timeline.runs[0].path
+        if self._scope == _SCOPE_APP:
+            p = self._directory / "nadare.log"
+            return p if p.exists() else None
+        return None
+
+    def _collect_item_lines(self, item: QTreeWidgetItem, out: list[str]) -> None:
+        raw = item.data(0, _ROLE_RAW)
+        if raw:
+            out.append(str(raw))
+        for idx in range(item.childCount()):
+            ch = item.child(idx)
+            if ch is not None and ch.data(0, _ROLE_KIND) != "attachment_body":
+                self._collect_item_lines(ch, out)
 
     def current_text(self) -> str:
-        """The text currently displayed, redacted when the box is checked."""
-        if self.redact_box.isChecked():
-            return logview.redacted(self._raw_text)
-        return self._raw_text
+        """Plain text of the visible timeline (redacted when the box is checked)."""
+        lines: list[str] = []
+        for idx in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(idx)
+            if top is not None:
+                self._collect_item_lines(top, lines)
+        text = "\n".join(lines) + ("\n" if lines else "")
+        return report.redact_for_share(text) if self.redact_box.isChecked() else text
+
+    def selected_text(self) -> str:
+        """Copy text of the current selection, or the full visible timeline if none selected."""
+        chosen = self.tree.selectedItems()
+        if not chosen:
+            return self.current_text()
+        lines: list[str] = []
+        for item in chosen:
+            if item.data(0, _ROLE_KIND) in {"run", "group", "orphans"}:
+                self._collect_item_lines(item, lines)
+            else:
+                raw = item.data(0, _ROLE_RAW) or item.text(0)
+                lines.append(str(raw))
+        text = "\n".join(lines) + ("\n" if lines else "")
+        return report.redact_for_share(text) if self.redact_box.isChecked() else text
 
     def refresh(self) -> None:
-        """Re-read the selected file now, picking up anything appended."""
-        self._reload_files()
+        """Re-read logs from disk while keeping expanded states."""
         self._load_selected()
+        self._update_folder_hint()
 
-    # ---- buttons -------------------------------------------------------------
     def _request_report(self) -> None:
         name = self._profile or (self._profiles[0] if self._profiles else "")
         self.report_requested.emit(name)
 
     def _copy(self) -> None:
-        QApplication.clipboard().setText(self.current_text())
+        QApplication.clipboard().setText(self.selected_text())
+        flash_copied(self.copy)
 
     def _save_as(self) -> None:
         path = self._selected_path()
-        # A copy's name, in the home folder: what is saved is the filtered, redacted view, and
-        # suggesting the source log's own path would invite overwriting the real log (#892).
         stem, suffix = (path.stem, path.suffix) if path is not None else ("nadare", ".log")
         suggested = str(Path.home() / f"{stem}-saved{suffix or '.log'}")
         name, _filter = QFileDialog.getSaveFileName(
@@ -316,7 +895,6 @@ class LogsDialog(QDialog):
         try:
             _write_private(Path(name), self.current_text())
         except OSError as exc:
-            # A full disk or a vanished drive must not escape the slot and abort the launcher.
             QMessageBox.warning(self, "Save log", f"Could not save the log: {exc}")
 
     def _save_zip(self) -> None:
@@ -327,7 +905,7 @@ class LogsDialog(QDialog):
         if not name:
             return
         try:
-            logview.bundle(
+            logview.diagnostic_bundle(
                 self._profiles,
                 self._directory,
                 name,
@@ -339,10 +917,7 @@ class LogsDialog(QDialog):
             QMessageBox.warning(self, "Save logs as zip", f"Could not save the zip: {exc}")
 
     def folder_to_open(self) -> Path:
-        """The game's own log folder, else the selected log's folder, else the logs folder (#1875).
-
-        Never a folder that does not exist: a game with no runs yet opens the logs folder.
-        """
+        """The game's own log folder, else the selected log's folder, else the logs folder."""
         if self._profile:
             own = self._directory / runlog.game_id(self._profile)
             if own.is_dir():
@@ -364,102 +939,17 @@ class LogsDialog(QDialog):
                 return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
 
-    def _newer_run(self, path: Path) -> Path | None:
-        """A later run of the same operation in the same game folder, if one has started."""
-        operation = runlog.operation_of(path)
-        if operation is None or operation == "background":
-            return None
-        mine = runlog.run_order(path)
-        try:
-            siblings = list(path.parent.iterdir())
-        except OSError:
-            return None
-        # Only a run that started after the list was loaded: an older run the user picked
-        # on purpose stays selected (it used to jump back to the newest every second).
-        later = [
-            p
-            for p in siblings
-            if runlog.operation_of(p) == operation
-            and runlog.run_order(p) > mine
-            and str(p) not in self._listed
-        ]
-        return max(later, key=runlog.run_order) if later else None
-
-    def _select_path(self, path: Path) -> None:
-        for row in range(self.files.count()):
-            item = self.files.item(row)
-            if item is not None and item.data(Qt.ItemDataRole.UserRole) == str(path):
-                self.files.setCurrentRow(row)
-                return
-
-    # ---- follow mode ---------------------------------------------------------
+    # ---- live follow mode ----------------------------------------------------
     def _tick(self) -> None:
-        path = self._selected_path()
-        if path is None:
-            self.refresh()
+        """Poll log files; refresh while keeping expanded run/group states intact (#2508)."""
+        new_sigs = self._scan_signatures()
+        if new_sigs == self._file_sigs:
             return
-        try:
-            stat = path.stat()
-        except OSError:
-            self.refresh()
-            return
-        newer = self._newer_run(path)
-        if newer is not None:  # the next run of this operation has started: follow it
-            self._reload_files()
-            self._select_path(newer)
-            return
-        if getattr(self, "_file_id", None) not in (None, (stat.st_dev, stat.st_ino)):
-            # Rotated: the same name is a new file now, read it from the start (#1207 b185).
-            self._load_selected()
-            return
-        if self._stat == (stat.st_size, stat.st_mtime_ns):
-            return
-        scrollbar = self.view.verticalScrollBar()
+        scrollbar = self.tree.verticalScrollBar()
         was_at_bottom = scrollbar.value() >= scrollbar.maximum() - 4
-        if not self._append_new(path, stat.st_size, stat.st_mtime_ns):
-            self._load_selected()
+        self._load_selected()
         if was_at_bottom:
             scrollbar.setValue(scrollbar.maximum())
-
-    #: Grown by more than this, or held past twice the tail size: read the tail again instead.
-    _APPEND_LIMIT = 512 * 1024
-
-    def _append_new(self, path: Path, size: int, mtime_ns: int) -> bool:
-        """Show only what was appended since the last tick; ``False`` asks for a full reload.
-
-        Re-reading, filtering and masking the whole tail every second froze the window during
-        long installs (#624); the new lines get the same filter and redaction on their own.
-        """
-        grown = size - self._read_upto
-        if grown < 0 or grown > self._APPEND_LIMIT:
-            return False  # rotated, truncated or a big burst
-        if self._partial and grown:
-            return False  # the shown half line grew: render it again whole
-        if len(self._file_text) > 2 * self._APPEND_LIMIT:
-            return False  # keep the in-memory text to about the tail read_tail would give
-        try:
-            with path.open("rb") as handle:
-                handle.seek(self._read_upto)
-                data = handle.read(grown)
-        except OSError:
-            return False
-        self._stat = (size, mtime_ns)
-        end = data.rfind(b"\n") + 1
-        if end == 0:
-            return True  # only a half-written line so far
-        new = data[:end].decode("utf-8", errors="replace")
-        if self.latest_only.isChecked() and logview.has_session_header(new):
-            return False  # a new run started: show just that run
-        self._read_upto += end
-        self._file_text += new
-        kept = logview.filter_lines(new, self.search.text())
-        self._raw_text += kept
-        if kept:
-            shown = logview.redacted(kept) if self.redact_box.isChecked() else kept
-            cursor = QTextCursor(self.view.document())  # not the user's cursor or selection
-            cursor.movePosition(QTextCursor.MoveOperation.End)
-            cursor.insertText(shown)
-        return True
 
 
 __all__ = ["LogsDialog"]

@@ -23,10 +23,15 @@ from PyQt6.QtWidgets import (
 
 from ..core import libraries
 from .dialog_layout import fit_dialog, make_scroll_body
+from .drive_advice import MARK, linux_drive_hint, mark_item, windows_drive_tag
+from .i18n import tr
 from .libraries_panel import _free_text
 
 #: The last row: open the ordinary folder dialog instead of using a listed library.
 ANOTHER_FOLDER = "Another folder…"
+#: Row offering to keep game files in place and move only the Wine prefix to Linux (#2517).
+SPLIT_PREFIX_LABEL = "Keep game files here, move the Wine prefix to a Linux drive"
+SPLIT_PREFIX_CHOICE = "__split_prefix__"
 
 
 def resolve_other_folder(path: str) -> Path:
@@ -39,10 +44,17 @@ def resolve_other_folder(path: str) -> Path:
 
 
 class LibraryPicker(QDialog):
-    """A list of the user's libraries, the default first, plus "Another folder…"."""
+    """A list of the user's libraries, Linux drives first, plus "Another folder…"."""
 
     def __init__(
-        self, config, title: str, parent: QWidget | None = None, *, include_default: bool = True
+        self,
+        config,
+        title: str,
+        parent: QWidget | None = None,
+        *,
+        include_default: bool = True,
+        offer_split_prefix: bool = False,
+        prefix_only: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
@@ -62,26 +74,44 @@ class LibraryPicker(QDialog):
         body_layout.addWidget(self.list, 1)
         layout.addWidget(self._scroll, 1)
         default = libraries.default_root()
-        for root in libraries.library_roots(config):
+        windows_roots = set()
+        for root, is_game_only in libraries.install_libraries(config):
             is_default = root == default
             if is_default and not include_default:
                 continue  # Move / Change location: profiles/<name> cannot take a moved game
+            if is_game_only:
+                windows_roots.add(root)
             if is_default:
                 free = _free_text(root, must_exist=False)
                 text = f"Default library  ({root})  · {free}"
                 tooltip = f"Default library ({root}) · {free}"
             else:
                 free = _free_text(root)
-                text = f"{libraries.display_path(root)}  · {free}"
-                tooltip = f"{root} · {free}"
+                tag = f"  · {tr('Game files only')}" if is_game_only else ""
+                text = f"{libraries.display_path(root)}{tag}  · {free}"
+                tooltip = (
+                    f"{root} · {tr('Game files only: a Wine prefix needs a Linux drive.')}"
+                    if is_game_only and prefix_only
+                    else f"{root} · {free}"
+                )
+            if is_game_only:  # a Windows drive (#2565)
+                # The mark leads: long paths are cut at the end.
+                text = f"{MARK} {text}  · {windows_drive_tag()}"
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, root)
             item.setToolTip(tooltip)
+            if is_game_only:
+                mark_item(item)
             # Shown so the user sees where it was, but an unplugged library cannot be moved to.
             # Nadare's own library is made on demand, so its missing folder is not unplugged.
-            if not is_default and not root.is_dir():
+            if not is_default and (not root.is_dir() or (prefix_only and is_game_only)):
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
             self.list.addItem(item)
+        if offer_split_prefix:
+            split_item = QListWidgetItem(tr(SPLIT_PREFIX_LABEL))
+            split_item.setData(Qt.ItemDataRole.UserRole, SPLIT_PREFIX_CHOICE)
+            split_item.setToolTip(tr(SPLIT_PREFIX_LABEL))
+            self.list.addItem(split_item)
         another = QListWidgetItem(ANOTHER_FOLDER)
         another.setData(Qt.ItemDataRole.UserRole, None)
         another.setToolTip(ANOTHER_FOLDER)
@@ -93,6 +123,15 @@ class LibraryPicker(QDialog):
                 if self.list.item(index).flags() & Qt.ItemFlag.ItemIsEnabled
             ),
             0,
+        )
+        # Keep the fallback available and explain it only when selected (#2555).
+        hint = QLabel(linux_drive_hint())
+        hint.setWordWrap(True)
+        hint.setObjectName("Muted")
+        hint.hide()
+        layout.addWidget(hint)
+        self.list.currentRowChanged.connect(
+            lambda _row: hint.setVisible(self.chosen() in windows_roots)
         )
         self.list.setCurrentRow(first)
         buttons = QDialogButtonBox(
@@ -111,11 +150,25 @@ class LibraryPicker(QDialog):
     def _fit_height(self, *, keep_width: bool = False) -> None:
         fit_dialog(self, min_width=520, scroll=self._scroll, keep_width=keep_width)
 
+    def split_prefix_chosen(self) -> bool:
+        """True when the user chose to keep game files in place and move only the prefix."""
+        item = self.list.currentItem()
+        value = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        return value == SPLIT_PREFIX_CHOICE
+
     def chosen(self) -> Path | None:
         """The picked library, or ``None`` for "Another folder…" (or no selection)."""
         item = self.list.currentItem()
         value = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        return Path(value) if value is not None else None
+        if value is None or value == SPLIT_PREFIX_CHOICE:
+            return None
+        return Path(value)
 
 
-__all__ = ["ANOTHER_FOLDER", "LibraryPicker", "resolve_other_folder"]
+__all__ = [
+    "ANOTHER_FOLDER",
+    "SPLIT_PREFIX_CHOICE",
+    "SPLIT_PREFIX_LABEL",
+    "LibraryPicker",
+    "resolve_other_folder",
+]

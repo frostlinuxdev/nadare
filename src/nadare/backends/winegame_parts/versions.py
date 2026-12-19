@@ -7,9 +7,9 @@ Split out of :mod:`nadare.backends.winegame`; the code is unchanged.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
-import os
 import re
 import time
 from collections.abc import Mapping
@@ -19,6 +19,7 @@ from typing import Any
 
 from ...core import (
     atomicfile,
+    pairedstorage,
     paths,
     storage,
 )
@@ -29,6 +30,7 @@ from ...core.backends import (
     BackendError,
 )
 from ...core.gameversion import (
+    INCOMPLETE_MARKER,
     VERSION_FILE,
     read_version_record,
 )
@@ -43,7 +45,7 @@ log = logging.getLogger("nadare.backends.winegame")
 #: failed install/update is not mistaken for a finished one just because the main
 #: executable is already on disk. Installs from before this existed have no
 #: marker and still count as installed.
-INSTALL_MARKER = ".nadare-install-incomplete"
+INSTALL_MARKER = INCOMPLETE_MARKER
 
 #: The marker's second line when the sync it guards updates a finished install (#831).
 _UPDATE_LINE = re.compile(r"^update from (\S+) to (\S+)$")
@@ -92,15 +94,12 @@ class VersionsMixin:
         little of the file is read.
         """
         try:
-            fd = os.open(self._install_marker_path(), os.O_RDONLY | os.O_NOFOLLOW)
+            text = atomicfile.read_regular_text(
+                self._install_marker_path(), max_bytes=1024, errors="replace"
+            )
         except OSError:
             return None
-        try:
-            with os.fdopen(fd, "rb") as handle:
-                raw = handle.read(1024)
-        except OSError:
-            return None
-        for line in raw.decode("utf-8", "replace").splitlines():
+        for line in text.splitlines():
             match = _UPDATE_LINE.match(line.strip())
             if match:
                 return _marker_version(match.group(1)), _marker_version(match.group(2))
@@ -214,9 +213,30 @@ class VersionsMixin:
             for key, folder in (("install_dir", self.install_dir()), ("prefix", self.prefix()))
             if folder.is_dir()
         }
+        if not found:
+            return
         try:
-            if found:
-                self.ctx.set(storage.INSTALLED_PATHS_KEY, found)
+            # #2517 Stamp outside the config lock, then publish the proofs, installed
+            # paths and retired Reinstall exceptions in one save, even after a crash.
+            staged = dict(self.ctx.profile)
+            layout_key = pairedstorage.LAYOUT_KEY
+            staged[layout_key] = copy.deepcopy(staged.get(layout_key))
+            stamped = pairedstorage.stamp_present_halves(staged)
+            with self.ctx.config.locked():
+                if stamped:
+                    self.ctx.profile[layout_key] = staged[layout_key]
+                raw_marks = self.ctx.profile.get(storage.REMOVED_HERE_KEY)
+                if isinstance(raw_marks, list) and raw_marks:
+                    present_norm = {str(storage._normalize(p)) for p in found.values()}
+                    kept_marks = [
+                        m
+                        for m in raw_marks
+                        if isinstance(m, str) and str(storage._normalize(m)) not in present_norm
+                    ]
+                    if kept_marks != raw_marks:
+                        self.ctx.profile[storage.REMOVED_HERE_KEY] = kept_marks or None
+                self.ctx.profile[storage.INSTALLED_PATHS_KEY] = found
+                self.ctx.config.save()
         except OSError as exc:  # a read-only config must not fail a finished sync
             log.debug("%s: could not record the installed paths: %s", self.display_name, exc)
 

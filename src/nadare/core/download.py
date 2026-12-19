@@ -25,6 +25,7 @@ import os
 import random
 import re
 import socket
+import stat
 import threading
 import time
 import urllib.error
@@ -63,8 +64,9 @@ MAX_TEXT_BYTES = 16 << 20
 #: Only a guard against an endless stream: single game archives pass 8 GiB, and the disk bounds
 #: the rest (audit 11-30 P01 F5, #2015).
 MAX_DOWNLOAD_BYTES = 128 << 30
-#: Names the build so server logs can tell releases apart (#2417); log filters match the prefix.
+#: Only our own hosts count builds by this prefix (#2417, #2491).
 USER_AGENT = f"nadare-launcher/{__version__} (+https://github.com/frostlinuxdev/nadare)"
+GENERIC_USER_AGENT = "HTTPClient"
 
 #: Write errors that a retry can never fix: the disk or the destination is the
 #: problem, not the network.
@@ -174,12 +176,20 @@ class DownloadResult:
 # ---------------------------------------------------------------------------
 # low-level HTTP
 # ---------------------------------------------------------------------------
+def user_agent(url: str) -> str:
+    """Choose the default for this destination, including each redirect hop."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if host == "nadare.app" or host.endswith(".nadare.app"):
+        return USER_AGENT
+    return GENERIC_USER_AGENT
+
+
 def _request(
     url: str,
     headers: Mapping[str, str] | None = None,
     data: bytes | None = None,
 ) -> urllib.request.Request:
-    hdrs = {"User-Agent": USER_AGENT, "Accept": "*/*"}
+    hdrs = {"User-Agent": user_agent(url), "Accept": "*/*"}
     if headers:
         hdrs.update({str(k): str(v) for k, v in headers.items()})
     return urllib.request.Request(url, data=data, headers=hdrs)
@@ -290,6 +300,26 @@ def clear_host_pauses() -> None:
     """Forget every host pause (tests)."""
     with _host_pauses_lock:
         _host_pauses.clear()
+
+
+_GITHUB_RELEASE_HOSTS = frozenset({
+    "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
+})
+
+
+def github_release_allowed(
+    url: str, *, extra_hosts: tuple[str, ...] = (), subdomains: bool = False
+) -> bool:
+    """Check a release redirect, with additional hosts only where the caller allows them."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = parsed.hostname or ""
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and (
+        host in _GITHUB_RELEASE_HOSTS or host in extra_hosts
+        or (subdomains and any(host.endswith("." + h) for h in _GITHUB_RELEASE_HOSTS))
+    )
 
 
 def transient_status(status: int) -> bool:
@@ -416,6 +446,9 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None:
             new._nadare_origin = req._nadare_origin
+            # urllib copies the previous headers. Keep explicit service agents such as STOVE.
+            if new.get_header("User-agent") in (USER_AGENT, GENERIC_USER_AGENT):
+                new.add_header("User-Agent", user_agent(new.full_url))
             if not keep:
                 for header in [h for h in new.headers if h.lower() in CREDENTIAL_HEADERS]:
                     del new.headers[header]
@@ -1247,6 +1280,34 @@ def hash_file(
     return {name: h.hexdigest() for name, h in hashers.items()}
 
 
+def regular_file_md5(path: Path, cancel: Cancel | None) -> str | None:
+    """md5 of a regular file (no link followed), or ``None`` when it is not one."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            return None
+        digest = hashlib.md5()  # noqa: S324 - the publisher's own object hash, not a signature
+        while block := handle.read(DEFAULT_CHUNK):
+            if cancel is not None:
+                cancel.raise_if_cancelled()
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def installer_sha256(value: str) -> str | None:
+    """Return a canonical installer checksum only when all 64 hex digits are present."""
+    text = str(value or "").strip().lower()
+    return text if re.fullmatch(r"[0-9a-f]{64}", text) else None
+
+
+def sha256_file(path: Path, *, cancel: Cancel | None = None) -> str:
+    """Stream a file through the common cancellable hasher."""
+    return hash_file(path, cancel=cancel)["sha256"]
+
+
 def verify_file(
     path: str | os.PathLike[str],
     *,
@@ -1275,18 +1336,22 @@ def verify_file(
 # ---------------------------------------------------------------------------
 # download
 # ---------------------------------------------------------------------------
+_CONTENT_RANGE_RE = re.compile(r"^\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", re.IGNORECASE)
+
+
 def _parse_content_range(value: str) -> tuple[int, int, int] | None:
     """``bytes 100-199/1000`` -> ``(100, 199, 1000)`` (total may be ``*`` -> -1)."""
-    try:
-        unit, _, rest = value.partition(" ")
-        if unit.lower() != "bytes":
-            return None
-        span, _, total_s = rest.partition("/")
-        start_s, _, end_s = span.partition("-")
-        total = -1 if total_s.strip() == "*" else int(total_s)
-        return int(start_s), int(end_s), total
-    except (ValueError, AttributeError):
+    match = _CONTENT_RANGE_RE.match(value or "")
+    if not match:
         return None
+    try:
+        first, last = int(match[1]), int(match[2])
+        total = -1 if match[3] == "*" else int(match[3])
+    except ValueError:
+        return None
+    if first > last or (total != -1 and last >= total):
+        return None
+    return first, last, total
 
 
 def _drop_symlinked_part(part: Path) -> None:
@@ -1734,8 +1799,10 @@ def _download_ranges(url, part, *, expected_size, workers, headers, timeout,
                      emit, cancel, chunk, redirect_allowed, pool, digests_out=None,
                      hash_algorithms=("sha256", "sha512", "md5"), before_write=None):
     """Return None for a server without Range support; otherwise join verified spans."""
-    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
+    from concurrent.futures import FIRST_COMPLETED
     from concurrent.futures import wait as wait_futures
+
+    from .runlog import ContextThreadPoolExecutor as ThreadPoolExecutor
 
     own_pool = pool is None
     clients = pool or HttpClientPool(timeout)
@@ -2612,7 +2679,7 @@ class HttpClientPool:
         redirect_allowed: Callable[[str], bool] | None,
         strict_proxy: bool,
     ) -> HttpResponse:
-        request_headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
+        request_headers = {"Accept": "*/*"}
         if headers:
             request_headers.update({str(k): str(v) for k, v in headers.items()})
         current = url
@@ -2626,11 +2693,11 @@ class HttpClientPool:
                 raise ProxyNotSupported(f"the proxy configured for {scheme} is not supported here")
             conn = self._connection(scheme, host, port, deadline)
             conn._create_connection = _dial  # type: ignore[attr-defined]  # Stop (#1918)
-            send_headers = request_headers
+            send_headers = {"User-Agent": user_agent(current), **request_headers}
             if proxy is not None and scheme == "http":
                 # A plain-HTTP proxy wants the absolute URL and its own credentials.
                 path = current
-                send_headers = {**request_headers, **proxy[2]}
+                send_headers = {**send_headers, **proxy[2]}
             opened = getattr(conn, "sock", None) is None
             try:
                 conn.request("GET", path, headers=send_headers)

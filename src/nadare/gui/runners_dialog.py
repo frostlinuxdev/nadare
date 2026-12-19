@@ -11,11 +11,14 @@ from typing import Any
 
 from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
     QDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -24,6 +27,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core import runners
+from ..core.events import Cancel, Cancelled
 from . import i18n
 
 COLUMNS = ("Runner", "Status", "Size", "Used by", "")
@@ -59,6 +63,89 @@ class _Worker(QObject):
     usage_ready = pyqtSignal(int, object, object)  # generation, usage, unused
     size_ready = pyqtSignal(str, object)  # bytes: a Qt int is 32-bit
     deleted = pyqtSignal(str, bool)
+
+
+class RunnerDownload(QDialog):
+    """Install a verified runner in Nadare's own data directory (#2528)."""
+
+    update_progress = pyqtSignal(object)
+    result_ready = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(i18n.tr("Download runner"))
+        self.setMinimumWidth(380)
+        self._cancel = None
+        self.family = QComboBox()
+        self.family.addItem(i18n.tr("DW-Proton"), "dwproton")
+        self.family.addItem(i18n.tr("GE-Proton"), "ge")
+        self.latest = QCheckBox(i18n.tr("Get the newest release instead (untested)"))
+        self.progress = QProgressBar()
+        self.status = QLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        self.download = QPushButton(i18n.tr("Download"))
+        cancel = QPushButton(i18n.tr("Cancel"))
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(i18n.tr("Download a tested release")))
+        for widget in (self.family, self.latest, self.progress, self.status):
+            layout.addWidget(widget)
+        buttons = QHBoxLayout()
+        buttons.addWidget(cancel)
+        buttons.addWidget(self.download)
+        layout.addLayout(buttons)
+        self.download.clicked.connect(self._start)
+        cancel.clicked.connect(self.reject)
+        self.update_progress.connect(self._progress)
+        self.result_ready.connect(self._finish)
+
+    def reject(self):
+        if self._cancel is not None:
+            self._cancel.cancel()
+            self.status.setText(i18n.tr("Cancelling…"))
+            return
+        super().reject()
+
+    def _start(self):
+        self._cancel = Cancel()
+        for widget in (self.family, self.latest, self.download):
+            widget.setEnabled(False)
+        self.status.setText(i18n.tr("Downloading…"))
+        self.progress.setRange(0, 0)
+        threading.Thread(
+            target=self._install, args=(self.family.currentData(), self.latest.isChecked()),
+            daemon=True,
+        ).start()
+
+    def _install(self, family, latest):
+        try:
+            runners.install(
+                family, latest=latest, emit=self.update_progress.emit, cancel=self._cancel
+            )
+        except Cancelled:
+            self.result_ready.emit(i18n.tr("Download cancelled."))
+        except Exception as exc:  # noqa: BLE001 - keep the dialog available for retry
+            self.result_ready.emit(str(exc) or i18n.tr("Download failed."))
+        else:
+            self.result_ready.emit("")
+
+    def _progress(self, event):
+        if event.message:
+            self.status.setText(event.message)
+        if event.progress is not None:
+            self.progress.setRange(0, 100)
+            self.progress.setValue(round(100 * event.progress))
+
+    def _finish(self, error):
+        self._cancel = None
+        if not error:
+            self.accept()
+            return
+        self.progress.setRange(0, 100)
+        self.progress.reset()
+        self.status.setText(error)
+        for widget in (self.family, self.latest, self.download):
+            widget.setEnabled(True)
 
 
 class ManageRunnersDialog(QDialog):
@@ -137,6 +224,9 @@ class ManageRunnersDialog(QDialog):
         self.cleanup_button.clicked.connect(self._confirm_delete_unused)
         footer.addWidget(self.cleanup_button)
         footer.addStretch(1)
+        download = QPushButton(i18n.tr("Download…"))
+        download.clicked.connect(self._download)
+        footer.addWidget(download)
         close = QPushButton("Close")
         close.setObjectName("GhostButton")
         close.clicked.connect(self.accept)
@@ -147,6 +237,10 @@ class ManageRunnersDialog(QDialog):
         self.reload()
 
     # ---- content -------------------------------------------------------------
+    def _download(self):
+        if RunnerDownload(self).exec():
+            self.reload()
+
     def reload(self) -> None:
         """Rebuild the table from disk, then refresh usage in the background."""
         self._generation += 1

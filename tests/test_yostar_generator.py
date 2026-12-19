@@ -1054,3 +1054,38 @@ def test_build_manifest_refuses_what_the_clients_own_parser_refuses(gen, entries
     url = "https://cdn.yo-star.com/pc/manifest.json"
     with pytest.raises(gen.YostarApiError, match="client"):
         gen.build_manifest("GameA_EN", "1", {"source": "s", "file": entries}, url)
+
+
+def _dup_entry(path: str, size: int = 10, crc: str = "7") -> dict:
+    return {"path": path, "size": size, "hash": crc}
+
+
+def test_build_manifest_keeps_one_copy_of_a_repeated_identical_file(gen):
+    # #2547: Arknights EN 043.0.0 lists files twice, as ``//path`` and ``/path``,
+    # with the same size and hash; both strip to one path the client would reject.
+    url = "https://cdn.yo-star.com/pc/manifest.json"
+    raw = {
+        "source": "s",
+        "file": [
+            _dup_entry("//Arknights.exe"),
+            _dup_entry("/Arknights.exe"),
+            _dup_entry("/Data/a.dll", 5, "9"),
+            _dup_entry("//Data/A.DLL", 5, "9"),
+        ],
+    }
+    manifest = gen.build_manifest("GameA_EN", "1", raw, url)
+    assert [f["path"] for f in manifest["files"]] == ["Arknights.exe", "Data/a.dll"]
+    # The client accepts what is published.
+    yostar._parse_manifest(manifest, url)
+
+
+@pytest.mark.parametrize(
+    "second", [_dup_entry("/Arknights.exe", 11, "7"), _dup_entry("/Arknights.exe", 10, "8")]
+)
+def test_build_manifest_rejects_a_repeated_path_that_differs(gen, second):
+    # A repeated path with another size or hash is a real conflict: fail the tag,
+    # so the last good entry stays published.
+    url = "https://cdn.yo-star.com/pc/manifest.json"
+    raw = {"source": "s", "file": [_dup_entry("//Arknights.exe"), second]}
+    with pytest.raises(gen.YostarApiError, match="client"):
+        gen.build_manifest("GameA_EN", "1", raw, url)

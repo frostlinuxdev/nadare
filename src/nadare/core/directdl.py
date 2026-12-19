@@ -42,7 +42,7 @@ import time
 import zipfile
 import zlib
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, as_completed
 from concurrent.futures import CancelledError as FutureCancelled
 from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass, field, replace
@@ -59,15 +59,47 @@ from . import (
     hdiffsf,
     installlock,
     paths,
+    runlog,
     sevenz,
     sophon,
     xdelta,
 )
 from . import download as download_module
+from .direct_plan import (  # noqa: F401 - keep the directdl imports available
+    _SLICE_COALESCE_GAP,
+    _SLICE_MAX_SPAN,
+    _SLICE_RANGE_MAX_PERCENT,
+    FULL_UPDATE_KEY,
+    Archive,
+    FileChunk,
+    Member,
+    Packed,
+    PatchChain,
+    Plan,
+    PlanSize,
+    RemoteFile,
+    _archive_size,
+    _can_stream_slices,
+    _coalesce_slice_spans,
+    _is_streamed_archive,
+    _slices_planned_bytes,
+    _slices_use_range,
+    _SliceSpan,
+    _transfer_size,
+    plan_install_is_floor,
+    plan_size,
+)
+from .direct_progress import (
+    SyncSummary,
+    _OverallProgress,
+    _PackProgress,
+    _SophonProgress,
+)
 from .download import DownloadError, download, remote_size
-from .events import Cancel, Cancelled, Emitter, Event, emitter
+from .events import Cancel, Cancelled, Emitter, Event, emitter, patch_finished, patch_step
 from .gameversion import versions_equal
 from .rangefile import BlockMismatch, RangeError, RangePart, RangeReader
+from .runlog import ContextThreadPoolExecutor as ThreadPoolExecutor
 
 if TYPE_CHECKING:
     from .archivepins import ArchivePin, PinPart
@@ -101,20 +133,11 @@ _STREAM_READAHEAD = 4 << 20
 _MAX_7Z_WORKERS = 8
 #: Size of the chunks copied out of a zip member (and counted for progress).
 _STREAM_CHUNK = 1 << 20
-#: Largest gap between adjacent wanted slices coalesced into one Range GET (#2120).
-#: Covers per-entry container headers (~150-250 B in Perfect World <Pak>) without pulling big gaps.
-_SLICE_COALESCE_GAP = 4 << 10
-#: Largest coalesced multi-member Range span for streamed slices (#2120).
-_SLICE_MAX_SPAN = 8 << 20
 #: Most parallel Range connections for one streamed slices pack (#2120).
 _MAX_SLICE_WORKERS = 4
 #: Retries per ranged slice span on transient HTTP or transport errors.
 _SLICE_RETRIES = 2
 _SLICE_BACKOFF = 0.25
-#: Range-fetch a slices pack only when the span bytes to fetch are strictly below this share of
-#: the whole pack (#1969). Above it, one whole GET avoids extra round-trips and verifies the
-#: container's own checksum directly.
-_SLICE_RANGE_MAX_PERCENT = 95
 #: Codecs a :class:`Packed` file may come in (#1557: CZN's dpms chunks are gzip).
 PACKED_CODECS = frozenset({"gzip"})
 #: Suffix of a packed file's compressed copy next to its target (its resumable download is
@@ -148,468 +171,6 @@ class InstallPathError(DirectError):
 
 class InstallBusy(DirectError):
     """Another install or update already syncs this folder; nothing was touched."""
-
-
-@dataclass(frozen=True)
-class Packed:
-    """The server sends a file compressed (#1557).
-
-    The bytes at ``RemoteFile.url`` are the file compressed with ``codec``; ``size``, ``md5`` and
-    ``sha256`` describe those compressed bytes (``None``: not declared). The ``RemoteFile``'s own
-    ``size`` and hashes stay the unpacked file's, so every check of an installed tree is the same
-    as for a plain file.
-    """
-
-    codec: str = "gzip"
-    size: int | None = None
-    md5: str | None = None
-    sha256: str | None = None
-
-
-@dataclass(frozen=True)
-class FileChunk:
-    """One verified byte range of a :class:`RemoteFile` (inclusive ``start``..``end``, #2117)."""
-
-    start: int
-    end: int
-    md5: str
-
-
-@dataclass(frozen=True)
-class RemoteFile:
-    """One downloadable object.
-
-    ``path`` is relative to the install dir (for a plain file) or a cache file
-    name (for an archive part). ``md5``/``sha256`` are lowercase-insensitive hex,
-    ``crc32`` is 8 hex digits. ``headers`` are sent with the request (e.g. Referer).
-    ``crc64`` is the whole-file CRC-64/XZ Yostar's manifests list (#1452); ``None`` means
-    not declared (0 is a real value: the empty file's). ``packed``: the server sends the file
-    compressed (see :class:`Packed`). ``mirrors``: alternate full URLs for the same object,
-    tried in order when ``url`` fails with a host/transport error (#2118). ``chunks``:
-    optional contiguous byte-range checksums for per-chunk Range repair (#2117).
-    """
-
-    path: str
-    url: str
-    size: int | None = None
-    md5: str | None = None
-    sha256: str | None = None
-    crc32: str | None = None
-    headers: tuple[tuple[str, str], ...] = ()
-    crc64: int | None = None
-    packed: Packed | None = None
-    mirrors: tuple[str, ...] = ()
-    chunks: tuple[FileChunk, ...] = ()
-
-
-@dataclass(frozen=True)
-class Member:
-    """A file stored as a byte range inside a downloaded pack (``unwrap=("slices",)``)."""
-
-    path: str
-    offset: int
-    size: int
-    md5: str | None = None
-    crc32: str | None = None
-
-
-@dataclass(frozen=True)
-class PatchChain:
-    """Publisher patches applied in order to an archive Nadare kept (#2116).
-
-    ``base`` is the kept archive, relative to the install dir and inside :data:`STATE_DIR`;
-    ``base_crc32`` is its CRC-32 as the publisher lists it. ``outputs`` holds the CRC-32 the
-    publisher lists for each patch's result, in order, so every hop is checked before its
-    result is used as the next one's input.
-    """
-
-    base: str
-    base_crc32: str
-    outputs: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class Archive:
-    """A game shipped as an archive.
-
-    ``source`` is the downloaded object (or, when ``parts`` is non-empty, the
-    *concatenation* of ``parts`` in order, verified against ``source``'s hashes).
-    ``unwrap`` is ``("zip",)``, ``("7z",)``, ``("slices",)``, ``("zip", "zip")``, or
-    ``("xdelta",)`` followed by one of those: then ``parts`` are publisher patches applied to
-    :attr:`chain`'s kept archive, and what is unpacked is the result (#2116). With
-    ``("zip", "zip")`` the outer zip must contain exactly one file, which is itself
-    a zip extracted into ``dest``; ``inner_crc32`` (if set) is checked against that
-    one inner file before the second extraction.
-    """
-
-    name: str
-    source: RemoteFile
-    parts: tuple[RemoteFile, ...] = ()
-    unwrap: tuple[str, ...] = ("zip",)
-    inner_crc32: str | None = None
-    #: With ``unwrap == ("slices",)``: the files to cut out of the downloaded pack
-    #: (``source``, or the joined ``parts``), each ``pack[offset : offset + size]``.
-    members: tuple[Member, ...] = ()
-    #: With ``unwrap`` in ``("zip",)``, ``("7z",)`` or ``("slices",)``: read only the
-    #: needed byte ranges straight off the server instead of downloading the whole
-    #: container first. Members are checked by their own manifest/archive checksums
-    #: (the declared whole-archive hash is not read), files that already match are
-    #: skipped, and any Range failure falls back to the whole download (#2120).
-    stream: bool = False
-    #: Published per-block checksums for a streamed install, when the index has one.
-    pin: ArchivePin | None = None
-    #: The role this archive plays across versions ("client"), for a publisher that renames the
-    #: archive every version (Aether Gazer, Brown Dust 2): a record with the same slot and
-    #: another name is an earlier version of it, so its dropped files are pruned (#967).
-    slot: str = ""
-    #: An incremental archive adds to its slot instead of replacing earlier receipts.
-    #: A later full archive in the same slot can still supersede it.
-    additive: bool = False
-    #: Leading folder stripped from every zip member (e.g. ``"game_mini/"``); members outside
-    #: it are refused.
-    strip_prefix: str = ""
-    #: Leading folder prepended to every zip member (e.g. ``"Data/AssetBundles_Windows/"``),
-    #: so extracted files land under it and are recorded with their install-root-relative
-    #: paths (#2125).
-    dest_prefix: str = ""
-    #: The bytes the archive unpacks to, when the publisher says (0: read from the archive).
-    installed_size: int = 0
-    #: With ``unwrap[0] == "xdelta"``: the kept archive to patch and what each hop must
-    #: produce (#2116). ``None`` for every other archive.
-    chain: PatchChain | None = None
-    #: Where to keep this archive's file after it unpacked, so a later version can be patched
-    #: from it: relative to the install dir, inside :data:`STATE_DIR` (#2116). ``""``: the
-    #: archive is deleted after unpacking, as every other one is.
-    keep_as: str = ""
-
-
-#: ``Plan.extra`` flag: an update from any installed version downloads the whole plan again
-#: (no delta Nadare can apply yet, e.g. Endfield #1936), so the plan's download total is
-#: what the update downloads (#1966).
-FULL_UPDATE_KEY = "update_is_full_download"
-
-
-@dataclass(frozen=True)
-class Plan:
-    game_tag: str
-    version: str
-    files: tuple[RemoteFile, ...] = ()
-    archives: tuple[Archive, ...] = ()
-    #: Relative path of the game executable the install should produce.
-    exe: str = ""
-    extra: Mapping[str, Any] = field(default_factory=dict)
-    #: HoYo-style chunked packages, installed after the files and archives.
-    sophon: tuple[sophon.SophonPackage, ...] = ()
-    #: Per-hop redirect allow-list for every download of this plan's files and archives
-    #: (Yostar keeps downloads on its own hosts, #1452). ``None``: redirects as
-    #: :mod:`download` allows them. Not part of equality: two plans that install the same
-    #: files are the same plan. Streamed archives apply it to every ranged read (#1798). A plan
-    #: with a guard and Sophon packages is refused, because that path cannot apply it.
-    redirect_allowed: Callable[[str], bool] | None = field(default=None, compare=False)
-    #: Loose-file games (#1825): keep a ledger of :attr:`files` (path, size, md5) and, after a
-    #: successful sync, remove a file the previous ledger listed that this plan no longer does
-    #: (through the same guards as archive members). Off for plans whose file list is partial.
-    prune_files: bool = False
-    #: Relative paths to delete after the archives are installed: a delta's delete list
-    #: (Mongil, #1970). Each goes through the install path guard; a folder or a link is left
-    #: alone, and a path that is already gone is skipped.
-    remove_paths: tuple[str, ...] = ()
-    #: The plan to sync instead when this one fails: a delta falls back to the publisher's
-    #: whole package (#1970). Cancellation never uses it.
-    fallback: Plan | None = field(default=None, compare=False)
-    #: Optional post-sync hook called with ``(plan, root, installed_paths, log_line)`` after a
-    #: successful sync when every package's owned files are known (#1971). Must never fail
-    #: the install.
-    post_sync: Callable[[Plan, Path, frozenset[str], Callable[[str], None]], None] | None = field(
-        default=None, compare=False
-    )
-    #: Sophon packages a finished sync removes: a pattern fullmatched against the names of the
-    #: installed receipts not in :attr:`sophon` (HoYo voice languages the profile dropped,
-    #: #1946). Files another package owns are kept. ``""`` removes nothing.
-    retire_sophon: str = field(default="", compare=False)
-    #: Relative paths the publisher's list names but the game now manages itself (Silver
-    #: Palace's own patches, #2405): left out of :attr:`files`, so never fetched or checked,
-    #: and never pruned although an earlier ledger lists them.
-    keep_paths: frozenset[str] = frozenset()
-
-
-@dataclass(frozen=True)
-class PlanSize:
-    """What a plan moves over the network and what it leaves on disk (#1967).
-
-    Both are floors: an archive the plan does not describe the inside of counts as its own
-    download size, since its unpacked size is only known once the archive is read.
-    """
-
-    download: int
-    install: int
-
-
-def plan_size(plan: Plan) -> PlanSize:
-    """The plan's own size figures, from the plan alone (no network, no disk)."""
-    download = 0
-    install = 0
-    for rf in plan.files:
-        download += int(_transfer_size(rf) or 0)
-        install += int(rf.size or 0)
-    for archive in plan.archives:
-        sliced = _slices_planned_bytes(archive)
-        if sliced is not None:
-            arc_dl, arc_inst = sliced
-            download += arc_dl
-            install += arc_inst
-        else:
-            size = _archive_size(archive)
-            download += size
-            install += int(archive.installed_size or 0) or size
-    for package in plan.sophon:
-        download += int(getattr(package, "compressed_size", 0) or 0)
-        install += int(package.size or 0)
-    return PlanSize(download=download, install=install)
-
-
-def plan_install_is_floor(plan: Plan) -> bool:
-    """True when :func:`plan_size`'s install figure is a floor: an archive that does not state
-    its unpacked size counts as its download size (Strinova's 7z packs, #2374)."""
-    return any(
-        _slices_planned_bytes(archive) is None and not archive.installed_size
-        for archive in plan.archives
-    )
-
-
-class SyncSummary(dict):
-    """What :func:`sync` returns: ``{"downloaded": n, "skipped": m}``, plus ``fetched_bytes``.
-
-    ``fetched_bytes`` (an attribute, so the dict compares as before) is what came over the
-    network: loose files and packs fetched now, files taken from the predownload left out (#1830).
-    """
-
-    def __init__(self, *, downloaded: int, skipped: int, fetched_bytes: int) -> None:
-        super().__init__(downloaded=downloaded, skipped=skipped)
-        self.fetched_bytes = fetched_bytes
-
-
-class _OverallProgress:
-    """One overall ``done / total`` for a batch of loose files downloaded in parallel (#780).
-
-    Every worker reports its own file's counter, so the raw events jump between 156 MB, 7 KB and
-    5 KB totals. This sums them, never goes backwards, and emits at most every ``INTERVAL`` s.
-    """
-
-    INTERVAL = 0.25
-    #: Seconds without new bytes before the same figure is said again: a speed measured over a
-    #: window then falls to zero during a stall instead of keeping its last value (#2281).
-    STALL_REPEAT = 1.0
-
-    def __init__(self, files: Sequence[RemoteFile], emit: Emitter | None) -> None:
-        self._say = emitter(emit)
-        self._lock = threading.Lock()
-        self._file_total = {rf.path: int(_transfer_size(rf) or 0) for rf in files}
-        self._file_done = dict.fromkeys(self._file_total, 0)
-        self._total = sum(self._file_total.values())
-        self._done = 0
-        self._cached = 0
-        self._resumed = 0
-        self._last = float("-inf")
-
-    def count_parts(self, files: Sequence[RemoteFile], root: Path) -> None:
-        """Count what each file's ``.part`` already holds, before any worker starts (#2281).
-
-        A resume then shows its real share at once, and those bytes are not fetched again."""
-        with self._lock:
-            for rf in files:
-                have = min(_part_bytes(rf, root), self._file_total[rf.path])
-                if have > self._file_done[rf.path]:
-                    self._done += have - self._file_done[rf.path]
-                    self._resumed += have - self._file_done[rf.path]
-                    self._file_done[rf.path] = have
-            if self._resumed:
-                self._last = time.monotonic()
-                self._publish()
-
-    @contextlib.contextmanager
-    def repeating(self) -> Iterator[None]:
-        """While open, say the same figure again after :attr:`STALL_REPEAT` s without bytes."""
-        stop = threading.Event()
-        measurement = download_module.current_transfer()
-
-        def run() -> None:
-            download_module.inherit_transfer(measurement)  # the connection count stays right
-            while not stop.wait(self.STALL_REPEAT):
-                with self._lock:
-                    now = time.monotonic()
-                    if now - self._last >= self.STALL_REPEAT:
-                        self._last = now
-                        self._publish()
-
-        thread = threading.Thread(target=run, name="nadare-progress-repeat", daemon=True)
-        thread.start()
-        try:
-            yield
-        finally:
-            stop.set()
-            thread.join()
-
-    def sink(self, rf: RemoteFile) -> Emitter:
-        """The emitter one file's download reports to: progress is summed, the rest passes on."""
-
-        def forward(event: Event) -> None:
-            data = event.data if isinstance(event.data, dict) else {}
-            if event.kind == "progress" and data.get("stage") == "download":
-                self._update(rf.path, int(data.get("done") or 0), int(data.get("total") or 0))
-            else:
-                if event.kind == "log":
-                    kept = data.get("chunk_repair_kept")
-                    if isinstance(kept, int) and not isinstance(kept, bool) and kept > 0:
-                        with self._lock:
-                            self._cached += kept
-                self._say(event)
-
-        return forward
-
-    def finished(self, rf: RemoteFile) -> None:
-        """A file that needed no download (or just ended) counts as complete."""
-        self._update(rf.path, self._file_total[rf.path], self._file_total[rf.path])
-
-    def from_cache(self, rf: RemoteFile) -> None:
-        """A file the predownload already had: complete, but not fetched now (#1830)."""
-        with self._lock:
-            self._cached += self._file_total[rf.path] - self._file_done[rf.path]
-        self.finished(rf)
-
-    @property
-    def fetched(self) -> int:
-        """Bytes that came over the network in this sync, cache hits left out."""
-        with self._lock:
-            return max(0, self._done - self._cached - self._resumed)
-
-    def _update(self, path: str, done: int, total: int) -> None:
-        with self._lock:
-            if total > self._file_total[path]:
-                self._total += total - self._file_total[path]
-                self._file_total[path] = total
-            if done > self._file_done[path]:
-                self._done += done - self._file_done[path]
-                self._file_done[path] = done
-            now = time.monotonic()
-            if now - self._last >= self.INTERVAL:
-                self._last = now
-                self._publish()
-
-    def _publish(self) -> None:
-        if self._total > 0:
-            download_module._emit_progress(self._say, "download", self._done, self._total)
-
-    def flush(self) -> None:
-        """Say where things stand now, whatever the throttle."""
-        with self._lock:
-            self._publish()
-
-
-class _PackProgress:
-    """One overall ``done / total`` across packs, including overlapping downloads.
-
-    Each pack's download reports its own ``done / total``, so with 20 packs (Reverse: 1999,
-    31 GiB) the bar filled and said "less than a minute left" 20 times. Each pack's bytes are
-    tracked independently and summed out of all packs' planned bytes, so overlapping pack N and
-    pack N+1 both move the bar without jumping ahead, going backwards, or exceeding the total.
-    A pack that reports another total (a streamed one fetches ranges, not the whole archive) is
-    scaled to its planned share.
-    """
-
-    def __init__(self, archives: Sequence[Archive], emit: Emitter | None) -> None:
-        self._say = emitter(emit)
-        self._lock = threading.Lock()
-        self._planned_sizes = [_archive_size(archive) for archive in archives]
-        self._sizes = [
-            0 if _is_streamed_archive(archive) else size
-            for archive, size in zip(archives, self._planned_sizes, strict=True)
-        ]
-        self._pack_done = [0] * len(self._sizes)
-        self._total = sum(self._sizes)
-        self._done = 0
-        self._progress = 0.0
-        self._foreground = 0
-
-    def set_foreground(self, index: int) -> None:
-        """Mark ``index`` as the foreground pack whose step events belong in the header."""
-        with self._lock:
-            self._foreground = index
-
-    def finished(self, index: int) -> None:
-        """Count pack ``index`` as fully downloaded (including packs reused from cache)."""
-        with self._lock:
-            size = self._sizes[index]
-        if size > 0:
-            self._advance(index, size, {"stage": "download"})
-
-    def _advance(self, index: int, done: int, data: Mapping[str, Any]) -> None:
-        with self._lock:
-            size = self._sizes[index]
-            if size <= 0:
-                return
-            clamped = max(0, min(done, size))
-            if clamped <= self._pack_done[index]:
-                return
-            self._pack_done[index] = clamped
-            overall = min(self._total, sum(self._pack_done))
-            if overall <= self._done:
-                return
-            self._done = overall
-            self._progress = max(self._progress, overall / self._total)
-            sizes = f"{diskspace.human_size(overall)} / {diskspace.human_size(self._total)}"
-            self._say(
-                Event(
-                    "progress",
-                    f"download: {sizes}",
-                    progress=self._progress,
-                    data={**data, "done": overall, "total": self._total},
-                )
-            )
-
-    def sink(self, index: int) -> Emitter:
-        """The emitter pack ``index`` reports to: its download progress adds into overall."""
-
-        def forward(event: Event) -> None:
-            data = event.data if isinstance(event.data, dict) else {}
-            if event.kind == "step":
-                with self._lock:
-                    if index != self._foreground:
-                        return
-                    self._say(event)
-                return
-            if event.kind != "progress" or data.get("stage") != "download":
-                self._say(event)
-                return
-            done = int(data.get("done") or 0)
-            reported = int(data.get("total") or 0)
-            with self._lock:
-                size = self._sizes[index]
-                if size <= 0:
-                    adopted = self._planned_sizes[index] or (reported if reported > 0 else 0)
-                    if adopted > 0:
-                        self._sizes[index] = adopted
-                        self._total += adopted
-                        size = adopted
-                    elif self._total > 0:
-                        return
-                    else:
-                        if done > self._done:
-                            self._done = done
-                            self._say(event)
-                        return
-            if reported > 0 and reported != size:
-                done = done * size // reported
-            self._advance(index, done, data)
-
-        return forward
-
-
-def _archive_size(archive: Archive) -> int:
-    """The bytes an archive's download moves, from the plan (0 when the plan does not say)."""
-    if archive.parts:
-        return sum(int(_transfer_size(part) or 0) for part in archive.parts)
-    return int(_transfer_size(archive.source) or 0)
 
 
 class _CombinedCancel:
@@ -1010,11 +571,6 @@ def _verify_remote(
     except OSError:
         return False
     return True
-
-
-def _transfer_size(rf: RemoteFile) -> int | None:
-    """The bytes a download of ``rf`` moves: the compressed size for a packed file."""
-    return rf.packed.size if rf.packed is not None else rf.size
 
 
 def _part_bytes(rf: RemoteFile, root: Path) -> int:
@@ -2391,18 +1947,7 @@ def _write_member_list(record_path: Path, members: Sequence[str] | None) -> None
         sidecar.unlink(missing_ok=True)
         return
     data = "".join(f"{name}\n" for name in sorted(set(members)))
-    fd, temporary_name = tempfile.mkstemp(
-        dir=str(sidecar.parent), prefix=f".{sidecar.name}.", suffix=".tmp"
-    )
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(temporary, sidecar)
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomicfile.write(sidecar, data)
 
 
 def _all_members_present(record_path: Path, dest: Path) -> bool:
@@ -2584,7 +2129,7 @@ def _check_work_dirs(dest: Path) -> None:
 
 
 #: Prefixes of the per-run staging folders created under ``.nadare-dl``.
-_STAGING_PREFIXES = ("extract-", "slices-", "outer-")
+_STAGING_PREFIXES = ("extract-", "slices-", "outer-", "reuse-")
 
 
 def _sweep_stale_staging(root: Path) -> None:
@@ -3009,67 +2554,18 @@ class _SliceShortRead(Exception):
     """A ranged slice response ended before delivering all requested bytes."""
 
 
-@dataclass(frozen=True)
-class _SliceSpan:
-    """One contiguous Range GET covering one or more non-overlapping wanted slices."""
 
-    start: int
-    end: int  # exclusive
-    members: tuple[tuple[Member, str], ...]
-
-
-_CONTENT_RANGE_RE = re.compile(r"^\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", re.IGNORECASE)
 _EMPTY_MD5 = "d41d8cd98f00b204e9800998ecf8427e"
 _EMPTY_CRC32 = "00000000"
 
 
 def _parse_content_range(header: str) -> tuple[int, int, int | None] | None:
     """Parse ``Content-Range: bytes first-last/total`` into ``(first, last, total)``."""
-    match = _CONTENT_RANGE_RE.match(header or "")
-    if not match:
+    parsed = download_module._parse_content_range(header)
+    if parsed is None:
         return None
-    first = int(match.group(1))
-    last = int(match.group(2))
-    total_raw = match.group(3)
-    total = None if total_raw == "*" else int(total_raw)
-    if first > last:
-        return None
-    if total is not None and last >= total:
-        return None
-    return first, last, total
-
-
-def _can_stream_slices(archive: Archive) -> bool:
-    """Whether ``archive`` is a single-object slices pack whose members can be Range-verified."""
-    return (
-        archive.unwrap == ("slices",)
-        and not archive.parts
-        and archive.pin is None
-        and bool(archive.members)
-        and archive.source.size is not None
-        and archive.source.size > 0
-        and all(bool(m.md5 or m.crc32) for m in archive.members)
-    )
-
-
-def _slices_use_range(fetch_bytes: int, pack_size: int) -> bool:
-    """Whether Range-fetching ``fetch_bytes`` of ``pack_size`` is worthwhile (#1969)."""
-    return pack_size > 0 and fetch_bytes * 100 < pack_size * _SLICE_RANGE_MAX_PERCENT
-
-
-def _slices_planned_bytes(archive: Archive) -> tuple[int, int] | None:
-    """``(download, install)`` byte estimate for a slices pack, counting only ranges when used."""
-    if archive.unwrap != ("slices",) or not archive.members:
-        return None
-    install = int(archive.installed_size or 0) or sum(m.size for m in archive.members)
-    pack_size = _archive_size(archive)
-    if _is_streamed_archive(archive) and pack_size > 0:
-        non_empty = [(m, m.path) for m in archive.members if m.size > 0]
-        spans = _coalesce_slice_spans(non_empty, ())
-        span_bytes = sum(span.end - span.start for span in spans)
-        if _slices_use_range(span_bytes, pack_size):
-            return span_bytes, install
-    return pack_size, install
+    first, last, total = parsed
+    return first, last, None if total == -1 else total
 
 
 def _slice_member_current(
@@ -3101,49 +2597,6 @@ def _verify_empty_member(member: Member) -> bool:
     if member.crc32 and member.crc32.upper() != _EMPTY_CRC32:
         return False
     return True
-
-
-def _coalesce_slice_spans(
-    todo: Sequence[tuple[Member, str]], skipped: Sequence[Member]
-) -> list[_SliceSpan]:
-    """Group sorted wanted slices into contiguous Range spans (#2120).
-
-    Adjacent slices separated by small container headers (<= ``_SLICE_COALESCE_GAP``) merge into
-    one request up to ``_SLICE_MAX_SPAN``, but never across a skipped (unchanged) member.
-    """
-    if not todo:
-        return []
-    ordered = sorted(todo, key=lambda item: (item[0].offset, item[0].size))
-    skipped_ranges = sorted((m.offset, m.offset + m.size) for m in skipped if m.size > 0)
-    skip_idx = 0
-
-    def has_skipped_in_gap(gap_start: int, gap_end: int) -> bool:
-        nonlocal skip_idx
-        while skip_idx < len(skipped_ranges) and skipped_ranges[skip_idx][1] <= gap_start:
-            skip_idx += 1
-        return skip_idx < len(skipped_ranges) and skipped_ranges[skip_idx][0] < gap_end
-
-    spans: list[_SliceSpan] = []
-    cur_start = ordered[0][0].offset
-    cur_end = cur_start + ordered[0][0].size
-    cur_members: list[tuple[Member, str]] = [ordered[0]]
-    for member, relative in ordered[1:]:
-        gap = member.offset - cur_end
-        next_end = member.offset + member.size
-        if (
-            0 <= gap <= _SLICE_COALESCE_GAP
-            and next_end - cur_start <= _SLICE_MAX_SPAN
-            and not has_skipped_in_gap(cur_end, member.offset)
-        ):
-            cur_members.append((member, relative))
-            cur_end = next_end
-        else:
-            spans.append(_SliceSpan(cur_start, cur_end, tuple(cur_members)))
-            cur_start = member.offset
-            cur_end = next_end
-            cur_members = [(member, relative)]
-    spans.append(_SliceSpan(cur_start, cur_end, tuple(cur_members)))
-    return spans
 
 
 def _fetch_slice_span(
@@ -3507,15 +2960,6 @@ def _stream_slices_archive(
         shutil.rmtree(staging, ignore_errors=True)
 
 
-def _is_streamed_archive(archive: Archive) -> bool:
-    whole_sha256 = bool(archive.source.sha256) or any(p.sha256 for p in archive.parts)
-    if not archive.stream or whole_sha256:
-        return False
-    if archive.unwrap in (("7z",), ("zip",)):
-        return True
-    return _can_stream_slices(archive)
-
-
 def _archive_remaining_bytes(archive: Archive, dl_dir: Path) -> int:
     """Bytes of ``archive`` still to be downloaded into ``dl_dir`` (refusing symlinks)."""
     try:
@@ -3727,7 +3171,7 @@ def _apply_xdelta_chain(
                 cancel.raise_if_cancelled()
             step = dl_dir / f"xdelta-{number}.tied"
             steps.append(step)
-            say(Event("step", f"Applying update patch {number} of {len(part_paths)}"))
+            patch_step(say, number, len(part_paths))
             try:
                 xdelta.apply(binary, source, hop, step, limit=limit, cancel=cancel)
             except xdelta.XdeltaError as exc:
@@ -3736,6 +3180,7 @@ def _apply_xdelta_chain(
                 raise DirectError(f"{archive.name}: {exc}") from exc
             if _crc32_file(step) != expected.upper():
                 raise DirectError(f"the patched archive does not match ({hop.name})")
+            patch_finished(say, number, len(part_paths))
             if source is not base:
                 _remove_cache_file(source)  # the step it was made from is no longer needed
             source = step
@@ -4297,9 +3742,7 @@ def _sync_archives(
         max_workers=max_workers,
     )
     try:
-        feeder = threading.Thread(
-            target=feed, args=(dl_pool,), name="nadare-pack-feeder", daemon=True
-        )
+        feeder = runlog.spawn_thread(feed, dl_pool, name="nadare-pack-feeder", daemon=True)
         feeder.start()
         try:
             for number, slot in enumerate(slots, 1):
@@ -4422,9 +3865,16 @@ def _is_https_or_loopback(url: Any) -> bool:
     """Production Sophon URLs must be https; the test server is loopback http."""
     if not isinstance(url, str):
         return False
-    if url.startswith("https://"):
-        return True
-    return url.startswith(("http://127.0.0.1:", "http://localhost:"))
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    if not parts.hostname or "@" in parts.netloc:
+        return False
+    return parts.scheme == "https" or (
+        parts.scheme == "http" and parts.hostname in {"127.0.0.1", "localhost"} and port is not None
+    )
 
 
 _RANGE_PIECE = re.compile(r"(?P<part>.+\.part)(?:-\d+(?:\.done)?|\.ranges\.json)")
@@ -4860,6 +4310,42 @@ def _loose_space_needed(
     return needed + sum(replaced[: max(1, workers)]) + sum(joins[: max(1, workers)])
 
 
+def _reuse_moved(
+    root: Path, old_path: str, rf: RemoteFile, cancel: _CombinedCancel
+) -> bool:
+    """Copy a ledger match privately. Only the normal post-sync prune may remove the old file."""
+    try:
+        source = _safe_destination_path(root, old_path, directory=False)
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as src:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size != rf.size:
+                return False
+            _check_work_dirs(root)
+            staging = root / DL_DIR
+            staging.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=staging, prefix="reuse-") as folder:
+                copy = Path(folder) / "copy"
+                with copy.open("xb") as out:
+                    remaining = info.st_size
+                    while remaining:
+                        cancel.raise_if_cancelled()
+                        block = src.read(min(remaining, _STREAM_CHUNK))
+                        if not block:
+                            return False
+                        out.write(block)
+                        remaining -= len(block)
+                if not _verify_remote(copy, rf, cancel=cancel):
+                    return False
+                cancel.raise_if_cancelled()
+                target = _safe_destination_path(root, rf.path, directory=False)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(copy, target)
+                return True
+    except (OSError, DirectError):
+        return False  # stale ledger, link, damaged candidate or failed copy: fetch normally
+
+
 def _take_cached_file(cached: Path, target: Path) -> None:
     """Move a verified cached file into place, copying when the cache is on another filesystem."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -5156,18 +4642,11 @@ def _read_file_ledger(plan: Plan, root: Path) -> dict[str, dict[str, Any]]:
 
     Empty when absent, a link, too big, damaged or another game's: nothing is then removed."""
     try:
-        fd = os.open(_file_ledger_path(plan, root), os.O_RDONLY | os.O_NOFOLLOW)
-    except (OSError, DirectError):
-        return {}
-    try:
-        with os.fdopen(fd, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return {}
-            raw = handle.read(_FILE_LEDGER_LIMIT + 1)
-        if len(raw) > _FILE_LEDGER_LIMIT:
-            return {}
+        raw = atomicfile.read_regular_bytes(
+            _file_ledger_path(plan, root), max_bytes=_FILE_LEDGER_LIMIT
+        )
         payload = json.loads(raw)
-    except (OSError, ValueError):
+    except (OSError, ValueError, DirectError):
         return {}
     if not isinstance(payload, dict) or payload.get("game") != plan.game_tag:
         return {}
@@ -5214,18 +4693,11 @@ def _read_pending_prune(plan: Plan, root: Path) -> dict[str, dict[str, Any]]:
     own check (``crc32`` or ``md5`` and ``size``); anything unreadable counts as nothing.
     """
     try:
-        fd = os.open(_pending_prune_path(plan, root), os.O_RDONLY | os.O_NOFOLLOW)
-    except (OSError, DirectError):
-        return {}
-    try:
-        with os.fdopen(fd, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return {}
-            raw = handle.read(_FILE_LEDGER_LIMIT + 1)
-        if len(raw) > _FILE_LEDGER_LIMIT:
-            return {}
+        raw = atomicfile.read_regular_bytes(
+            _pending_prune_path(plan, root), max_bytes=_FILE_LEDGER_LIMIT
+        )
         payload = json.loads(raw)
-    except (OSError, ValueError):
+    except (OSError, ValueError, DirectError):
         return {}
     if not isinstance(payload, dict) or payload.get("game") != plan.game_tag:
         return {}
@@ -5596,51 +5068,6 @@ def _sophon_overview(packages: Sequence[sophon.SophonPackage]) -> str:
     return f"Installing {parts[0]}, then {', '.join(parts[1:])}"
 
 
-class _SophonProgress:
-    """Turns each package's own progress into one bar across every package (#2196).
-
-    A package's planned size is the publisher's figure until its own progress names the
-    manifest's total, which then replaces it. Done is every earlier package plus this one's.
-    """
-
-    def __init__(self, packages: Sequence[sophon.SophonPackage], say: Emitter) -> None:
-        self._sizes = [max(0, int(pkg.size or 0)) for pkg in packages]
-        self._say = say
-
-    def emitter(self, index: int) -> Emitter:
-        def emit(event: Event) -> None:
-            data = event.data or {}
-            done, total = data.get("done"), data.get("total")
-            if event.kind != "progress" or not isinstance(done, int) or not isinstance(total, int):
-                self._say(event)
-                return
-            if total > 0:
-                self._sizes[index] = total
-            overall_total = sum(self._sizes)
-            overall_done = min(overall_total, sum(self._sizes[:index]) + done)
-            stage = str(data.get("stage") or "install")
-            sizes = (
-                f"{diskspace.human_size(overall_done)} / {diskspace.human_size(overall_total)}"
-            )
-            self._say(
-                Event(
-                    "progress",
-                    f"{stage}: {sizes}",
-                    progress=(overall_done / overall_total) if overall_total > 0 else None,
-                    data={
-                        **data,
-                        "done": overall_done,
-                        "total": overall_total,
-                        "part": index + 1,
-                        "parts": len(self._sizes),
-                        "package_done": done,
-                        "package_total": total,
-                    },
-                )
-            )
-
-        return emit
-
 
 def _sync(
     plan: Plan,
@@ -5693,10 +5120,8 @@ def _sync(
         max_workers = max(1, min(workers, MAX_WORKERS))
         # The whole update, not only each file: a large patch must not stop halfway on a full
         # disk (#2281). Packs are checked by their own phase (_pack_space_needed).
-        diskspace.check_space(
-            root,
-            _loose_space_needed(missing_files, root, chunk_cache, workers=max_workers),
-        )
+        needed = _loose_space_needed(missing_files, root, chunk_cache, workers=max_workers)
+        diskspace.check_space(root, needed)
         # Only files that do not exist yet need a file entry; a changed one is renamed over.
         diskspace.check_files(
             root,
@@ -5714,7 +5139,28 @@ def _sync(
         overall = _OverallProgress(missing_files, emit)
         overall.count_parts(missing_files, root)
 
-        def fetch(rf: RemoteFile) -> None:
+        # Silver Palace moves whole packs under new versioned names (#2512). Only
+        # consider old managed files that will remain in place until the final prune.
+        moved: dict[tuple[int, str], list[str]] = {}
+        resume: set[str] = set()
+        if plan.game_tag == "silverpalace":
+            for path, entry in owned_before.items():
+                if "md5" in entry:
+                    moved.setdefault((entry["size"], entry["md5"]), []).append(path)
+            # A staged copy cannot use the space already occupied by a partial
+            # download. These parts survive until pruning, even across workers.
+            partials = {
+                rf.path: size
+                for rf in missing_files
+                if rf.md5 and (rf.size, rf.md5.lower()) in moved
+                and (size := _part_bytes(rf, root))
+            }
+            if partials and diskspace.free_bytes(root) < diskspace.free_needed(
+                needed + sum(partials.values())
+            ):
+                resume.update(partials)
+
+        def fetch(rf: RemoteFile) -> int:
             combined.raise_if_cancelled()
             target = _safe_destination_path(root, rf.path, directory=False)
             if chunk_cache is not None:
@@ -5724,7 +5170,14 @@ def _sync(
                     if changed is not None:
                         changed.set()
                     overall.from_cache(rf)
-                    return
+                    return 1
+            if moved and rf.md5 and rf.size is not None and rf.path not in resume:
+                for old in moved.get((rf.size, rf.md5.lower()), ()):
+                    if _reuse_moved(root, old, rf, combined):
+                        if changed is not None:
+                            changed.set()
+                        overall.from_cache(rf)
+                        return 0
             _download_remote(
                 rf,
                 target,
@@ -5736,6 +5189,7 @@ def _sync(
             if changed is not None:
                 changed.set()
             overall.finished(rf)
+            return 1
 
         # The largest files first: a multi-GB file started last would be the slow tail (#2281).
         queue = sorted(missing_files, key=lambda rf: _transfer_size(rf) or 0, reverse=True)
@@ -5752,8 +5206,7 @@ def _sync(
                 futures = [pool.submit(fetch, rf) for rf in queue]
                 for future in as_completed(futures):
                     try:
-                        future.result()
-                        downloaded += 1
+                        downloaded += future.result()
                     except BaseException as exc:
                         if first_error is None:
                             first_error = exc

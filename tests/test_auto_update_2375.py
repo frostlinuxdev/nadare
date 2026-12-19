@@ -272,7 +272,7 @@ def test_a_failed_automatic_update_asks_nothing(window, monkeypatch):
 
     boxes: list[str] = []
     monkeypatch.setattr(
-        operations.QMessageBox, "warning", staticmethod(lambda *a, **k: boxes.append(a[1]))
+        operations.QMessageBox, "exec", lambda box: boxes.append(box.windowTitle()) or 0
     )
     window._auto_updating().add("wuwa")
     window._on_failed("wuwa", "update", "Not enough free space")
@@ -719,6 +719,23 @@ def test_close_to_tray_keeps_download_and_quit_blocks_starts(window, monkeypatch
     assert window._closing and not window._start("other", "status", silent=True)
 
 
+def _drain_startup_probes(window) -> None:
+    """Let the status probes the window started on creation land before a test seeds statuses.
+
+    A late probe (the real backend: "not installed yet") overwrote the seeded status on a slow
+    CI run. The workers have no Qt parent (#2389), so they are found among live QThreads.
+    """
+    import gc
+
+    from PyQt6.QtCore import QCoreApplication, QThread, QThreadPool
+
+    QThreadPool.globalInstance().waitForDone(5000)
+    for obj in gc.get_objects():
+        if isinstance(obj, QThread) and obj.isRunning():
+            obj.wait(5000)
+    QCoreApplication.processEvents()
+
+
 @pytest.fixture
 def polling(window, monkeypatch):
     import time
@@ -729,6 +746,7 @@ def polling(window, monkeypatch):
     monkeypatch.setattr(window.controller, "is_busy", lambda p: False)
     window.config.data["check_updates"] = True
     window._current_profile = None
+    _drain_startup_probes(window)
     for name, data in window.config.profiles.items():
         data["auto_update"] = False
         window._snapshot(name)["status"] = Status("installed", "1")
@@ -804,25 +822,36 @@ def test_one_tray_notice_per_version(window, polling, monkeypatch):
     assert messages == [f"{window._game_title('wuwa')} has an update"] * 2
 
 
-def test_play_checks_once_and_remembers_play_anyway(window, polling, monkeypatch):
-    clock, seen = polling
-    answers = iter(["2", "2", "3"])
-    asked = []
-    def quick(profile):
-        window._on_result(profile, "check_update", clock[0])
-        return next(answers)
-
-    monkeypatch.setattr(window, "_quick_version", quick)
-    monkeypatch.setattr(window, "_ask_update", lambda p, v: asked.append(v) or v == "3")
-    assert window._play_current("wuwa")
-    assert window._play_current("wuwa")
-    clock[0] += 901
-    assert window._play_current("wuwa")
-    clock[0] += 901
-    monkeypatch.setattr(window, "_confirm_action", lambda p, op: op == "update")
+def test_play_updates_then_launches_once(window, polling, monkeypatch):
+    _, seen = polling
+    monkeypatch.setattr(window, "_quick_version", lambda p: "2")
+    monkeypatch.setattr(window, "_needs_notice", lambda p: False)
+    monkeypatch.setattr(window, "_maybe_offer_quality_cleanup", lambda p: None)
+    monkeypatch.setattr("PyQt6.QtWidgets.QMessageBox.exec", lambda *a: pytest.fail("prompt"))
     assert not window._play_current("wuwa")
-    assert asked == ["2", "3"]
-    assert ("wuwa", "update") in seen
+    assert seen == [("wuwa", "update")]
+    assert not window.play_update_banner.isHidden()
+    window._on_succeeded("wuwa", "update", 0)
+    assert seen == [("wuwa", "update"), ("wuwa", "launch")]
+    assert window.play_update_banner.isHidden()
+    window._on_succeeded("wuwa", "update", 0)
+    assert seen.count(("wuwa", "launch")) == 1
+
+
+def test_play_update_cancel_wins_even_if_update_finishes(window, polling, monkeypatch):
+    _, seen = polling
+    stopped = []
+    monkeypatch.setattr(window, "_quick_version", lambda p: "2")
+    monkeypatch.setattr(window, "_needs_notice", lambda p: False)
+    monkeypatch.setattr(window, "_maybe_offer_quality_cleanup", lambda p: None)
+    monkeypatch.setattr(window.controller, "cancel", stopped.append)
+    monkeypatch.setattr("PyQt6.QtWidgets.QMessageBox.exec", lambda *a: pytest.fail("prompt"))
+    assert not window._play_current("wuwa")
+    window.play_update_banner.action_button.click()
+    assert stopped == ["wuwa"]
+    assert window.play_update_banner.isHidden()
+    window._on_succeeded("wuwa", "update", 0)
+    assert ("wuwa", "launch") not in seen
 
 
 def test_play_timeout_and_offline_do_not_prompt(window, polling, monkeypatch):
@@ -832,7 +861,7 @@ def test_play_timeout_and_offline_do_not_prompt(window, polling, monkeypatch):
 
     wait = threading.Event()
     monkeypatch.setattr(confirm, "PLAY_CHECK_MS", 50)
-    monkeypatch.setattr(window, "_ask_update", lambda *a: pytest.fail("prompt"))
+    monkeypatch.setattr("PyQt6.QtWidgets.QMessageBox.exec", lambda *a: pytest.fail("prompt"))
     monkeypatch.setattr(core_backends, "create", lambda *a, **k: wait.wait(2))
     try:
         assert window._play_current("wuwa")
@@ -851,8 +880,9 @@ def test_play_publishes_answer_with_original_age(window, polling, monkeypatch):
         check_update=lambda: None, status=lambda: status,
     )
     monkeypatch.setattr(core_backends, "create", lambda *a, **kw: backend)
-    monkeypatch.setattr(window, "_ask_update", lambda *a: False)
-    assert window._play_current("wuwa")
+    monkeypatch.setattr(window, "_needs_notice", lambda p: False)
+    monkeypatch.setattr("PyQt6.QtWidgets.QMessageBox.exec", lambda *a: pytest.fail("prompt"))
+    assert not window._play_current("wuwa")
     assert window._snapshot("wuwa")["status"] is status
     clock[0] += 2
     assert window._version_due("wuwa", clock[0])
@@ -882,3 +912,27 @@ def test_opted_in_background_check_still_discovers_predownloads(window, polling,
     monkeypatch.setattr(window, "_start", lambda p, op, **kw: modes.append(kw["payload"]) or True)
     assert window._maybe_start_check_update("wuwa")
     assert modes == ["game_page"]
+
+
+@pytest.mark.parametrize("part", ["compressed", "archive", "peak"])
+def test_automatic_download_never_credits_negative_estimates(space, tmp_path, part):
+    from nadare.core import directdl
+    from nadare.core.backends import BackendContext, BackendError
+    from nadare.core.events import Cancel
+
+    source = directdl.RemoteFile("data", "https://example.invalid", 256)
+    if part == "peak":
+        ctx = BackendContext("one", {}, None)
+        with space.Guard(ctx, tmp_path, "test", 0) as guard:
+            with pytest.raises(BackendError, match="unknown"):
+                guard.require(-1)
+        return
+    if part == "archive":
+        archive = directdl.Archive("pack", source, installed_size=-1)
+        plan = directdl.Plan("test", "2", archives=(archive,))
+        assert space.update_peak(plan, tmp_path, Cancel(), workers=1) is None
+    else:
+        packed = directdl.RemoteFile("data", source.url, 256, packed=directdl.Packed(size=-1))
+        plan = directdl.Plan("test", "2", files=(packed,))
+        peak = space.predownload_peak(plan, tmp_path, tmp_path / "cache", Cancel(), [packed])
+        assert peak is None

@@ -54,15 +54,15 @@ from datetime import date
 from typing import Any
 from urllib.parse import urlparse
 
-from . import atomicfile, download, hosting, paths, sandbox, updatecheck
+from . import atomicfile, download, hosting, indexfetch, paths, sandbox, updatecheck
 
 log = logging.getLogger(__name__)
 
 CACHE_NAME = "notices.json"
-FRESH_SECONDS = 6 * 3600
+FRESH_SECONDS = 15 * 60
 BACKOFF_SECONDS = 3600
 #: After a failed operation the feed is read again when the copy is older than this (#2093).
-AFTER_FAILURE_SECONDS = 30 * 60
+AFTER_FAILURE_SECONDS = FRESH_SECONDS
 MAX_NOTICES = 10
 MAX_PER_GAME = 5  # rows in a game page's known-issues list (#2093)
 MAX_TEXT = 280
@@ -75,7 +75,7 @@ _KIND_RE = re.compile(r"[a-z0-9-]{1,48}")
 _LINK_HOSTS = ("github.com", "frostlinuxdev.github.io")
 PACKAGINGS = ("flatpak", "appimage")
 #: The filters :func:`applies` knows; a notice whose ``requires`` names another is dropped.
-SUPPORTED_FILTERS = ("below", "kinds", "above", "packaging")
+SUPPORTED_FILTERS = ("below", "kinds", "above", "packaging", "fixed_in", "until")
 
 
 @dataclass(frozen=True)
@@ -89,6 +89,8 @@ class Notice:
     added: str | None = None  # the date the index recorded, when it records one
     above: str | None = None  # applies to running versions at or past this (#2379)
     packaging: tuple[str, ...] = ()  # applies to these installs only, see :func:`running_packaging`
+    fixed_in: str | None = None  # the release that fixes it: hidden from there on, update offered
+    until: str | None = None  # the last day it is shown (``YYYY-MM-DD``)
 
 
 def running_packaging() -> str:
@@ -174,8 +176,12 @@ def _one(raw: Any, feed: str) -> Notice | None:
     if not text or severity not in SEVERITIES:
         return None
     # A filter this build does not support: skip, never show to everyone (#2379).
-    requires = _names(raw.get("requires", []))
-    if requires is None or not set(requires) <= set(SUPPORTED_FILTERS):
+    requires = raw.get("requires", [])
+    if (
+        not isinstance(requires, list)
+        or not all(isinstance(x, str) for x in requires)
+        or not set(requires) <= set(SUPPORTED_FILTERS)
+    ):
         return None
     good_below, below = _version(raw, "below")
     good_above, above = _version(raw, "above")
@@ -185,6 +191,14 @@ def _one(raw: Any, feed: str) -> Notice | None:
     packagings = _names(raw.get("packaging", []), PACKAGINGS)
     if kinds is None or packagings is None:
         return None
+    good_fixed, fixed_in = _version(raw, "fixed_in")
+    if not good_fixed:
+        return None
+    until = raw.get("until")
+    if until is not None:
+        until = _added(until)
+        if until is None:
+            return None
     added = _added(raw.get("added", raw.get("added_at")))
     return Notice(
         nid,
@@ -196,6 +210,8 @@ def _one(raw: Any, feed: str) -> Notice | None:
         added,
         above,
         packagings,
+        fixed_in,
+        until,
     )
 
 
@@ -251,17 +267,45 @@ def cached_document(url: str | None = None) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def reaches(item: Notice) -> str:
+    """Describe all audience restrictions, including both ends of the version range."""
+    parts = []
+    if item.above is not None:
+        parts.append(f"{item.above} or newer")
+    if item.below is not None:
+        parts.append(f"below {item.below}")
+    if item.fixed_in is not None:
+        parts.append(f"fixed in {item.fixed_in}")
+    if item.until is not None:
+        parts.append(f"until {item.until}")
+    if item.packaging:
+        parts.append(", ".join(item.packaging))
+    if item.kinds:
+        parts.append(", ".join(item.kinds))
+    return "; ".join(parts) or "all games"
+
+
 def applies(
     item: Notice,
     running: str,
     installed_kinds: Iterable[str],
     *,
     packaging: str | None = None,
+    today: date | None = None,
 ) -> bool:
     """Whether ``item`` targets this install (every rule it carries must hold).
 
-    ``packaging`` defaults to the running Nadare's own (:func:`running_packaging`).
+    ``packaging`` defaults to the running Nadare's own (:func:`running_packaging`);
+    ``today`` to the local date (for ``until``).
     """
+    if item.fixed_in is not None:
+        have, fixed = updatecheck.version_key(running), updatecheck.version_key(item.fixed_in)
+        if have is None or fixed is None or not have < fixed:
+            return False
+    if item.until is not None:
+        day = date.today() if today is None else today
+        if day.isoformat() > item.until:
+            return False
     if item.below is not None:
         have, limit = updatecheck.version_key(running), updatecheck.version_key(item.below)
         if have is None or limit is None or not have < limit:
@@ -277,6 +321,14 @@ def applies(
     if item.kinds and not set(item.kinds) & set(installed_kinds):
         return False
     return True
+
+
+def update_fixes(item: Notice, offered: str | None) -> bool:
+    """Whether updating to ``offered`` (the release the update check found) fixes ``item``."""
+    if item.fixed_in is None or not offered:
+        return False
+    have, fixed = updatecheck.version_key(offered), updatecheck.version_key(item.fixed_in)
+    return have is not None and fixed is not None and have >= fixed
 
 
 def pick(
@@ -298,13 +350,14 @@ def pick(
     return best
 
 
-def _default_fetch(url: str, timeout: int) -> Any:
-    host = (urlparse(url).hostname or "").lower()
-    return download.fetch_json(
-        url,
-        timeout=timeout,
-        redirect_allowed=lambda target: (urlparse(target).hostname or "").lower() == host,
+def _default_fetch(url: str, timeout: int, headers=None) -> tuple[Any, dict]:
+    received = {}
+    data = indexfetch.open_bytes(
+        url, timeout=timeout, max_bytes=MAX_BYTES, headers=headers, response_headers=received
     )
+    return json.loads(data), {
+        key: received[key] for key in ("etag", "last-modified") if key in received
+    }
 
 
 def _read_cache(url: str) -> dict[str, Any]:
@@ -354,13 +407,13 @@ def load(
     strict: bool = False,
     fresh_seconds: float = FRESH_SECONDS,
 ) -> list[Notice]:
-    """The current notices; cached six hours, one-hour backoff after a failure.
+    """The current notices; cached 15 minutes, one-hour backoff after a failure.
 
     A failed fetch is silent and falls back to the last good copy, unless
     ``strict`` is set: then it raises, so a command that must tell the user can.
     ``limit`` caps how many notices come back (the banner only ever needs one, but
     ``nadare notices --all`` shows the whole feed). ``fresh_seconds`` is how old the
-    cached copy may be (shorter after a failed operation, #2093); the backoff stays.
+    cached copy may be (zero at startup); the backoff stays.
     """
     url = feed_url() if url is None else url
     if not url.startswith("https://"):
@@ -368,23 +421,41 @@ def load(
     now = time.time() if now is None else now
     entry = _read_cache(url)
     good = entry.get("payload") if isinstance(entry.get("payload"), dict) else None
+    if _within(entry.get("failed_at"), now, BACKOFF_SECONDS):
+        if strict:
+            raise OSError("previous fetch failed, waiting before retrying")
+        return parse(good, url=url, limit=limit)
     if good is not None and _within(entry.get("ok_at"), now, fresh_seconds):
         return parse(good, url=url, limit=limit)
-    if _within(entry.get("failed_at"), now, BACKOFF_SECONDS):
-        return parse(good, url=url, limit=limit)
+    validators = {"etag": "If-None-Match", "last-modified": "If-Modified-Since"}
+    headers = {
+        header: value for field, header in validators.items()
+        if good is not None and isinstance(value := entry.get(field), str)
+        and value and not re.search(r"[\x00-\x1f\x7f]", value)
+    }
+    metadata = {}
     try:
-        payload = (fetch or _default_fetch)(url, timeout)
+        if fetch:
+            payload = fetch(url, timeout)
+        else:
+            try:
+                payload, metadata = _default_fetch(url, timeout, headers)
+            except download.HTTPStatusError as exc:
+                if exc.status != 304 or not headers:
+                    raise
+                payload = good
+                metadata = {key: entry[key] for key in validators if key in entry}
         if not isinstance(payload, dict) or len(json.dumps(payload)) > MAX_BYTES:
             raise ValueError("unusable notices document")
     except Exception:  # noqa: BLE001 - a notices feed must never get in the way
         log.debug("notices fetch failed for %s", url, exc_info=True)
         _write_cache(
-            {"url": url, "ok_at": entry.get("ok_at"), "failed_at": now, "payload": good}
+            {**entry, "url": url, "failed_at": now, "payload": good}
         )
         if strict:
             raise
         return parse(good, url=url, limit=limit)
-    _write_cache({"url": url, "ok_at": now, "failed_at": None, "payload": payload})
+    _write_cache({**metadata, "url": url, "ok_at": now, "failed_at": None, "payload": payload})
     return parse(payload, url=url, limit=limit)
 
 
@@ -398,6 +469,8 @@ __all__ = [
     "load",
     "parse",
     "pick",
+    "reaches",
     "running_packaging",
     "tool_switches",
+    "update_fixes",
 ]

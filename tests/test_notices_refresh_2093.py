@@ -48,11 +48,11 @@ def test_a_shorter_fresh_window_reads_a_half_hour_old_copy_again(cache_home):
     assert [x.id for x in got] == ["n2"]
 
 
-def test_the_default_window_is_still_six_hours(cache_home):
+def test_the_default_window_is_fifteen_minutes(cache_home):
     fetch = _Fetch(_doc())
     notices.load(URL, fetch=fetch, now=1000.0)
-    notices.load(URL, fetch=fetch, now=1000.0 + 5 * HOUR)
-    assert fetch.calls == 1
+    notices.load(URL, fetch=fetch, now=1000.0 + 900)
+    assert fetch.calls == 2
 
 
 def test_the_failure_backoff_still_holds_with_a_shorter_window(cache_home):
@@ -65,8 +65,8 @@ def test_the_failure_backoff_still_holds_with_a_shorter_window(cache_home):
 
 
 def test_the_refresh_constants():
-    assert notices.AFTER_FAILURE_SECONDS == 30 * 60
-    assert notices.FRESH_SECONDS == 6 * HOUR
+    assert notices.AFTER_FAILURE_SECONDS == 15 * 60
+    assert notices.FRESH_SECONDS == 15 * 60
 
 
 # ---- main window --------------------------------------------------------------------------
@@ -88,6 +88,7 @@ def _window(tmp_path, monkeypatch, calls, **config_values):
     from nadare.gui.main_window_parts import operations
 
     monkeypatch.setattr(operations.QMessageBox, "warning", lambda *a, **k: None)
+    monkeypatch.setattr(operations.QMessageBox, "exec", lambda self: 0)
     config = Config.load(tmp_path / "config.json")
     config.data.update(config_values)
     return MainWindow(config)
@@ -111,14 +112,18 @@ def _close(window, qapp):
     qapp.processEvents()
 
 
-def test_a_timer_reads_the_feed_again_every_six_hours(tmp_path, qapp, monkeypatch):
+def test_a_timer_reads_the_feed_again_after_sleep(tmp_path, qapp, monkeypatch):
     calls = []
     window = _window(tmp_path, monkeypatch, calls)
     try:
         assert _wait(qapp, lambda: len(calls) == 1)
         timer = window._notices_timer
         assert timer.isActive() and not timer.isSingleShot()
-        assert timer.interval() == notices.FRESH_SECONDS * 1000
+        assert calls == [0]
+        assert 30_000 <= timer.interval() <= 45_000
+        timer.timeout.emit()
+        assert calls == [0]
+        window._notice_checked_at -= 901
         timer.timeout.emit()
         assert _wait(qapp, lambda: len(calls) == 2)
     finally:

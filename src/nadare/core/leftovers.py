@@ -33,7 +33,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import ownerlease, paths, sandbox
+from . import atomicfile, ownerlease, paths, process, sandbox
 
 log = logging.getLogger(__name__)
 
@@ -66,13 +66,7 @@ class Result:
 
 
 def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True  # exists, another user's
-    except (OSError, OverflowError):
-        return False
-    return True
+    return process.pid_alive(pid)
 
 
 def _lstat(path: Path) -> os.stat_result | None:
@@ -127,10 +121,6 @@ def _remove(path: Path, st: os.stat_result, result: Result) -> None:
     log.info("removed a leftover from an interrupted run: %s (%d bytes)", path, size)
 
 
-#: flock errors that mean "this filesystem has no locks", not "someone holds it".
-_LOCKS_UNSUPPORTED = frozenset({errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP})
-
-
 def _lock_free(lock: Path) -> bool:
     """True when nobody holds the download's lock (a missing lock file is free)."""
     try:
@@ -142,7 +132,7 @@ def _lock_free(lock: Path) -> bool:
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
-        if exc.errno in _LOCKS_UNSUPPORTED:
+        if exc.errno in atomicfile.FLOCK_UNSUPPORTED:
             return True  # a filesystem without locks: age alone decides (accepted policy)
         # Busy, or the lock could not be inspected at all (EIO, EBADF, ...): an unknown answer
         # is not proof the download is idle, so the file stays (#1468).

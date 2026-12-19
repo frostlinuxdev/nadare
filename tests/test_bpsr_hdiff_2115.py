@@ -556,3 +556,168 @@ def test_repair_and_fresh_install_never_use_hdiff_patches(
     assert not any(".hdiff" in u for u in fetched_repair)
     assert f"{BASE}/{TREE}/1.0.2/game_mini/BPSR.exe" in fetched_repair
     assert (root / "BPSR.exe").read_bytes() == NEW
+
+
+# Several builds behind. Each synthetic HDIFF13 copies the old bytes and adds a literal.
+def _grow(old: bytes, literal: bytes) -> bytes:
+    n = len(old)
+    return (
+        b"HDIFF13&\0"
+        + bytes([n + 1, n, 1, 3, 0, 2, 0, 0, 0, 1, 0, 0, 0, n, 32, n])
+        + literal
+    )
+
+
+def _history(transport, tmp_path, *, oversized=False):
+    backend = _backend(tmp_path)
+    data = b"a" * 100
+    prior = {"BPSR.exe": data, "also": data, "back": data}
+    versions = ("1.0", "1.1", "1.2", "1.3")
+    _publish(transport, versions[0], prior)
+    backend.install()
+    for index, version in enumerate(versions[1:], 1):
+        literal = bytes([index])
+        patch = _grow(data, literal)
+        if oversized and index == 2:
+            patch = b"x" * 52
+        patches = {"BPSR.exe": patch}
+        data += literal
+        new = {"BPSR.exe": data, "back": b"other" if index < 3 else prior["back"]}
+        if index == 2:
+            patches["also"] = _grow(prior["also"], b"!")
+        new["also"] = prior["also"] + (b"!" if index >= 2 else b"")
+        _publish(transport, version, new, chain=versions[:index + 1], patch_blobs=patches)
+        for name in ("verlist.txt", "md5list.txt"):
+            transport.routes[f"{BASE}/{TREE}/{version}/game_mini/{name}"] = transport.routes[
+                f"{BASE}/{TREE}/last/{name}"
+            ]
+    transport.hits.clear()
+    return backend, data
+
+
+def _downloads(transport):
+    return [
+        url.removeprefix(f"{BASE}/{TREE}/")
+        for method, url in transport.hits
+        if method == "GET" and url.endswith((".hdiff", "BPSR.exe"))
+    ]
+
+
+def test_update_chains_only_changed_files(transport, tmp_path):
+    backend, final = _history(transport, tmp_path)
+    backend.update()
+    assert sorted(_downloads(transport)) == [
+        "1.1/patches/BPSR.exe.hdiff",
+        "1.2/patches/BPSR.exe.hdiff",
+        "1.2/patches/also.hdiff",
+        "1.3/patches/BPSR.exe.hdiff",
+    ]
+    assert backend._patch_numbers["patch_bytes"] == 4 * 26
+    assert (backend.install_dir() / "BPSR.exe").read_bytes() == final
+    assert not any(url.endswith(("/also", "/back")) for _, url in transport.hits)
+    assert backend._read_manifest_state()[0] == "1.3"
+
+
+@pytest.mark.parametrize("bad", ["hash", "version", "absent"])
+def test_bad_history_only_costs_whole_download(transport, tmp_path, bad):
+    backend, final = _history(transport, tmp_path)
+    url = f"{BASE}/{TREE}/1.2/game_mini/verlist.txt"
+    if bad == "absent":
+        del transport.routes[url]
+    elif bad == "hash":
+        md5list = url.replace("verlist", "md5list")
+        transport.routes[md5list] += b"\n"
+    else:
+        transport.routes[url] = transport.routes[url].replace(b"1.2,", b"1.4,")
+    backend.update()
+    assert ("GET", url) in transport.hits
+    assert _downloads(transport) == ["1.3/game_mini/BPSR.exe"]
+    assert (backend.install_dir() / "BPSR.exe").read_bytes() == final
+
+
+def test_overpriced_chain_is_skipped_per_file(transport, tmp_path):
+    backend, _ = _history(transport, tmp_path, oversized=True)
+    backend.update()
+    assert sorted(_downloads(transport)) == ["1.2/patches/also.hdiff", "1.3/game_mini/BPSR.exe"]
+
+
+def test_corrupt_second_hop_falls_back_without_finishing_chain(transport, tmp_path):
+    backend, final = _history(transport, tmp_path)
+    transport.routes[f"{BASE}/{TREE}/1.2/patches/BPSR.exe.hdiff"] = b"x" * 26
+    backend.update()
+    downloads = _downloads(transport)
+    assert "1.2/patches/BPSR.exe.hdiff" in downloads
+    assert "1.3/patches/BPSR.exe.hdiff" not in downloads
+    assert "1.3/game_mini/BPSR.exe" in downloads
+    assert (backend.install_dir() / "BPSR.exe").read_bytes() == final
+
+
+def test_cancel_on_intermediate_never_publishes_it(transport, tmp_path, monkeypatch):
+    from nadare.core.events import Cancel, Cancelled
+
+    backend, final = _history(transport, tmp_path)
+    game = backend.install_dir() / "BPSR.exe"
+    before = game.read_bytes()
+    real = hpatch.apply
+
+    def stop(*args, **kw):
+        built = real(*args, **kw)
+        if built.read_bytes() == final[:-1]:
+            backend.ctx.cancel.cancel()
+        return built
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hpatch, "apply", stop)
+        with pytest.raises(Cancelled):
+            backend.update()
+    assert game.read_bytes() == before
+    assert backend._read_manifest_state()[0] == "1.0"
+    backend.ctx.cancel = Cancel()
+    backend.update()
+    assert game.read_bytes() == final
+    assert "1.3/game_mini/BPSR.exe" not in _downloads(transport)
+
+
+def test_missing_space_for_two_outputs_skips_only_the_chain(transport, tmp_path, monkeypatch):
+    backend, _ = _history(transport, tmp_path)
+    monkeypatch.setattr(lastdiff.diskspace, "free_bytes", lambda p: lastdiff.SPARE_BYTES + 200)
+    backend.update()
+    assert sorted(_downloads(transport)) == ["1.2/patches/also.hdiff", "1.3/game_mini/BPSR.exe"]
+
+
+def test_history_is_bounded_and_rejects_cycles():
+    versions = tuple(f"1.{index}" for index in range(12))
+    assert bpsrglobal.history(versions, "1.0", "1.11") == ()
+    assert bpsrglobal.history(versions, "1.1", "1.11") == versions[2:-1]
+    assert bpsrglobal.history(("1", "2", "1", "3"), "1", "3") == ()
+    assert bpsrglobal.history(("1", "2", "3"), "1", "4") == ()
+
+
+def test_carried_patch_must_match_final_manifest_size(transport, tmp_path):
+    backend, _ = _history(transport, tmp_path)
+    original = backend.install_dir() / "also"
+    before = original.read_bytes()
+    # The last release claims unchanged content with a contradictory size.
+    latest = f"{BASE}/{TREE}/last"
+    raw = transport.routes[f"{latest}/md5list.txt"].replace(b",101,also", b",102,also")
+    transport.routes[f"{latest}/md5list.txt"] = raw
+    transport.routes[f"{latest}/verlist.txt"] = _verlist_bytes(
+        "1.3", raw, ("1.0", "1.1", "1.2", "1.3")
+    )
+    from nadare.core.backends import BackendError
+
+    with pytest.raises(BackendError):
+        backend.update()
+    assert original.read_bytes() == before
+    assert "1.2/patches/also.hdiff" not in _downloads(transport)
+    assert ("GET", f"{BASE}/{TREE}/1.3/game_mini/also") in transport.hits
+    assert backend._read_manifest_state()[0] == "1.0"
+
+
+def test_resume_from_verified_intermediate_uses_only_remaining_patches(transport, tmp_path):
+    backend, final = _history(transport, tmp_path)
+    game = backend.install_dir() / "BPSR.exe"
+    game.write_bytes(final[:-1])
+    backend.update()
+    assert game.read_bytes() == final
+    assert sorted(_downloads(transport)) == ["1.2/patches/also.hdiff", "1.3/patches/BPSR.exe.hdiff"]

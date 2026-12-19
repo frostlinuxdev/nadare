@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 #: The CI-file checks hold for the internal tree only. The public tree keeps its own hand-written
 #: CI (it installs requirements.txt, whose hashes the tests below still check), so a release cut
-#: carries this file unchanged and these checks skip there. TESTING.md never goes public.
+#: carries this file unchanged and these checks skip there.
 internal_ci = pytest.mark.skipif(
-    not (ROOT / "TESTING.md").is_file(),
+    not (ROOT / ".forgejo/workflows/ci.yml").is_file(),
     reason="public tree: its CI is kept by hand and does not install through uv",
 )
 

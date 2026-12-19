@@ -11,26 +11,31 @@ the "one mutating operation per profile" rule from docs/ARCHITECTURE.md.
 
 from __future__ import annotations
 
-import functools
 import logging
-import os
 import re
 import time
 import traceback
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import datetime
 from typing import cast
 
-from PyQt6.QtCore import QObject, QRunnable, QThread, QThreadPool, QTimer, pyqtSignal
+from PyQt6.QtCore import (
+    QObject,
+    QRunnable,
+    QThread,
+    QThreadPool,
+    QTimer,
+    pyqtSignal,
+    pyqtSlot,
+)
 
-from .. import __version__
 from ..core import (
     exitcode,
     externalops,
     flatpakreport,
     friendly,
+    graphicsapi,
     launch_window,
     launchgate,
     operation_policy,
@@ -49,7 +54,9 @@ from ..core.backends import (
 )
 from ..core.config import Config, bounded_int
 from ..core.connection_monitor import ConnectionMonitor
-from ..core.events import Cancel, Cancelled, Event, mask
+from ..core.events import Cancel, Cancelled, Event
+from ..core.runlog import LOG_LINE_CHARS as LOG_LINE_CHARS
+from ..core.runlog import mask_log_line as mask_log_line
 
 log = logging.getLogger(__name__)
 
@@ -74,10 +81,6 @@ LAYER_INFO_LINES = 20
 #: Presenter/swapchain lines kept per run, outside :data:`LAYER_INFO_LINES`: the one
 #: that ended the sheet, a launcher's before it, and a few resizes after.
 PRESENTER_LINES = 8
-
-#: Longest line written to the run log. Masking a longer line costs time on the thread
-#: that drains the game's output; a game that prints a 20 KB blob loses its tail.
-LOG_LINE_CHARS = 4096
 
 
 @dataclass(frozen=True)
@@ -171,20 +174,6 @@ class CallTask(QRunnable):
 
 
 
-def mask_log_line(line: str) -> str:
-    """``mask(line)``, cut to :data:`LOG_LINE_CHARS` first.
-
-    The cut is at a whitespace boundary and a token that crosses the limit is dropped
-    whole: a secret cut short could fall under the masking length and show in part.
-    """
-    if len(line) <= LOG_LINE_CHARS:
-        return mask(line)
-    head = line[:LOG_LINE_CHARS]
-    if not line[LOG_LINE_CHARS].isspace():
-        parts = head.rsplit(None, 1)
-        head = parts[0] if len(parts) == 2 else ""
-    return f"{mask(head)} …<{len(line) - len(head)} chars cut>"
-
 class BackendWorker(QThread):
     """Run one backend operation off the main thread.
 
@@ -230,6 +219,7 @@ class BackendWorker(QThread):
         self._layer_info_kept = 0
         self._presenter_lines_kept = 0
         #: The launch's window evidence while ``launchgate.play`` runs (#1821).
+        self._graphics = None
         self._window_watch = None
 
     # ---- lifecycle ---------------------------------------------------------
@@ -257,6 +247,10 @@ class BackendWorker(QThread):
         started = time.monotonic()
         code: int | None = None
         resources = ExitStack()
+        if self._operation not in BACKGROUND:
+            # Bind the run on this thread now: a first line from a helper thread would bind it
+            # there, and this thread's own log lines would miss the run log (#2505).
+            self._open_log()
         try:
             resources.enter_context(operation_policy.operation_lock(self._operation, self._profile))
             config = self._config
@@ -285,7 +279,9 @@ class BackendWorker(QThread):
             else:
                 code = self._dispatch(backend)
         except Cancelled:
-            self._note(self._end_text("cancelled by user", started))
+            rl = self._open_log()
+            if rl is not None:
+                rl.finish(outcome="cancelled")
             self.cancelled.emit()
             return
         except BackendUnsupported as exc:
@@ -295,16 +291,19 @@ class BackendWorker(QThread):
             self._end_failed(exc, started)
             return
         except Exception as exc:  # noqa: BLE001 - surfaced to the user, logged raw
-            self._note(traceback.format_exc())
+            self._note(traceback.format_exc(), important=True)
             self._end_failed(exc, started)
             return
         else:
             code = 0 if code is None else int(code)
-            detail = f"exit={code}"
-            signal = exitcode.crash_signal(code)
-            if signal:
-                detail += f" signal={signal}"
-            self._note(self._end_text(detail, started))
+            sig = exitcode.crash_signal(code)
+            rl = self._open_log()
+            if rl is not None:
+                rl.finish(
+                    outcome="ok" if code == 0 else "failed",
+                    exit_code=code,
+                    signal_name=sig or None,
+                )
         finally:
             resources.close()
             self._close_log()
@@ -318,7 +317,9 @@ class BackendWorker(QThread):
     def _end_failed(self, exc: Exception, started: float) -> None:
         """Report the failure and then end the log with the same one-line message."""
         message = self._fail_exception(exc)
-        self._note(self._end_text(f"failed: {' '.join(message.split())}", started))
+        rl = self._open_log()
+        if rl is not None:
+            rl.finish(outcome="failed", reason=" ".join(message.split()))
 
     def _dispatch(self, backend: GameBackend) -> int:
         if self._operation in ("update", "predownload") and self._payload == "automatic":
@@ -370,7 +371,17 @@ class BackendWorker(QThread):
             ) as watched:
                 self._window_watch = watched
                 try:
-                    return launchgate.play(backend)
+                    # The notice is advice only: a config without profiles must not stop Play.
+                    data = getattr(self._config, "data", None) or {}
+                    profiles = data.get("profiles") or {}
+                    self._graphics = graphicsapi.LaunchEvidence(profiles.get(self._profile, {}))
+                    code = launchgate.play(backend)
+                    notice = self._graphics.notice(code, self._cancel_token.cancelled)
+                    if notice:
+                        self._on_event(Event(
+                            "status", notice, data={"graphics_choice": self._graphics.choice}
+                        ))
+                    return code
                 finally:
                     self._window_watch = None
         elif op == "stop":
@@ -536,6 +547,8 @@ class BackendWorker(QThread):
         # The launch's own output: WindowEvidence.feed recognises only the DXVK/VKD3D
         # swapchain line, so a RendererProbe or helper line cannot end the sheet (#1821).
         # Read once: the monitor's ``finally`` can clear it on another thread.
+        if self._graphics is not None:
+            self._graphics.feed(event)
         watch = self._window_watch
         if event.kind == "log" and watch is not None:
             watch.feed(event.message)
@@ -605,49 +618,25 @@ class BackendWorker(QThread):
         if self._log is not None:
             return self._log
         try:
-            logs = paths.logs_dir()
-            logs.mkdir(parents=True, exist_ok=True)
             background = self._operation in BACKGROUND
-            if background:
-                # Status/news/media checks share one small rolling file per game.
-                path = runlog.background_log_path(logs, self._profile)
-            else:
-                path = runlog.run_log_path(logs, self._profile, self._operation)
-            path.parent.mkdir(mode=0o700, exist_ok=True)
-            if background:
-                runlog.trim_rolling(path)
-            # Owner-only, whatever the umask: logs can quote paths and account state.
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            self._log = os.fdopen(fd, "a", encoding="utf-8")
-            self._log_started = time.monotonic()
-            self._log.write(
-                f"\n===== {datetime.now().isoformat(timespec='seconds')} "
-                f"{self._operation} ({self._profile}) | nadare {__version__} =====\n"
+            rl = runlog.RunLog(
+                self._profile,
+                self._operation,
+                logs_dir=paths.logs_dir(),
+                rolling=background,
             )
-            self._log.flush()
-            if not background:
-                # Keep the game's folder bounded: drop old runs, never this one.
-                try:
-                    runlog.prune_game(path.parent, protect=[path])
-                except Exception:  # noqa: BLE001 - pruning is best effort
-                    pass
+            rl.open()
+            self._log = rl
+            self._log_started = rl.started_monotonic
         except OSError:
             self._log = None
         return self._log
 
-    def _note(self, line: str) -> None:
-        log = self._open_log()
-        if log is None:
+    def _note(self, line: str, *, important: bool = False) -> None:
+        rl = self._open_log()
+        if rl is None:
             return
-        try:
-            text = mask_log_line(line.rstrip("\n"))
-            if self._operation not in BACKGROUND:
-                prefix = f"+{time.monotonic() - self._log_started:6.1f}s "
-                text = "\n".join(prefix + part for part in text.split("\n"))
-            log.write(text + "\n")
-            log.flush()
-        except OSError:
-            pass
+        rl.write_line(line, important=important)
 
     def _close_log(self) -> None:
         if self._log is not None:
@@ -668,6 +657,26 @@ _detached: set[QThread] = set()
 
 #: Every started worker until Qt deletes it; workers have no Qt parent (see ``_spawn``).
 _running: dict[int, QThread] = {}
+
+#: One live receiver per worker for its ``destroyed`` signal (see ``_WorkerSlot``).
+_running_receivers: dict[int, QObject] = {}
+
+
+class _WorkerSlot(QObject):
+    """Forget a destroyed worker from a bound slot of a live QObject (#1980).
+
+    A Python callable (lambda or ``functools.partial``) connected to ``destroyed`` can run
+    while PyQt is tearing the object down; a decorated slot on an independent QObject does not.
+    """
+
+    def __init__(self, key: int) -> None:
+        super().__init__()
+        self._key = key
+
+    @pyqtSlot()
+    def forget(self) -> None:
+        _running.pop(self._key, None)
+        _running_receivers.pop(self._key, None)
 
 
 def wait_detached(timeout_ms: int = 5000) -> bool:
@@ -1139,7 +1148,8 @@ class BackendController(QObject):
         running = [
             (name, worker.operation)
             for name, worker in self._workers.items()
-            if worker.operation in CAPPED and worker.isRunning()
+            # busy fires before start, while the worker already owns its slot (#2490).
+            if worker.operation in CAPPED and (worker.isRunning() or not worker.isFinished())
         ]
         waiting = [(name, entry[0]) for name, entry in self._waiting.items()]
         paused = [(name, entry[0]) for name, entry in self._paused.items() if entry[0] in CAPPED]
@@ -1278,8 +1288,11 @@ class BackendController(QObject):
         worker = BackendWorker(self._config, profile, operation, parent=None, payload=payload)
         # Dropped only once ``finished -> deleteLater`` has destroyed the C++ object: dropping the
         # last Python reference earlier would delete it while ``isRunning()`` is still true.
-        _running[id(worker)] = worker
-        worker.destroyed.connect(functools.partial(_running.pop, id(worker), None))
+        key = id(worker)
+        _running[key] = worker
+        receiver = _WorkerSlot(key)
+        _running_receivers[key] = receiver
+        worker.destroyed.connect(receiver.forget)
         # Route every callback through a bridge that lives on this (GUI) thread.
         # Connecting to bound methods (not lambdas) means Qt queues the worker's
         # signals here instead of running controller bookkeeping in the worker.

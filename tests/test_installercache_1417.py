@@ -255,3 +255,13 @@ def test_the_profiles_are_copied_before_the_thread(monkeypatch: pytest.MonkeyPat
     profiles = {"c": _p("stove-czn")}
     _Win(_Cfg(profiles))._start_leftover_sweep()
     assert seen == [profiles] and seen[0] is not profiles
+
+
+def test_epic_seven_store_profile_keeps_webview2():
+    from nadare.core import steamstore
+
+    profile = steamstore.profile_for("steam-5019180")
+    assert profile is not None
+    cached = _file(f"czn/{WV2}")
+    ic.sweep({"Epic Seven": profile})
+    assert cached.exists()

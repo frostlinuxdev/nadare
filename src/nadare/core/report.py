@@ -75,6 +75,91 @@ REPORT_LABELS = (
 )
 
 
+#: Usernames that are also common English/Linux/launcher words (#2506).
+#: When the current user has one of these names (Steam Deck uses ``deck``), standalone prose
+#: keeps the word intact while path and account contexts still redact it.
+_COMMON_USERNAMES: frozenset[str] = frozenset(
+    {
+        "admin",
+        "arch",
+        "cache",
+        "data",
+        "deck",
+        "game",
+        "games",
+        "gpu",
+        "guest",
+        "home",
+        "host",
+        "intel",
+        "kernel",
+        "linux",
+        "local",
+        "log",
+        "logs",
+        "nvidia",
+        "player",
+        "proton",
+        "root",
+        "runner",
+        "session",
+        "state",
+        "steam",
+        "test",
+        "user",
+        "users",
+        "vulkan",
+        "wine",
+    }
+)
+
+#: International phone numbers printed by sign-in SDKs without a key (#2157, #2506).
+_PHONE_RE = re.compile(
+    r"(?<![\w+])\+\d{1,3}(?:[ .\-]?\(\d{1,4}\))?(?:[ .\-]?\d{1,5}){1,6}(?![\w])"
+)
+
+
+def _replace_phone(match: re.Match[str]) -> str:
+    digits = sum(c.isdigit() for c in match[0])
+    return "<phone>" if 8 <= digits <= 15 else match[0]
+
+
+def _redact_username(text: str, username: str, *, labels: Iterable[str] = ()) -> str:
+    """Redact ``username`` in path/account contexts, plus standalone when not a common word."""
+    esc = re.escape(username)
+    out = text
+    # POSIX home/media paths: /home/<user>, /Users/<user>, /var/home/<user>, /run/media/<user>
+    out = re.sub(
+        rf"(?i)(/(?:home|Users|var/home|run/media|media)/){esc}(?![A-Za-z0-9_.-])",
+        r"\1USER",
+        out,
+    )
+    # Windows paths: C:\Users\<user>, Z:\home\<user>, \Users\<user>
+    out = re.sub(
+        rf"(?i)(\\(?:Users|home)\\){esc}(?![A-Za-z0-9_.-])",
+        r"\1USER",
+        out,
+    )
+    # Account/login/SSH forms: <user>@host, user=<user>, login: <user>
+    out = re.sub(rf"(?i)(?<![A-Za-z0-9._%+-]){esc}(?=@)", "USER", out)
+    out = re.sub(
+        rf"(?i)(\b(?:user|username|login|owner|account|USER|LOGNAME)\s*[:=]\s*[\"']?){esc}(?![A-Za-z0-9])",
+        r"\1USER",
+        out,
+    )
+    if username.lower() in _COMMON_USERNAMES:
+        return out
+    pattern = re.compile(rf"(?i)(?<![A-Za-z0-9]){esc}(?![A-Za-z0-9])")
+    keep = sorted({f"{label}:" for label in labels}, key=len, reverse=True)
+    if keep:
+        kept = []
+        for line in out.split("\n"):
+            label = next((k for k in keep if line.startswith(k)), "")
+            kept.append(label + pattern.sub("USER", line[len(label) :]))
+        return "\n".join(kept)
+    return pattern.sub("USER", out)
+
+
 def redact(
     text: str,
     *,
@@ -88,7 +173,8 @@ def redact(
 
     ``labels`` are the report's own line labels ("Runner", "Kernel"...): a line that starts
     with one of them followed by ``:`` keeps the label even when the username is the same
-    word (GitHub's runners log in as ``runner``); the rest of the line is still redacted.
+    word; the rest of the line is still redacted. Common words such as ``deck``, ``wine``,
+    ``game`` and ``runner`` are only redacted in path/account contexts (#2506).
 
     ``mask`` also collapses token-like strings (``events.mask``), which would shorten hashes and
     long file names, so the report applies it to free-form log text only.
@@ -114,21 +200,15 @@ def redact(
             out,
         )
     if username:
-        pattern = re.compile(rf"(?i)(?<![A-Za-z0-9]){re.escape(username)}(?![A-Za-z0-9])")
-        keep = sorted({f"{label}:" for label in labels}, key=len, reverse=True)
-        if keep:
-            kept = []
-            for line in out.split("\n"):
-                label = next((k for k in keep if line.startswith(k)), "")
-                kept.append(label + pattern.sub("USER", line[len(label) :]))
-            out = "\n".join(kept)
-        else:
-            out = pattern.sub("USER", out)
-    out = re.sub(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "<email>", out, flags=re.I)
+        out = _redact_username(out, username, labels=labels)
+    out = events.mask_emails(out)
     if mask:
         out = events.mask(out)
 
     def ip_replace(match: re.Match[str]) -> str:
+        before = match.string[max(0, match.start() - 24):match.start()]
+        if re.search(r"(?i)\b(?:build|version)[ :=]+$", before):
+            return match.group(0)
         value = match.group(0).strip("[]")
         try:
             ip = ipaddress.ip_address(value)
@@ -137,13 +217,37 @@ def redact(
         return "<ip>" if ip.is_global else value
 
     out = re.sub(
-        r"(?<![\w:])(?:\[[0-9a-fA-F:]+\]|(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F]*:[0-9a-fA-F:]+)(?![\w:])",
+        r"(?<![\w:])(?:\[[0-9a-fA-F:]+\]|(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F]*:[0-9a-fA-F:]+)(?=:\d+\b|[^\w:]|$)",
         ip_replace,
         out,
     )
     if hostname:
         out = re.sub(rf"(?i)(?<![A-Za-z0-9]){re.escape(hostname)}(?![A-Za-z0-9])", "<host>", out)
     return out
+
+
+def redact_for_share(
+    text: str,
+    *,
+    username: str | None = None,
+    home: str | Path | None = None,
+    hostname: str | None = None,
+    game_log: bool = False,
+    labels: Iterable[str] = (),
+) -> str:
+    """Shared redaction pipeline for copy, save, support report and diagnostic zip (#2506)."""
+    out = redact(
+        text,
+        username=username,
+        home=home,
+        hostname=hostname,
+        mask=False,
+        labels=labels,
+    )
+    out = _PHONE_RE.sub(_replace_phone, events.mask_known(out))
+    from . import gamelogs
+
+    return gamelogs.mask(out) if game_log else gamelogs.mask_accounts(out)
 
 
 def _command(runner: Callable[..., Any], args: list[str], *, timeout: float = 3) -> str:
@@ -251,7 +355,8 @@ def build_report(
     logs = Path(logs_path) if logs_path is not None else paths.logs_dir()
     profiles = Path(profiles_path) if profiles_path is not None else paths.profiles_dir()
     proc = Path(proc_root)
-    name = profile_name or str(config.get("active_profile") or "")
+    # Explicit empty profile_name requests an app-level report without active_profile (#2503).
+    name = str(config.get("active_profile") or "") if profile_name is None else profile_name
     profs = config.get("profiles") if isinstance(config.get("profiles"), dict) else {}
     profile = profs.get(name) if name else None
     session_note = _session_note(profs, profiles)
@@ -383,12 +488,11 @@ def build_report(
         others = 0
     if others:
         lines.append(f"Logs for {others} other game{'s' if others != 1 else ''} (not included).")
-    result = redact(
+    result = redact_for_share(
         "\n".join(lines),
         username=username,
         home=home,
         hostname=hostname,
-        mask=False,
         labels=REPORT_LABELS,
     )
     # A Linux log name is bytes and may be surrogate-escaped in Python: replace those so the

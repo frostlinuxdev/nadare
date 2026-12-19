@@ -19,6 +19,9 @@ import stat
 import tempfile
 from pathlib import Path
 
+# Common unsupported-lock errors. Lease and operation locks have extra fallbacks.
+FLOCK_UNSUPPORTED = frozenset({errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP})
+
 
 def write(
     path: str | os.PathLike[str],
@@ -28,6 +31,7 @@ def write(
     follow_symlink: bool = False,
     sync_dir: bool = False,
     make_parent: bool = False,
+    temp_suffix: str = ".tmp",
 ) -> None:
     """Replace ``path`` with ``data``; on any failure the old file is untouched.
 
@@ -49,7 +53,7 @@ def write(
             mode = target.stat().st_mode & 0o777
         except OSError:
             mode = 0o600
-    fd, temp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    fd, temp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=temp_suffix)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(payload)
@@ -118,6 +122,14 @@ def read_regular_text(
     most ``max_bytes``; with ``whole=True`` a longer file raises ``OSError`` (EFBIG)
     instead, for callers that write the text back (#2360).
     """
+    data = read_regular_bytes(path, max_bytes=max_bytes, whole=whole)
+    return data.decode("utf-8", errors)
+
+
+def read_regular_bytes(
+    path: str | os.PathLike[str], *, max_bytes: int, whole: bool = True
+) -> bytes:
+    """Read a bounded regular file without following links or blocking on a pipe."""
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -136,4 +148,4 @@ def read_regular_text(
         data = handle.read(max_bytes + 1 if whole else max_bytes)
         if whole and len(data) > max_bytes:
             raise OSError(errno.EFBIG, f"larger than {max_bytes} bytes", os.fspath(path))
-        return data.decode("utf-8", errors)
+        return data

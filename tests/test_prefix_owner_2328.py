@@ -9,6 +9,7 @@ shows Wine's refusal says the same.
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import pytest
@@ -36,14 +37,16 @@ def test_a_missing_prefix_is_left_to_the_code_that_creates_it(tmp_path, someone_
     assert prefixguard.foreign_owner(tmp_path / "not-yet") is None
 
 
-def test_a_prefix_of_another_user_is_refused_with_the_fix(tmp_path, someone_else):
+def test_a_prefix_of_another_user_is_refused_with_the_fix(tmp_path, someone_else, monkeypatch):
+    monkeypatch.setattr(prefixguard.fstype, "fs_type", lambda path: "ext4")
     with pytest.raises(BackendError) as info:
         prefixguard.require_owned(tmp_path)
     text = str(info.value)
     assert str(tmp_path) in text
     assert "another user" in text
     assert "sudo chown -R" in text
-    assert "remount" in text
+    assert "Move game" in text and "Another folder" in text
+    assert "remount" not in text
 
 
 def test_protons_pfx_inside_an_owned_folder_is_checked_too(tmp_path, monkeypatch):
@@ -103,7 +106,7 @@ def test_wines_refusal_in_the_output_is_explained(line):
     text = watch.explain("prefix creation failed (exit 1)")
     assert text.startswith("prefix creation failed (exit 1)")
     assert "/mnt/games/X/prefix/pfx" in text
-    assert "another user" in text and "sudo chown -R" in text
+    assert "another user" in text and "Move game" in text
 
 
 def test_ordinary_output_adds_no_ownership_hint():
@@ -138,3 +141,48 @@ def test_czn_make_prefix_again_refuses_before_moving_anything(tmp_path, someone_
     with pytest.raises(BackendError, match="another user"):
         backend.remake_prefix()
     assert moved == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [("ntfs3", "NTFS"), ("ntfs", "NTFS"), ("fuseblk", "NTFS"), ("exfat", "exFAT"), ("vfat", "FAT")],
+)
+def test_a_windows_format_drive_gets_the_mount_fix_not_chown(tmp_path, monkeypatch, kind, name):
+    """On NTFS/exFAT/FAT the mount sets every file's owner, so chown cannot take it back."""
+    monkeypatch.setattr(prefixguard.fstype, "fs_type", lambda path: kind)
+    text = prefixguard.ownership_hint(tmp_path)
+    assert str(tmp_path) in text
+    assert "another user" in text
+    assert name in text
+    assert "sudo chown" not in text
+    assert "uid=" not in text and "fstab" not in text  # no mount settings for players to edit
+    assert "Move game" in text and "folder on a Linux drive" in text  # the game moves whole
+    assert "keep the Wine prefix" not in text
+
+
+@pytest.mark.parametrize("kind", ["ext4", "btrfs", "xfs"])
+def test_a_linux_drive_still_gets_chown(tmp_path, monkeypatch, kind):
+    """On a Linux file system the owner is stored per file, so chown really fixes it."""
+    monkeypatch.setattr(prefixguard.fstype, "fs_type", lambda path: kind)
+    text = prefixguard.ownership_hint(tmp_path)
+    assert "another user" in text and "NTFS" not in text
+    assert f"sudo chown -R \"$(id -u):$(id -g)\" {shlex.quote(str(tmp_path))}" in text
+    assert "Move game" in text
+    assert "remount" not in text
+
+
+@pytest.mark.parametrize("kind", ["ntfs3", "fuseblk", "exfat", "vfat"])
+def test_a_windows_format_drive_never_gets_chown(tmp_path, monkeypatch, kind):
+    monkeypatch.setattr(prefixguard.fstype, "fs_type", lambda path: kind)
+    text = prefixguard.ownership_hint(tmp_path)
+    assert "sudo" not in text and "chown" not in text
+    assert "Move game" in text
+
+
+@pytest.mark.parametrize("kind", [None, "fuse"])
+def test_an_unknown_drive_gets_only_the_move_advice(tmp_path, monkeypatch, kind):
+    """The file-chooser portal shows as plain fuse and hides the real drive: no guess."""
+    monkeypatch.setattr(prefixguard.fstype, "fs_type", lambda path: kind)
+    text = prefixguard.ownership_hint(tmp_path)
+    assert "sudo" not in text and "NTFS" not in text
+    assert "Move game" in text

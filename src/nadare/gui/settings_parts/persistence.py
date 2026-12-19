@@ -20,12 +20,13 @@ from PyQt6.QtWidgets import (
 )
 
 from ...core import artwork as artwork_core
-from ...core import flatpakfs, fstype, gamefolders, graphicsapi, paths, runlog
+from ...core import flatpakfs, gamefolders, graphicsapi, paths, runlog
 from ...core import runners as runners_core
 from ...core.backends import kinds, supports_remake_prefix, supports_remember_me
 from ...core.config import Config, ProfileRemovedElsewhere, as_bool
 from .. import i18n
 from ..library import profile_title
+from ..main_window_parts import tray
 from .options import MultiChoiceEditor
 from .shared import (
     GAME_SUBTITLE,
@@ -54,6 +55,7 @@ class PersistenceMixin:
             "inhibit_sleep": self.inhibit_sleep.isChecked(),
             "notify_when_done": self.notify_when_done.isChecked(),
             "keep_in_tray": self.keep_in_tray.isChecked(),
+            "tray_icon": self.tray_icon.currentData(),
             "sandbox_steam_runtime": self.sandbox_steam_runtime.isChecked(),
             "steam_deck_mode": self.steam_deck_mode.isChecked(),
             "hide_uninstalled": self.hide_uninstalled.isChecked(),
@@ -153,6 +155,9 @@ class PersistenceMixin:
         self.inhibit_sleep.setChecked(bool(config.data.get("inhibit_sleep", True)))
         self.notify_when_done.setChecked(bool(config.data.get("notify_when_done", True)))
         self.keep_in_tray.setChecked(bool(config.data.get("keep_in_tray", False)))
+        tray_choice = tray.tray_icon_choice(config.data.get(tray.TRAY_ICON_KEY))
+        tray_index = self.tray_icon.findData(tray_choice)
+        self.tray_icon.setCurrentIndex(tray_index if tray_index >= 0 else 0)
         self.sandbox_steam_runtime.setChecked(
             bool(as_bool(config.data.get("sandbox_steam_runtime"), False))
         )
@@ -171,8 +176,10 @@ class PersistenceMixin:
         self.subtitle.setText(APP_SUBTITLE if app_only else GAME_SUBTITLE)
         for index in range(self.tabs.count()):
             self.tabs.setTabVisible(index, not app_only or index == self._app_tab)
-        for button in (self.remove_button, self.report_button, self.logs_button):
-            button.setVisible(not app_only)
+        # Keep Open logs and Report a problem reachable without a game (#2503).
+        self.remove_button.setVisible(not app_only)
+        self.report_button.setVisible(True)
+        self.logs_button.setVisible(True)
 
     def load_app_only(self, config: Config) -> None:
         """Show only Nadare's own settings, for when no game is open."""
@@ -186,6 +193,7 @@ class PersistenceMixin:
             self.heading.setText("Nadare settings")
             self._load_app_values(config)
             self.note.setText(f"Saved in {config.path}\nLogs in {paths.logs_dir()}")
+            self.logs_button.setToolTip(str(paths.logs_dir()))
             self._loaded_state = self._form_state()
         finally:
             self._search_end_load()
@@ -215,6 +223,7 @@ class PersistenceMixin:
         settings["check_notices"] = bool(self.check_notices.isChecked())
         settings["notify_when_done"] = bool(self.notify_when_done.isChecked())
         settings["keep_in_tray"] = bool(self.keep_in_tray.isChecked())
+        settings[tray.TRAY_ICON_KEY] = tray.tray_icon_choice(self.tray_icon.currentData())
         settings["sandbox_steam_runtime"] = bool(self.sandbox_steam_runtime.isChecked())
         settings["sidebar_hide_uninstalled"] = bool(self.hide_uninstalled.isChecked())
         if self.default_monitor.currentData():
@@ -262,7 +271,10 @@ class PersistenceMixin:
             if editor is None or not hasattr(editor, "text"):
                 continue
             value = editor.text().strip()
-            if not value or value == str(data.get(key) or "").strip():
+            # An old profile keeps its prefix under the beta alias "wineprefix" (shown in the
+            # prefix box), so an unchanged alias value is not a new choice either.
+            saved = data.get(key) or (data.get("wineprefix") if key == "prefix" else None)
+            if not value or value == str(saved or "").strip():
                 continue
             reason = prefixguard.unsafe_reason(
                 value,
@@ -276,7 +288,7 @@ class PersistenceMixin:
             if out_of_reach:
                 return out_of_reach
             if key in ("prefix", "wineprefix"):
-                no_prefix = fstype.prefix_problem(value)  # FAT/exFAT, no links (#2006)
+                no_prefix = prefixguard.destination_problem(value)
                 if no_prefix:
                     return no_prefix
         return ""

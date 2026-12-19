@@ -268,9 +268,23 @@ def _b64_blob(match: re.Match[str]) -> str:
     return "<redacted>" if _random_looking(body) else match[0]
 
 
+_PLAYER_NAME = re.compile(r'(?i)(\bname\s*=\s*)(?:"[^"\n]*"|[^\s,]+)')
+
+
+def mask_accounts(text: str) -> str:
+    """Mask account fields in mixed launcher and game output, preserving hashes."""
+    def clean(line: str) -> str:
+        if not _ACCOUNT_VALUE.search(line):
+            return line
+        line = _ACCOUNT_VALUE.sub(lambda m: f"{m.group(1)}<redacted>", line)
+        return _PLAYER_NAME.sub(lambda m: f"{m.group(1)}<redacted>", line)
+
+    return "\n".join(clean(line) for line in text.split("\n"))
+
+
 def mask(text: str) -> str:
     """Hide account names and ids, JSON web tokens and session blobs in a game's own log."""
-    out = _ACCOUNT_VALUE.sub(lambda m: f"{m.group(1)}<redacted>", text)
+    out = mask_accounts(text)
     out = _JWT.sub("<redacted>", out)
     out = _HEX_BLOB.sub(_hex_blob, out)
     return _B64_BLOB.sub(_b64_blob, out)
@@ -285,6 +299,7 @@ _NAME_ID = re.compile(
 
 def mask_name(name: str) -> str:
     """Hide an account id or a session blob in a game log's path inside the zip (#2157)."""
+    name = re.sub(r"(^|^game:|[\\/])\d{5,}(?=[\\/])", r"\1<id>", name)
     return mask(_NAME_ID.sub(lambda m: f"{m.group(1)}<id>", name)).replace("<redacted>", "<id>")
 
 

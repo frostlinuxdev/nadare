@@ -316,6 +316,8 @@ def format_observed(
     source: str | None = None,
 ) -> str:
     """Format the run log line pairing the chosen and observed Graphics API (#2284)."""
+    if source == "maps":
+        source = "maps, guess from loaded modules"
     if observed and source:
         return f"graphics_api: chosen {chosen}, observed {observed} ({source})"
     if observed:
@@ -344,3 +346,53 @@ __all__ = [
     "parse_unreal_log",
     "removed_note",
 ]
+
+
+class LaunchEvidence:
+    """Only explicit choices with evidence from this run can trigger a notice (#2284)."""
+
+    def __init__(self, profile):
+        from . import launchargs
+        from .config import profile_value
+
+        kind = profile.get("backend", "")
+        value = profile_value(profile, "graphics_api")
+        args = launchargs.parse(profile_value(profile, "launch_args"))
+        self.choice = value if (
+            value != AUTOMATIC and flags(kind, value) and not override_choice(kind, args)
+        ) else None
+        self.frame = self.logged = None
+        self.window = self.fatal = self.crashed = False
+
+    def feed(self, event):
+        if not self.choice:
+            return
+        if event.kind == "window_seen":
+            self.window = True
+        if event.kind != "log":
+            return
+        from .launch_window import is_first_frame
+
+        line = event.message
+        if event.data.get("api_source") == "game log":
+            self.logged = event.data.get("observed_api")
+        if not self.frame and is_first_frame(line):
+            self.frame = "dx11" if "Presenter:" in line else "dx12"
+        lower = line.lower()
+        if any(word in lower for word in (
+            "vk_error_device_lost", "dxgi_error_device_removed", "dxgi_error_device_hung",
+            "failed to create vulkan device", "vkcreatedevice failed",
+        )):
+            self.fatal = True
+        if "unhandled exception:" in lower or "fatal error!" in lower:
+            self.crashed = True
+
+    def notice(self, code, stopped):
+        if not self.choice or stopped:
+            return ""
+        if code and (self.fatal or (self.crashed and not self.frame and not self.window)):
+            return f"The game failed to start with {self.choice}."
+        observed = self.logged or self.frame
+        if observed and observed != self.choice and (self.logged or self.choice != "vulkan"):
+            return f"The game fell back to {observed} instead of {self.choice}."
+        return ""

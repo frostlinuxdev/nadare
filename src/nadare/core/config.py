@@ -10,7 +10,6 @@ newer Nadare can add fields without clobbering them.
 from __future__ import annotations
 
 import copy
-import errno
 import fcntl
 import json
 import logging
@@ -30,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from . import atomicfile, legacywine, paths
+from .atomicfile import sync_folder as _sync_dir
 
 log = logging.getLogger(__name__)
 
@@ -139,6 +139,7 @@ TOP_DEFAULTS: dict[str, Any] = {
     "inhibit_sleep": True,  # keep the screen awake and prevent sleep while a game runs
     "notify_when_done": True,  # a desktop notice when an install, update or repair ends
     "keep_in_tray": False,  # closing the window hides Nadare in the tray (#2256)
+    "tray_icon": "colour",  # tray icon: colour (default), light or dark (#2463)
     "sandbox_steam_runtime": False,  # Flatpak Sandbox: run Proton in the Steam Runtime (#2395)
     "steam_deck_mode": True,  # on a Steam Deck only: GE-Proton + native Wayland by default
     "dismissed_update": "",  # release version whose banner the user closed
@@ -157,7 +158,7 @@ TOP_DEFAULTS: dict[str, Any] = {
 #: absent when the file never had them (following the default is not a choice).
 OPTIONAL_TOP_KEYS: frozenset[str] = frozenset(
     {"download_speed_limit", "check_holds", "inhibit_sleep", "steam_deck_mode", "keep_in_tray",
-     "sandbox_steam_runtime"}
+     "tray_icon", "sandbox_steam_runtime"}
 )
 
 #: The copy a save replaced, kept beside the config while it still listed games (#2015).
@@ -815,7 +816,7 @@ class Config:
                 # Some filesystems (and network home directories) do not
                 # implement flock. The write itself is still atomic; only the
                 # read-merge-write serialisation is lost, so carry on.
-                if exc.errno not in (errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP):
+                if exc.errno not in atomicfile.FLOCK_UNSUPPORTED:
                     raise
                 log.warning("file locking is unsupported on %s: %s", lock_path, exc)
             yield
@@ -1183,7 +1184,10 @@ class Config:
     def add_profile(self, name: str, **values: Any) -> dict[str, Any]:
         if not valid_profile_name(name):
             raise ValueError(f"invalid profile name: {name!r}")
+        from . import libraries
+
         prof = _new_profile(values)
+        libraries.reclaim_matching_trees(self, name, prof)
         if not prof.get("added_at"):
             prof["added_at"] = _now_stamp()
         self.profiles[name] = prof
@@ -1225,17 +1229,3 @@ class Config:
         with self.locked():
             prof["favourite"] = bool(favourite)
         return True
-
-
-def _sync_dir(path: Path) -> None:
-    """Best-effort ``fsync`` of a directory so a rename survives a power loss."""
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)

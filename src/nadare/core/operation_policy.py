@@ -12,7 +12,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import diskspace, execmount, process, vcredist
+from . import diskspace, execmount, pairedstorage, process, vcredist
 from .backends import BackendError
 
 
@@ -213,7 +213,9 @@ def operation_lock(operation: str, name: str):
         yield
 
 
-def reserve_install_space(backend: object, name: str) -> diskspace.Reservation | None:
+def reserve_install_space(
+    backend: object, name: str
+) -> diskspace.Reservation | diskspace.MultiReservation | None:
     """Promise the missing install bytes; an unknown folder retains the old best effort rule."""
     execmount.guard_install(backend)  # games cannot run from a noexec drive (#1861)
     size = diskspace.install_estimate(backend)
@@ -225,6 +227,21 @@ def reserve_install_space(backend: object, name: str) -> diskspace.Reservation |
     except Exception:  # noqa: BLE001 - a failed size estimate must not block an install
         return None
     needed = max(0, size - diskspace.tree_bytes(path))
+    profile = getattr(getattr(backend, "ctx", None), "profile", None)
+    prefix_fn = getattr(backend, "prefix", None)
+    if isinstance(profile, dict) and pairedstorage.is_paired(profile) and callable(prefix_fn):
+        try:
+            prefix_path = Path(prefix_fn())
+        except Exception:  # noqa: BLE001
+            return diskspace.reserve(path, needed, owner=name)
+        prefix_needed = (
+            0
+            if (prefix_path / "drive_c").is_dir()
+            else max(0, diskspace.PREFIX_SPACE_HINT - diskspace.tree_bytes(prefix_path))
+        )
+        return diskspace.reserve_paired(
+            path, needed, prefix_path, prefix_needed, owner=name
+        )
     return diskspace.reserve(path, needed, owner=name)
 
 

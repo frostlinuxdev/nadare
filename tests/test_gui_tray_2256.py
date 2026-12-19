@@ -22,7 +22,7 @@ except Exception:  # noqa: BLE001
     pytest.skip("PyQt6 is not importable in this interpreter", allow_module_level=True)
 
 from nadare.core.config import TOP_DEFAULTS, Config
-from nadare.gui import notify
+from nadare.gui import notify, theme
 from nadare.gui.main_window import MainWindow
 from nadare.gui.main_window_parts import tray
 
@@ -404,6 +404,7 @@ def test_the_setting_is_greyed_out_without_a_tray(tmp_path, qapp, no_tray):
     try:
         window.open_settings()
         assert not window.settings.keep_in_tray.isEnabled()
+        assert not window.settings.tray_icon.isEnabled()
     finally:
         _teardown(window, qapp)
 
@@ -411,3 +412,103 @@ def test_the_setting_is_greyed_out_without_a_tray(tmp_path, qapp, no_tray):
 def test_the_flatpak_may_reach_the_tray():
     manifest = yaml.safe_load(MANIFEST.read_text())
     assert "--talk-name=org.kde.StatusNotifierWatcher" in manifest["finish-args"]
+
+
+# ---- the tray icon colour choice --------------------------------------------------------------
+def _assert_monochrome(icon, rgb: tuple[int, int, int], size: int) -> None:
+    """The snowflake alone in ``rgb``: the blue tile behind it is left out (#2281).
+
+    Tinting the whole mark made a plain white or black square, since the tile is opaque.
+    """
+    image = icon.pixmap(size, size).toImage()
+    assert image.width() == size and image.height() == size
+    visible = 0
+    for y in range(image.height()):
+        for x in range(image.width()):
+            pixel = image.pixelColor(x, y)
+            if pixel.alpha() == 0:
+                continue
+            visible += 1
+            assert (pixel.red(), pixel.green(), pixel.blue()) == rgb
+    centre = image.pixelColor(size // 2, size // 2)
+    assert centre.alpha() > 200  # the hub of the snowflake (edges are anti-aliased)
+    # Inside the tile but between the arms: the tile corner and the gap left of the hub.
+    for x, y in ((size * 0.12, size * 0.12), (size * 0.1, size * 0.5)):
+        assert image.pixelColor(int(x), int(y)).alpha() == 0, (size, x, y)
+    assert 0 < visible < size * size * 0.5
+
+
+def _assert_colour_icon(icon, size: int = 32) -> None:
+    image = icon.pixmap(size, size).toImage()
+    expected = theme.app_icon().pixmap(size, size).toImage()
+    assert image == expected
+
+
+def test_a_monochrome_tray_icon_is_the_snowflake_in_one_colour(qapp):
+    for mode, rgb in (("light", (255, 255, 255)), ("dark", (0, 0, 0))):
+        icon = theme.monochrome_icon(mode)
+        assert not icon.isNull()
+        assert sorted(size.width() for size in icon.availableSizes()) == [
+            16, 22, 24, 32, 48, 64
+        ]
+        for size in (16, 22, 24, 32, 48, 64):
+            _assert_monochrome(icon, rgb, size)
+
+
+@pytest.mark.parametrize(
+    ("stored", "rgb"),
+    [("light", (255, 255, 255)), ("dark", (0, 0, 0))],
+)
+def test_the_tray_uses_the_stored_icon_choice_at_start(tmp_path, qapp, with_tray, stored, rgb):
+    window = _window(tmp_path, qapp, tray_icon=stored)
+    try:
+        _assert_monochrome(window._tray.icon, rgb, 32)
+        _assert_colour_icon(window.windowIcon())
+    finally:
+        _teardown(window, qapp)
+
+
+def test_changing_the_tray_icon_setting_updates_the_running_tray_at_once(
+    tmp_path, qapp, with_tray
+):
+    window = _window(tmp_path, qapp)
+    try:
+        _assert_colour_icon(window._tray.icon)
+        window.open_settings()
+        page = window.settings
+        assert [
+            page.tray_icon.itemData(i) for i in range(page.tray_icon.count())
+        ] == ["colour", "light", "dark"]
+        assert [
+            page.tray_icon.itemText(i) for i in range(page.tray_icon.count())
+        ] == ["Colour", "Monochrome light", "Monochrome dark"]
+        assert page.tray_icon.currentData() == "colour"
+        page.tray_icon.setCurrentIndex(page.tray_icon.findData("light"))
+        page.save()
+        assert window.config.data["tray_icon"] == "light"
+        assert Config.load(tmp_path / "config.json").data["tray_icon"] == "light"
+        _assert_monochrome(window._tray.icon, (255, 255, 255), 32)
+        _assert_colour_icon(window.windowIcon())
+        window.open_settings()
+        assert window.settings.tray_icon.currentData() == "light"
+        window.settings.tray_icon.setCurrentIndex(window.settings.tray_icon.findData("dark"))
+        window.settings.save()
+        assert window.config.data["tray_icon"] == "dark"
+        _assert_monochrome(window._tray.icon, (0, 0, 0), 32)
+    finally:
+        _teardown(window, qapp)
+
+
+@pytest.mark.parametrize("stored", [None, "purple", ""])
+def test_missing_or_unknown_tray_icon_choice_falls_back_to_colour(
+    tmp_path, qapp, with_tray, stored
+):
+    settings = {} if stored is None else {"tray_icon": stored}
+    assert tray.tray_icon_choice(stored) == "colour"
+    window = _window(tmp_path, qapp, **settings)
+    try:
+        _assert_colour_icon(window._tray.icon)
+        window.open_settings()
+        assert window.settings.tray_icon.currentData() == "colour"
+    finally:
+        _teardown(window, qapp)

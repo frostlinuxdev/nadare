@@ -275,6 +275,23 @@ def test_change_location_with_files_in_the_folder_uses_move(rig, qapp, monkeypat
     assert moved == ["bd2"]
 
 
+def test_change_location_cannot_replan_a_missing_recorded_game(rig, qapp, monkeypatch):
+    game = rig.tmp / "unplugged" / "Nadare" / "Brown Dust 2"
+    _catalog(rig, game)
+    profile = rig.config.profiles["bd2"]
+    profile["installed_paths"] = {k: profile[k] for k in ("install_dir", "prefix")}
+    rig.config.save()
+    library = rig.tmp / "other"
+    library.mkdir()
+    monkeypatch.setattr(SettingsPage, "_choose_library", lambda *args: str(library))
+    _load(rig, qapp)
+    rig.page.change_location_button.click()
+    _settle(qapp)
+    assert any("Folder missing" in text for text in rig.shown)
+    assert _saved(rig)["install_dir"] == str(game / "install")
+    assert not list(library.iterdir()) and not game.exists()
+
+
 def test_cancelling_change_location_changes_nothing(rig, qapp, monkeypatch):
     _catalog(rig, rig.tmp / "gone" / "Nadare" / "Brown Dust 2")
     before = json.dumps(_saved(rig), sort_keys=True)

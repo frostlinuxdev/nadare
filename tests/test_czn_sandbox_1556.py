@@ -236,13 +236,38 @@ def test_prefix_command_tells_proton_the_command_runs_in_the_sandbox(tmp_path, m
     assert seen["sandboxed"] is False
 
 
-def test_sandboxed_play_requires_repair_instead_of_starting_a_host_installer(
-    tmp_path, has_bwrap, monkeypatch
-):
+def test_sandboxed_play_repairs_missing_runtime(tmp_path, has_bwrap, monkeypatch):
     backend = _backend(tmp_path, secure_mode=True)
+    checks = iter([False, True])
+    monkeypatch.setattr(vcredist, "installed", lambda prefix: next(checks, True))
+    seen = _launch(backend, monkeypatch)
+    assert seen["installer_calls"] == [True]
+    assert Path(seen["cmd"][0]).name == "bwrap"
+
+
+def test_sandboxed_play_reports_failed_runtime_repair(tmp_path, has_bwrap, monkeypatch):
+    backend = _backend(tmp_path, secure_mode=True)
+    events = []
+    backend.ctx.emit = events.append
     monkeypatch.setattr(vcredist, "installed", lambda prefix: False)
     with pytest.raises(BackendError, match="Repair files"):
         _launch(backend, monkeypatch)
+    assert any(e.kind == "step" and "Visual C++" in e.message for e in events)
+
+
+def test_repair_files_also_repairs_missing_runtime(tmp_path, monkeypatch):
+    backend = _backend(tmp_path, secure_mode=True)
+    _install_game(backend.prefix())
+    _webview2_ready(backend.prefix())
+    monkeypatch.setattr(backend, "_running", lambda: False)
+    monkeypatch.setattr(backend, "_stub", lambda: Path(__file__))
+    monkeypatch.setattr(backend, "update", lambda full: None)
+    monkeypatch.setattr(backend, "_differing_files", lambda: [])
+    repairs = []
+    monkeypatch.setattr(backend, "_vcredist_installed", lambda: bool(repairs))
+    monkeypatch.setattr(backend, "_ensure_vcredist", lambda: repairs.append(True))
+    backend.repair()
+    assert repairs == [True]
 
 
 def test_mangohud_keeps_a_home_installed_umu_visible(tmp_path, has_bwrap, monkeypatch):
@@ -464,3 +489,10 @@ def test_stop_ends_sandboxed_wine_helpers_outside_the_game_bin(tmp_path, monkeyp
     finally:
         _end(proc)
         proc.stdout.close()
+
+
+def test_czn_prefix_wraps_the_sandbox(tmp_path, has_bwrap, monkeypatch):
+    backend = _backend(tmp_path, secure_mode=True, launch_prefix="gamemoderun")
+    seen = _launch(backend, monkeypatch)
+    assert seen["cmd"][0] == "gamemoderun"
+    assert Path(seen["cmd"][1]).name == "bwrap"

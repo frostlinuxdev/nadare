@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import paths, steamfix
+from . import paths, steamfix, steamstore
 from .config import as_bool
 
 log = logging.getLogger(__name__)
@@ -80,8 +80,8 @@ def _setting(profile: Mapping[str, Any], key: str) -> Any:
 
 
 def _steam_needs_webview2(profile: Mapping[str, Any]) -> bool:
-    app_id = _setting(profile, "app_id")
-    row = steamfix.fix_for(str(app_id)) if app_id not in (None, "") else None
+    app_id = steamstore.app_id_of_profile(profile)
+    row = steamfix.fix_for(app_id) if app_id else None
     return row is not None and steamfix.KEY_WEBVIEW2 in row.needs
 
 

@@ -125,7 +125,7 @@ def zip_with_lastdiff(diff: bytes) -> bytes:
 def test_the_patch_list_of_the_zip_is_planned_per_object():
     plan = nte.resolve(FakeFetch(routes()))
     rows = plan.extra[lastdiff.EXTRA_KEY]
-    assert len(rows) == 36
+    assert len(rows) == 270
     assert all(row.path in {x.path for x in plan.files} for row in rows)
     assert all(row.patch.url.startswith(RES + "/Res/") for row in rows)
 
@@ -470,3 +470,49 @@ def test_a_config_naming_too_many_cdns_is_refused():
     urls = [f"https://ntecdn{n}.perfectworld.com/clientRes" for n in range(1, 6)]
     with pytest.raises(dd.DirectError, match="too many"):
         nte.resolve(FakeFetch({nte.ENTRY_CONFIG_URL: entry_cfg(urls)}))
+
+
+def test_voice_tags_include_files_and_slices():
+    body = nte.decode_container(container(), "3000001")
+    base = nte.plan_from_xml(body, RES, "9")
+    assert nte.plan_from_xml(body, RES, "9", tags="none") == base
+    full = nte.plan_from_xml(body, RES, "9", tags="all")
+    voices = [f for f in full.files if "TagPatchPaks" in f.path]
+    assert len(voices) == 12
+    first = next(f for f in voices if f.path.endswith("pakchunk104-Windows.pak"))
+    assert first.size == 898281038
+    assert first.url == RES + "/Res/1/15eef22300daf3d139d6bd6c7946125a.898281038"
+    assert len(full.archives) == len(base.archives) + 4
+    assert dd.plan_size(full).install > dd.plan_size(base).install + sum(f.size for f in voices)
+
+
+def test_voice_tag_ignored_paths():
+    tag = xml("skip", "also-skip").split("\n", 1)[1].replace(
+        "</ResList>", '<Ignored><Item name="skip"/><Item name="also-skip"/></Ignored></ResList>'
+    )
+    body = xml().replace("</ResList>", f"<BaseVersion>{tag}</BaseVersion></ResList>")
+    assert nte.plan_from_xml(body, RES, "9", tags="all") == nte.plan_from_xml(xml(), RES, "9")
+
+
+def test_existing_nte_verify_finds_missing_voices(tmp_path, monkeypatch):
+    from _backend_helpers import make_context
+
+    from nadare.backends.direct import NteDirectBackend
+
+    monkeypatch.setattr(nte, "default_fetch", FakeFetch(routes()))
+    ctx = make_context(tmp_path, "direct-nte", {})
+    backend = NteDirectBackend(ctx)
+    backend._write_version_file("1.4.9", "nte")
+    assert any("TagPatchPaks" in f.path for f in backend._missing_entries())
+    ctx.profile["nte_voice_packs"] = "none"
+    assert not any("TagPatchPaks" in f.path for f in backend._missing_entries())
+
+
+def test_one_voice_tag_takes_only_its_own_files():
+    body = nte.decode_container(container(), "3000001")
+    base = nte.plan_from_xml(body, RES, "9")
+    english = nte.plan_from_xml(body, RES, "9", tags=("pakchunk103",))
+    voices = [f.path for f in english.files if "TagPatchPaks" in f.path]
+    assert len(voices) == 3 and all("pakchunk103" in path for path in voices)
+    assert len(english.archives) == len(base.archives) + 1
+    assert nte.plan_from_xml(body, RES, "9", tags=()) == base

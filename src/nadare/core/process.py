@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import launchenv, location, paths
+from . import atomicfile, launchenv, location, paths
 from .config import profile_value
 from .events import Cancel, Emitter, Event, emitter, mask
 
@@ -231,7 +231,10 @@ def apply_extra_env(
     """Merge ``extra`` into ``env``; a ``reserved`` variable keeps its value.
 
     A conflicting reserved value is ignored with a warning instead of silently
-    redirecting the launch.
+    redirecting the launch. ``WINEDLLOVERRIDES`` is merged rather than replaced: a
+    game's own setup names one or two DLLs, and the renderer's overrides set
+    earlier in ``env`` must survive for the other DLLs. An empty value still
+    replaces (it asks for no overrides at all).
     """
     for key, value in (extra or {}).items():
         key, value = str(key), str(value)
@@ -242,6 +245,11 @@ def apply_extra_env(
         # The Vulkan loader checks presence, so "0" must remove the switch entirely.
         if key == "DISABLE_LSFGVK" and value in ("0", ""):
             env.pop(key, None)
+        elif key == "WINEDLLOVERRIDES" and value.strip():
+            # Imported here: nativedll pulls in download, which reaches back to process.
+            from . import nativedll  # noqa: PLC0415 - avoid an import cycle
+
+            env[key] = nativedll.merge_player_winedlloverrides(env.get(key, ""), value)
         else:
             env[key] = value
     return env
@@ -572,6 +580,31 @@ def _pid_starttime(pid: int, root: Path = Path("/proc")) -> str | None:
         return None
 
 
+def pid_alive(pid: int, root: Path = Path("/proc")) -> bool:
+    """True when ``pid`` names a running process here, not a zombie.
+
+    ``os.kill(pid, 0)`` still succeeds for a zombie: in a container without an init that
+    reaps orphans, a killed process stays state ``Z`` forever. The process state in
+    ``/proc/<pid>/stat`` tells the two apart.
+    """
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass  # exists, another user's process
+    except (OSError, OverflowError):
+        return False
+    try:
+        data = (root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+        state = data.rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return True
+    return state != "Z"
+
+
 def process_age_seconds(pid: int, root: Path = Path("/proc")) -> float | None:
     """How long ``pid`` has been running, in seconds, or ``None`` when it cannot be read."""
     ticks = _pid_starttime(pid, root)
@@ -594,9 +627,7 @@ def terminate(pid: int, *, grace: float = GRACE_SECONDS) -> bool:
         return False
     deadline = time.monotonic() + grace
     while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not pid_alive(pid):
             return False
         time.sleep(0.1)
     # Revalidate identity before escalating: if the process exited and the PID
@@ -700,7 +731,9 @@ def run(
         finally:
             line_q.put(None)
 
-    reader = threading.Thread(target=_reader, name="nadare-run-reader", daemon=True)
+    from . import runlog as _runlog
+
+    reader = _runlog.spawn_thread(_reader, name="nadare-run-reader", daemon=True)
     reader.start()
 
     def _drain() -> None:
@@ -937,12 +970,7 @@ def which(name: str, *, env: Mapping[str, str] | None = None) -> str | None:
 # per-profile lock
 # ---------------------------------------------------------------------------
 #: ``flock`` errno values meaning the filesystem cannot lock at all, rather than "held".
-_FLOCK_UNAVAILABLE = (
-    errno.ENOLCK,
-    getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
-    errno.EOPNOTSUPP,
-    errno.EINVAL,
-)
+_FLOCK_UNAVAILABLE = atomicfile.FLOCK_UNSUPPORTED | {errno.EINVAL}
 
 
 def flock_unavailable(exc: OSError) -> bool:

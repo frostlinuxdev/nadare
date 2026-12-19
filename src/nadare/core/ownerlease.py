@@ -22,12 +22,14 @@ import stat
 import time
 from pathlib import Path
 
+from . import atomicfile, process
+
 log = logging.getLogger(__name__)
 
 #: The marker file inside the owned folder: ``"<pid> lease"`` when a lease is held.
 MARKER = ".nadare-owner-pid"
 _TAG = "lease"
-_NO_LOCKS = {errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL}
+_NO_LOCKS = atomicfile.FLOCK_UNSUPPORTED | {errno.ENOSYS, errno.EINVAL}
 
 
 class LeaseHeld(OSError):
@@ -74,16 +76,6 @@ def take(directory: Path) -> Lease:
     return Lease(fd)
 
 
-def _alive_here(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True
-    except (OSError, OverflowError):
-        return False
-    return True
-
-
 def _age(directory: Path, marker_mtime: float | None, now: float) -> float:
     newest = marker_mtime or 0.0
     try:
@@ -124,7 +116,7 @@ def may_remove(directory: Path, *, unknown_min_age: float, now: float | None = N
                     return False
             else:
                 return True  # the lease was let go: its owner is gone
-        if pid and _alive_here(pid):
+        if pid and process.pid_alive(pid):
             return False
         # A bare PID (older versions) or no locks here: only age can tell.
         return _age(directory, info.st_mtime, now) >= unknown_min_age

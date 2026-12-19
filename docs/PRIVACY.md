@@ -2,8 +2,9 @@
 
 ## The short version
 
-- **No telemetry, no analytics, no crash reporting.** Nothing about you goes to the Nadare project. Every request carries your IP address and a User-Agent that names Nadare and its version; that is all.
-- **At start, and at most every 6 hours,** Nadare asks the project host for an update check, the notices feed and a signed held-games list. With the update check on, it may also download a newer recommended runner from GitHub.
+- **No telemetry, no analytics, no crash reporting.** Nothing about you goes to the Nadare project. Servers see your IP address. Only `nadare.app` and its subdomains receive a User-Agent that names Nadare and its version.
+- **At start, and at most every 6 hours,** Nadare asks the project host for an update check and a signed held-games list. It checks notices at startup and about every 15 minutes even in the tray, reusing cache validators and waiting an hour after failure. With the update check on, it may also download a newer recommended runner from GitHub.
+- **Game version checks** from the library, a game page or Play can refresh after 15 minutes when update checks are enabled.
 - **Opening a game page** fetches that game's public news and art from its publisher, when it has any. These requests are not affected by the update-check setting. News is cached for 15 minutes.
 - **Everything else waits for you:** install, update, sign in, or an optional patch.
 - **Your files stay on your machine.** Nadare collects no passwords, and tokens are never written in plain text.
@@ -14,7 +15,8 @@ Turn them off in *Settings → Nadare (all games)*: *Check for launcher and game
 
 | You... | Nadare contacts | What goes there |
 |---|---|---|
-| start Nadare, or open a direct-download game's page | the project host (its release page and index), at most every 6 hours | latest-release metadata, the notices and held-games files, published file lists and installer hashes, the curated cover list. Nothing beyond the IP address and User-Agent every request carries. |
+| start Nadare | the project host (its release page and index), normally at most every 6 hours except notices at startup and about every 15 minutes | latest-release metadata, notices, held-games files, installer hashes and the curated cover list. |
+| check game versions | the project index or the game's publisher | requests for published file lists or version information. Library, game page and Play checks can refresh after 15 minutes. Other checks normally reuse results for 6 hours. |
 | open a game page | that game's publisher (list below) | its public news or art, when it has any; the game's title or Steam app id. |
 | install osu! | GitHub (`api.github.com`, `github.com` and its download hosts) | a request for the release list of `ppy/osu`, then the `osu.AppImage` it names. osu! then updates itself and talks to its own servers. |
 | install or update a game | the publisher (below), plus Microsoft when needed: `go.microsoft.com` (WebView2) and `aka.ms` (Visual C++ 2015-2022 x64) | the game files, or the one component put into the game's prefix. |

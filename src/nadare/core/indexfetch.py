@@ -42,6 +42,15 @@ class IndexResult:
     source: str
 
 
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate field")
+        result[key] = value
+    return result
+
+
 def _check_rel(rel: str) -> str:
     parts = rel.split("/")
     if not rel or rel.startswith("/") or any(p in ("", "..") for p in parts):
@@ -76,7 +85,9 @@ def looks_like_pins_doc(data: Any) -> bool:
     )
 
 
-def open_bytes(url: str, timeout: int = 10, max_bytes: int = 65536) -> bytes:
+def open_bytes(url: str, timeout: int = 10, max_bytes: int = 65536, *,
+               headers: dict[str, str] | None = None,
+               response_headers: dict[str, str] | None = None) -> bytes:
     """Fetch a small document through the hardened opener.
 
     Redirects must stay https and on the same host as ``url`` (no downgrade, no
@@ -88,7 +99,12 @@ def open_bytes(url: str, timeout: int = 10, max_bytes: int = 65536) -> bytes:
         hop = urlparse(target)
         return hop.scheme == "https" and (hop.hostname or "").lower() == origin
 
-    with download.http_open(url, timeout=timeout, redirect_allowed=_hop_ok) as response:
+    extra = {"headers": headers} if headers else {}
+    with download.http_open(url, timeout=timeout, redirect_allowed=_hop_ok, **extra) as response:
+        if response_headers is not None:
+            response_headers.update(
+                (key.lower(), value) for key, value in getattr(response, "headers", {}).items()
+            )
         data = response.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise download.DownloadError(f"index document too large (over {max_bytes} bytes) for {url}")
@@ -212,6 +228,7 @@ def read_cached(rel: str, *, validate: Callable[[Any], Any] | None = None) -> An
 
 
 __all__ = [
+    "unique_fields",
     "IndexResult",
     "IndexUnavailable",
     "MAX_CACHE_AGE_SECONDS",

@@ -725,3 +725,41 @@ def test_update_without_a_launcher_patch_syncs_as_before(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "_sync_direct", lambda: seen.append("sync") or {})
     backend.update()
     assert seen == ["sync"]
+
+
+@pytest.mark.parametrize("operation", ["update", "repair"])
+def test_launcher_adoption_inside_operation(tmp_path, monkeypatch, operation):
+    from nadare.core import process
+
+    backend, _ = _backend(tmp_path, latest=NEW)
+    sl.config_path(backend.prefix()).write_bytes(AFTER_LAUNCHER_UPDATE)
+    seen = []
+    monkeypatch.setattr(direct.DirectBackend, operation,
+                        lambda self: seen.append(self._read_version_file()["version"]))
+    lock = process.OperationLock(backend.ctx.name)
+    lock.acquire()
+    try:
+        getattr(backend, operation)()
+    finally:
+        lock.release()
+    assert seen == ([] if operation == "update" else [NEW])
+    assert backend._read_version_file()["version"] == NEW
+
+
+def test_version_only_skips_launcher_adoption(tmp_path):
+    backend, _ = _backend(tmp_path, latest=NEW)
+    sl.config_path(backend.prefix()).write_bytes(AFTER_LAUNCHER_UPDATE)
+    backend.ctx.version_only = True
+    backend.refresh_published_version()
+    assert backend._read_version_file()["version"] == OLD
+
+
+def test_launcher_adoption_survives_cache_failure(tmp_path, monkeypatch):
+    backend, _ = _backend(tmp_path, latest=OLD)
+    sl.config_path(backend.prefix()).write_bytes(AFTER_LAUNCHER_UPDATE)
+
+    def fail(version):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(backend, "_move_latest_forward", fail)
+    assert backend._adopt_after_launcher_exit() == NEW

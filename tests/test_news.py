@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from nadare.core import news
+from nadare.core import download, news
 
 #: A valid 1x1 PNG; artwork now refuses a body Qt cannot decode.
 PNG_1PX = bytes.fromhex(
@@ -87,7 +87,7 @@ def test_http_get_json_returns_payload(fake: FakeRequests) -> None:
     assert url == "https://api.example/x"
     assert kwargs["allow_redirects"] is False
     assert kwargs["headers"]["Accept"] == "application/json"
-    assert kwargs["headers"]["User-Agent"].startswith("Nadare/")
+    assert kwargs["headers"]["User-Agent"] == "HTTPClient"
 
 
 def test_http_get_json_rejects_bad_status(fake: FakeRequests) -> None:
@@ -538,9 +538,10 @@ class PostingRequests(FakeRequests):
 
 
 def test_http_get_text_returns_the_decoded_body(fake: FakeRequests) -> None:
-    fake.routes["https://x.example/a"] = FakeResponse(content="héllo".encode())
-    assert news.http_get_text("https://x.example/a") == "héllo"
+    fake.routes["https://index.nadare.app/a"] = FakeResponse(content="héllo".encode())
+    assert news.http_get_text("https://index.nadare.app/a") == "héllo"
     assert fake.calls[0][1]["allow_redirects"] is False
+    assert fake.calls[0][1]["headers"]["User-Agent"] == download.USER_AGENT
 
 
 def test_http_get_text_rejects_bad_status_and_oversize(fake: FakeRequests) -> None:
@@ -558,7 +559,8 @@ def test_http_post_json_sends_the_body_and_returns_the_payload(monkeypatch) -> N
     assert out == {"code": 0}
     url, kwargs = requests.calls[0]
     assert kwargs["allow_redirects"] is False
-    assert kwargs["headers"]["X-A"] == "1" and kwargs["headers"]["User-Agent"].startswith("Nadare/")
+    assert kwargs["headers"]["X-A"] == "1"
+    assert kwargs["headers"]["User-Agent"] == "HTTPClient"
     assert json.loads(kwargs["data"]) == {"get_num": 3}
 
 
@@ -641,3 +643,13 @@ def test_news_card_empty_summary_and_url_has_empty_tooltip_2268():
     assert (QApplication.instance() or QApplication([])) is not None
     card = NewsCard({"title": "T", "summary": "", "url": ""})
     assert card.toolTip() == ""
+
+
+def test_news_cache_replace_failure_cleans_temporary_file(monkeypatch):
+    def fail(*args):
+        raise OSError("disk full")
+
+    path = news.cache_path("failed")
+    monkeypatch.setattr(news.os, "replace", fail)
+    news.write_cache("failed", news.NewsResult(items=[]))
+    assert not list(path.parent.iterdir())

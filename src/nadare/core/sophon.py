@@ -25,7 +25,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import CancelledError as FutureCancelled
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,7 @@ from . import atomicfile, diskspace, paths
 from . import download as download_module
 from .download import DownloadError
 from .events import Cancel, Cancelled, Emitter, Event, emitter
+from .runlog import ContextThreadPoolExecutor as ThreadPoolExecutor
 
 log = logging.getLogger(__name__)
 
@@ -844,22 +845,33 @@ def _fetch_bytes(
     for attempt in range(_ATTEMPTS):
         if cancel is not None:
             cancel.raise_if_cancelled()
-        if attempt:
-            time.sleep(min(0.5 * 2**attempt, 8.0))
         try:
-            with pool.open(url) as resp:
+            with pool.open(url, cancel=cancel) as resp:
                 if isinstance(resp, download_module.transfer.Response):
                     resp.cancel = cancel
                 if resp.status != 200:
-                    raise SophonError(f"HTTP {resp.status} for {url}")
+                    raise download_module.HTTPStatusError(
+                        f"HTTP {resp.status} for {url}",
+                        status=resp.status,
+                        retry_after=download_module.parse_retry_after(resp.headers.get("Retry-After")),
+                        url=url,
+                    )
                 body = resp.read(limit + 1)
             if len(body) > limit:
                 raise SophonError(f"response too large for {url}")
             return body
-        except (DownloadError, OSError, http.client.HTTPException) as exc:
+        except (SophonError, DownloadError, OSError, http.client.HTTPException) as exc:
             last = exc
-        except SophonError as exc:
-            last = exc
+            if isinstance(exc, download_module.HTTPStatusError) and not (
+                download_module.transient_status(exc.status)
+            ):
+                break
+            if attempt + 1 < _ATTEMPTS:
+                delay = download_module.usable_retry_after(exc)
+                if delay is None:
+                    delay = download_module.retry_delay(1.0, attempt + 1)
+                download_module.wait(delay, cancel)
+                download_module.served_host_pause(exc)
     cause = download_module.scrub_exception(last) if last is not None else None
     raise SophonError(f"cannot download {url}: {last}") from cause
 

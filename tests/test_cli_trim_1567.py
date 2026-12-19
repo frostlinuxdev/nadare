@@ -22,6 +22,7 @@ KEEP = (
     "gui",
     "doctor",
     "report",
+    "logs",
     "status",
     "list",
     "install",
