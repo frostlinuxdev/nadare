@@ -30,7 +30,7 @@ from .screenshots import GNOME, HYPRLAND, SWAY, Combo
 
 log = logging.getLogger(__name__)
 
-#: D-Bus address the key's command calls (the GUI exports it).
+#: D-Bus address the key's command calls (the screenshot service exports it).
 BUS_PATH = "/io/github/frostlinuxdev/Nadare/Screenshots"
 BUS_INTERFACE = "io.github.frostlinuxdev.Nadare.Screenshots"
 

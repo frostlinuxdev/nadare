@@ -290,7 +290,7 @@ class _Session:
 
 
 class ScreenshotService(QObject):
-    """Binds each running game's screenshot key and saves the shots. One per GUI process."""
+    """Binds each running game's screenshot key and saves the shots. One per process."""
 
     _start = pyqtSignal(int, object)  # ticket, Settings
     _stop = pyqtSignal(int)
@@ -346,14 +346,24 @@ class ScreenshotService(QObject):
             session.end()
             log.warning("screenshot key for %s: %s", settings.profile, exc)
             return
+        except Exception:  # noqa: BLE001 - an error in a Qt slot aborts the process
+            log.warning("screenshot key for %s could not be bound", settings.profile, exc_info=True)
+            session.end()
+            return
         self._sessions[ticket] = session
         log.info("screenshot key %s bound for %s", settings.combo.portable(), settings.profile)
 
     def _on_stop(self, ticket: int) -> None:
         session = self._sessions.pop(ticket, None)
-        if session is not None:
+        if session is None:
+            return
+        try:
             session.end()
-            log.info("screenshot key released for %s", session.settings.profile)
+        except Exception:  # noqa: BLE001 - an error in a Qt slot aborts the process
+            log.warning("screenshot key for %s: release failed", session.settings.profile,
+                        exc_info=True)  # fmt: skip
+            return
+        log.info("screenshot key released for %s", session.settings.profile)
 
     def _bind(self, session: _Session) -> None:
         settings = session.settings
@@ -429,15 +439,18 @@ class ScreenshotService(QObject):
             bus = QDBusConnection.sessionBus()
             # In the Flatpak only the app's own id may be owned.
             self._bus_name = os.environ.get("FLATPAK_ID") or flatpakfs.APP_ID
-            self._bus_ready = bool(
+            exported = bool(
                 bus.isConnected()
                 and bus.registerObject(
                     screenshotkeys.BUS_PATH,
                     _BusObject(self),
                     QDBusConnection.RegisterOption.ExportAllSlots,
                 )
-                and bus.registerService(self._bus_name)
             )
+            if exported and not bus.registerService(self._bus_name):
+                # Another Nadare owns the name (the GUI beside a shortcut's launch).
+                self._bus_name = bus.baseService()
+            self._bus_ready = exported and bool(self._bus_name)
         return self._bus_ready
 
     # ---- capture -----------------------------------------------------------------------
@@ -467,6 +480,8 @@ class ScreenshotService(QObject):
                 log.warning("screenshot for %s: the portal's file is unreadable", settings.profile)
                 return
             _save(image, settings)
+        except Exception:  # noqa: BLE001 - an error in a Qt slot aborts the process
+            log.warning("screenshot for %s failed", settings.profile, exc_info=True)
         finally:
             self._portal_busy = False
 
@@ -513,7 +528,12 @@ def _save(image: QImage, settings: Settings) -> Path | None:
     if not folder.is_dir():
         log.warning("screenshot for %s not saved: %s does not exist", settings.profile, folder)
         return None
-    target = screenshots.file_path(folder, settings.title, extension=settings.extension)
+    try:
+        target = screenshots.file_path(folder, settings.title, extension=settings.extension)
+    except OSError as exc:  # a drive that dropped out answers EIO
+        log.warning("screenshot for %s not saved: %s: %s", settings.profile, folder,
+                    exc.strerror or exc)  # fmt: skip
+        return None
     quality = screenshots.JPEG_QUALITY if settings.format == screenshots.JPEG else -1
     if not image.save(str(target), settings.format.upper(), quality):
         log.warning("screenshot for %s not saved: could not write %s", settings.profile, target)
@@ -526,7 +546,7 @@ _service: ScreenshotService | None = None
 
 
 def install(parent: QObject | None = None) -> ScreenshotService:
-    """Create and install the GUI's screenshot service once."""
+    """Create and install this process's screenshot service once."""
     global _service
     if _service is None:
         _service = ScreenshotService(parent)
@@ -534,4 +554,39 @@ def install(parent: QObject | None = None) -> ScreenshotService:
     return _service
 
 
-__all__ = ["ScreenshotService", "choose_folder", "install"]
+#: How often :func:`host` lets Qt handle the key presses while the game runs.
+_PUMP_SECONDS = 0.05
+
+
+def host(run: Callable[[], int]) -> int:
+    """Return ``run()`` (a ``nadare launch``), serving its screenshot key without a window.
+
+    ``run`` goes to a worker thread; this thread pumps Qt's events (KDE's key presses, the
+    portal) and leaves Python room to run its signal handlers, so Ctrl+C still cancels.
+    """
+    app = QApplication.instance() or QApplication(["nadare"])
+    service = install(app)
+    outcome: dict[str, Any] = {}
+    done = threading.Event()
+
+    def work() -> None:
+        try:
+            outcome["code"] = run()
+        except BaseException as exc:  # noqa: BLE001 - re-raised on this thread below
+            outcome["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=work, name="launch", daemon=True).start()
+    try:
+        while not done.wait(_PUMP_SECONDS):
+            app.processEvents()
+        app.processEvents()  # the release the launch queued as it ended
+    finally:
+        service.shutdown()
+    if "error" in outcome:
+        raise outcome["error"]
+    return int(outcome["code"])
+
+
+__all__ = ["ScreenshotService", "choose_folder", "host", "install"]

@@ -8,12 +8,16 @@ released when the game ends. A key the desktop already uses is taken from its ow
 time and given back. Every change is written to a journal *before* it is made, so changes left
 behind by a crash are undone at the next start (:func:`pending`).
 
-Core does not import Qt: the GUI registers the provider that binds keys and captures the
-screen (:func:`register`); without one (``nadare launch``) :func:`hold` does nothing.
+Core does not import Qt: the GUI, or ``nadare launch`` for a game with a key, registers the
+provider that binds keys and captures the screen (:func:`register`); without one :func:`hold`
+does nothing. Both may run at once, so each journal entry names the process that owns it.
 """
 
 from __future__ import annotations
 
+import atexit
+import contextlib
+import fcntl
 import json
 import logging
 import os
@@ -233,9 +237,71 @@ def wayland_session(env: Mapping[str, str] | None = None) -> bool:
 
 _JOURNAL_LOCK = threading.Lock()
 
+#: This process's owner id and the open, locked file that says it is alive.
+_owner: tuple[str, int] | None = None
+
 
 def journal_path() -> Path:
     return paths.state_dir() / "screenshot-keys.json"
+
+
+def _owners_dir() -> Path:
+    return paths.state_dir() / "screenshot-keys.owners"
+
+
+@contextlib.contextmanager
+def _journal_locked():
+    """Hold the journal against this process's threads and every other Nadare."""
+    with _JOURNAL_LOCK:
+        path = journal_path().with_suffix(".lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+
+def _owner_id() -> str:
+    """This process's id in the journal; its file stays flock-ed until the process ends.
+
+    A lock, not a pid: two Flatpak runs each have their own pid namespace.
+    """
+    global _owner
+    if _owner is None:
+        owner = uuid.uuid4().hex
+        folder = _owners_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / owner
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _owner = (owner, fd)
+        atexit.register(path.unlink, missing_ok=True)
+    return _owner[0]
+
+
+def _owner_alive(owner: str) -> bool:
+    """Whether another running Nadare holds ``owner``'s lock; a dead owner's file is removed."""
+    if _owner is not None and owner == _owner[0]:
+        return False  # this process's own entries are its to undo
+    if not re.fullmatch(r"[0-9a-f]{32}", owner):
+        return False
+    path = _owners_dir() / owner
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    path.unlink(missing_ok=True)
+    return False
 
 
 def _read_journal() -> list[dict[str, Any]]:
@@ -261,7 +327,8 @@ def record(entry: Mapping[str, Any]) -> str:
     """Write down how to undo a change about to be made; returns the entry's id."""
     stored = dict(entry)
     stored["id"] = uuid.uuid4().hex
-    with _JOURNAL_LOCK:
+    with _journal_locked():
+        stored["owner"] = _owner_id()
         entries = _read_journal()
         entries.append(stored)
         _write_journal(entries)
@@ -270,14 +337,19 @@ def record(entry: Mapping[str, Any]) -> str:
 
 def forget(entry_id: str) -> None:
     """Drop an entry whose change was undone (or never made)."""
-    with _JOURNAL_LOCK:
+    with _journal_locked():
         _write_journal([e for e in _read_journal() if e.get("id") != entry_id])
 
 
 def pending() -> list[dict[str, Any]]:
-    """Entries left by a run that ended without undoing them, newest first."""
-    with _JOURNAL_LOCK:
-        return list(reversed(_read_journal()))
+    """Entries left by a run that ended without undoing them, newest first.
+
+    Entries of another Nadare that still runs (the GUI and a shortcut's ``nadare launch``)
+    are its live keys, not leftovers.
+    """
+    with _journal_locked():
+        entries = _read_journal()
+    return [e for e in reversed(entries) if not _owner_alive(str(e.get("owner") or ""))]
 
 
 # ---- launch hook ---------------------------------------------------------------------------

@@ -121,6 +121,35 @@ def test_journal_keeps_entries_until_forgotten_newest_first():
     assert not screenshots.journal_path().exists()
 
 
+_OTHER_NADARE = """
+import sys
+from nadare.core import screenshots
+screenshots.record({"desktop": "kde", "op": "own", "component": "nadare", "action": "live"})
+print("bound", flush=True)
+sys.stdin.read()
+"""
+
+
+def test_another_running_nadares_keys_are_not_leftovers():
+    import sys
+
+    other = subprocess.Popen(
+        [sys.executable, "-c", _OTHER_NADARE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        text=True,
+    )  # fmt: skip
+    try:
+        assert other.stdout.readline().strip() == "bound"
+        screenshots.record({"desktop": "kde", "op": "own", "component": "nadare", "action": "x"})
+        assert [e["action"] for e in screenshots.pending()] == ["x"]
+        assert len(json.loads(screenshots.journal_path().read_text())) == 2
+    finally:
+        other.stdin.close()
+        other.wait(10)
+    assert "live" in [e["action"] for e in screenshots.pending()]
+    own = screenshots._owner_id()
+    assert [p.name for p in screenshots._owners_dir().iterdir() if p.name != own] == []
+
+
 def _backend(profile):
     return SimpleNamespace(ctx=SimpleNamespace(name="game", profile=profile, config=None))
 
@@ -396,3 +425,112 @@ def test_capture_thread_hands_a_non_x11_window_to_the_portal(qapp, tmp_path, mon
     capturer.submit(settings)
     capturer.stop()
     assert fallback == [settings] and list(folder.iterdir()) == []
+
+
+# ---- nadare launch -------------------------------------------------------------------------
+
+
+@pytest.fixture
+def service(qapp, monkeypatch):
+    from nadare.gui import screenshots as gui
+
+    monkeypatch.setattr(gui, "_service", None)
+    bound = []
+    monkeypatch.setattr(
+        gui.ScreenshotService, "_bind", lambda self, session: bound.append(session.settings.profile)
+    )
+    yield gui, bound
+    if gui._service is not None:
+        gui._service.shutdown()
+
+
+def test_a_launch_serves_its_key_on_the_main_thread_while_the_game_runs(service, monkeypatch):
+    import threading
+
+    gui, bound = service
+    monkeypatch.setattr(launchgate, "check", lambda backend, ignore_hold=False: None)
+    backend = _backend({"screenshot_key": "Print", "screenshot_dir": "/s"})
+    seen = {}
+
+    def launch():
+        seen["thread"] = threading.current_thread() is threading.main_thread()
+        for _ in range(100):
+            if bound:
+                break
+            threading.Event().wait(0.02)
+        seen["bound"] = list(bound)
+        return 3
+
+    backend.launch = launch
+    assert gui.host(lambda: launchgate.play(backend)) == 3
+    assert seen == {"thread": False, "bound": ["game"]}
+    assert gui._service._sessions == {}
+    assert gui._service.provide not in screenshots._providers
+
+
+def test_a_failed_launch_still_raises_from_the_host(service):
+    gui, _bound = service
+
+    def fail():
+        raise RuntimeError("no game")
+
+    with pytest.raises(RuntimeError, match="no game"):
+        gui.host(fail)
+
+
+@pytest.mark.parametrize(
+    ("profile", "display", "hosted"),
+    [
+        ({"screenshot_key": "F12", "screenshot_dir": "/s"}, True, True),
+        ({"screenshot_key": "F12", "screenshot_dir": "/s"}, False, False),
+        ({}, True, False),
+    ],
+)
+def test_a_cli_launch_serves_the_key_only_for_a_game_with_one(
+    monkeypatch, profile, display, hosted
+):
+    from nadare import launchnotice
+    from nadare.gui import screenshots as gui
+
+    monkeypatch.setattr(launchnotice, "has_display", lambda: display)
+    monkeypatch.setattr(screenshots, "desktop", lambda: "kde")
+    monkeypatch.setattr(gui, "host", lambda run: ("hosted", run()))
+    result = launchnotice.with_screenshot_key(_backend(profile), lambda: 0)
+    assert result == (("hosted", 0) if hosted else 0)
+
+
+def test_a_folder_on_a_dropped_drive_is_logged_not_raised(qapp, tmp_path, monkeypatch, caplog):
+    from PyQt6.QtGui import QImage
+
+    from nadare.gui import screenshots as gui
+
+    def eio(*_args, **_kwargs):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(screenshots, "file_path", eio)
+    image = QImage(4, 4, QImage.Format.Format_RGB32)
+    settings = screenshots.Settings("g", "Game", parse("Print"), tmp_path)
+    assert gui._save(image, settings) is None
+    assert "Input/output error" in caplog.text
+
+
+def test_errors_in_the_services_slots_never_escape_to_qt(service, tmp_path, monkeypatch):
+    gui, _bound = service
+    shot = tmp_path / "portal.png"
+    from PyQt6.QtGui import QImage
+
+    QImage(4, 4, QImage.Format.Format_RGB32).save(str(shot))
+    monkeypatch.setattr(gui, "_portal_screenshot", lambda: shot)
+    monkeypatch.setattr(gui, "_save", lambda image, settings: 1 / 0)
+    monkeypatch.setattr(gui.ScreenshotService, "_bind", lambda self, session: 1 / 0)
+    service_ = gui.install()
+    settings = screenshots.Settings("g", "Game", parse("Print"), tmp_path)
+    service_._take_with_portal(settings)
+    assert service_._portal_busy is False
+    service_._on_start(1, settings)
+    assert service_._sessions == {}
+    session = gui._Session(settings)
+    session.end = lambda: 1 / 0
+    service_._sessions[2] = session
+    service_._on_stop(2)
+    assert service_._sessions == {}

@@ -1011,7 +1011,8 @@ def _launch_backend(backend, name: str, *, ignore_hold: bool = False) -> int:
 
     launchnotice.check_direct_update(backend, name)
     try:
-        return launchgate.play(backend, ignore_hold=ignore_hold)
+        return launchnotice.with_screenshot_key(
+            backend, lambda: launchgate.play(backend, ignore_hold=ignore_hold))
     except BackendError as exc:
         if isinstance(exc, BackendNotInstalled):
             raise BackendError(
