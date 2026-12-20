@@ -13,7 +13,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
 from .core import i18n, steamdeck
@@ -99,6 +99,32 @@ LOGIN_REQUIRED_CODE = 3
 
 class UpdateNeeded(BackendError):
     """A published game update the launch does not apply itself (#2282)."""
+
+
+def with_screenshot_key(backend: Any, run: Callable[[], int]) -> int:
+    """``run()`` (the game's launch), serving ``backend``'s screenshot key if it has one.
+
+    A menu or desktop shortcut starts the game through ``nadare launch``, with no Nadare window
+    to serve the key.
+    """
+    from .core import screenshots
+
+    context = getattr(backend, "ctx", None)
+    name = str(getattr(context, "name", "") or "")
+    profile = getattr(context, "profile", None)
+    if (
+        not has_display()
+        or not screenshots.desktop()
+        or not isinstance(profile, Mapping)
+        or screenshots.settings_of(name, profile) is None
+    ):
+        return run()
+    try:
+        from .gui import screenshots as screenshot_keys
+    except Exception:  # noqa: BLE001 - no usable Qt: play without the key
+        log.warning("screenshot key for %s unavailable: Qt did not load", name, exc_info=True)
+        return run()
+    return screenshot_keys.host(run)
 
 
 def needs_user(exc: BaseException) -> bool:

@@ -339,6 +339,9 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
             "is writable and has free space.",
         )
     previous_handlers = _install_signal_handlers(window)
+    from . import screenshots as screenshot_keys
+
+    screenshot_service = screenshot_keys.install(application)
     if cfg.notice:
         from PyQt6.QtWidgets import QMessageBox
 
@@ -359,6 +362,7 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
     try:
         code = application.exec()
     finally:
+        screenshot_service.shutdown()  # the desktop gets its keys back even without aboutToQuit
         _restore_signal_handlers(previous_handlers)
     controller = getattr(window, "controller", None)
     window.deleteLater()
