@@ -20,8 +20,8 @@ from nadare.core import runners
 from nadare.core.events import Cancel
 from nadare.core.runnerindex import Change
 
-OLD = "dwproton-11.0-19"
-NEW = "dwproton-11.0-21"
+OLD = "dwproton-11.0-20"
+NEW = "dwproton-11.0-22"
 
 
 class _Config:
@@ -100,7 +100,7 @@ def test_the_line_names_the_new_pin_and_a_critical_one_counts_the_games():
     profiles = {
         "on-pin": {"backend": "wine"},
         "on-previous": {"backend": "wine", "runner": f"/x/{OLD}-x86_64"},
-        "own-build": {"backend": "wine", "runner": "/x/dwproton-11.0-20-x86_64"},
+        "own-build": {"backend": "wine", "runner": "/x/dwproton-11.0-21-x86_64"},
         "own-wine": {"backend": "wine", "wine_binary": "/usr/bin/wine"},
     }
     assert runner_pin_text(critical, profiles) == (

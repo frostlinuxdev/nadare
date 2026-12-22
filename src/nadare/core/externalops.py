@@ -18,7 +18,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import atomicfile, externalpatch, nativedll, patches, patchspecs, paths, storage
+from . import (
+    atomicfile,
+    externalpatch,
+    gameversion,
+    nativedll,
+    patches,
+    patchspecs,
+    paths,
+    storage,
+)
 from .backends import BackendError
 from .diskspace import human_size
 from .events import Cancelled, Event
@@ -453,6 +462,14 @@ def _try_repair_restore(
             f"Cannot undo {tool.short} via Repair ({exc}); opening {tool.short} instead."
         )
         return False
+    installed = getattr(backend, "_installed_version", lambda: None)()
+    if installed and not gameversion.versions_equal(installed, plan.version):
+        # Only some files are fetched here: from another version they would not fit the rest.
+        backend.info(
+            f"Cannot undo {tool.short} via Repair (the game is version {installed} and the "
+            f"download information is for version {plan.version}); opening {tool.short} instead."
+        )
+        return False
     manifest_paths = {rf.path for rf in plan.files}
     created_set = set(record.created)
     to_repair = [rel for rel in sorted(record.files) if rel in manifest_paths]
@@ -509,7 +526,15 @@ def _try_repair_restore(
         )
     for rel, target in delete_targets:
         try:
+            if _created_target(root, rel) is None or (
+                externalpatch.sha256_file(target) != record.files.get(rel)
+            ):
+                # The player put another file here since the patch: it is theirs (#2594).
+                backend.info(f"Kept {rel}: it changed after {tool.short} created it")
+                continue
             target.unlink(missing_ok=True)
+        except FileNotFoundError:
+            continue
         except OSError as exc:
             raise BackendError(
                 f"Could not remove {rel} created by {tool.short}: {exc.strerror or exc}"

@@ -97,7 +97,7 @@ def _copy_logs(src: Path, dst: Path) -> None:
 
 def _flatpak(run: Runner, *args: str) -> subprocess.CompletedProcess | None:
     try:
-        return run(["flatpak", *args], capture_output=True, text=True, timeout=20,
+        return run(["flatpak", *args], capture_output=True, text=True, errors="replace", timeout=20,
                    env=process.child_environ())
     except (OSError, subprocess.SubprocessError):
         return None
@@ -234,6 +234,9 @@ def refusal(
                 "again. Nothing was changed.")
     if games:
         return f"{', '.join(games)} is running. Close it first."
+    if runlock.held_locks():
+        return ("Nadare is installing, updating, moving or starting a game. Wait until it is "
+                "done, or cancel it, then try again. Nothing was changed.")
     data, conf = paths.data_dir(), paths.config_dir()
     if (conf / JOURNAL).exists():
         return "An earlier move to the Flatpak is unfinished; restart Nadare to finish it."
@@ -336,6 +339,37 @@ def _unreachable(config_data: dict[str, Any], home: Path) -> list[str]:
     return notes
 
 
+def _shortcuts_follow(profiles: Any, home: Path) -> list[str]:
+    """Make the games' menu, desktop and Steam shortcuts start the Flatpak.
+
+    The AppImage usually stays on disk, so the repair of dead shortcuts leaves them alone, and
+    each one would start a Nadare without games. The games have moved by now: whatever goes
+    wrong here ends as a note with the command that does it later, never as a failed move.
+    """
+    from . import shortcuts
+
+    if not isinstance(profiles, dict) or not profiles:
+        return []
+    argv = shortcuts.launcher_argv(in_flatpak=True)
+    try:
+        desktop: Path | None = shortcuts.desktop_dir()
+        if desktop is not None and not desktop.is_relative_to(home):
+            desktop = None  # only the player's own Desktop folder
+        warnings = [
+            *shortcuts.refresh_desktop_entries(
+                profiles, desktop_dir=desktop, argv=argv)["warnings"],
+            *shortcuts.refresh_steam_shortcuts(profiles, argv=argv)["warnings"],
+        ]
+    except Exception as exc:  # noqa: BLE001 - the move itself is done
+        log.warning("the shortcuts could not be pointed at the Flatpak", exc_info=True)
+        warnings = [str(exc)]
+    if not warnings:
+        return []
+    log.warning("shortcuts still start this Nadare: %s", "; ".join(map(str, warnings)))
+    return ["Some shortcuts still start this Nadare, which has no games now (close Steam first "
+            f"if it is running). To update them: {shlex.join([*argv, 'shortcut', 'refresh'])}"]
+
+
 def move(config, *, home: Path | None = None, run: Runner = subprocess.run) -> list[str]:
     """Move everything; raise :class:`MoveRefused` with the reason when it cannot run.
 
@@ -373,7 +407,23 @@ def move(config, *, home: Path | None = None, run: Runner = subprocess.run) -> l
     return [
         f"Moved your games and settings to the Flatpak ({new_data.parent.parent}).",
         *_unreachable(config.data, home),
+        *_shortcuts_follow(config.data.get("profiles"), home),
     ]
+
+
+def _only_empty_folders(folder: Path) -> bool:
+    """Whether ``folder`` holds no file at all: the tree start-up makes, not anyone's data."""
+    try:
+        for _current, names, files in os.walk(folder, onerror=_raise):
+            if files or any(Path(_current, name).is_symlink() for name in names):
+                return False
+    except OSError:
+        return False
+    return not folder.is_symlink()
+
+
+def _raise(exc: OSError) -> None:
+    raise exc
 
 
 def finish_interrupted(*, home: Path | None = None) -> list[str]:
@@ -391,10 +441,13 @@ def finish_interrupted(*, home: Path | None = None) -> list[str]:
     except (OSError, ValueError):
         return [f"An interrupted move to the Flatpak could not be read; {path} was kept."]
     data, new_data = Path(journal["data_from"]), Path(journal["data_to"])
-    if data.exists() and new_data.exists():
+    # Start-up makes empty data folders before this runs, so after the rename the old place
+    # exists again with nothing in it (#2596).
+    remade = new_data.exists() and _only_empty_folders(data)
+    if data.exists() and new_data.exists() and not remade:
         return [f"Both {data} and {new_data} exist after an interrupted move to the Flatpak; "
                 f"nothing was changed and {path} was kept."]
-    if data.exists():
+    if data.exists() and not remade:
         path.unlink(missing_ok=True)
         return ["A move to the Flatpak had not started; nothing changed."]
     new_conf = Path(journal["config_to"])
@@ -405,9 +458,15 @@ def finish_interrupted(*, home: Path | None = None) -> list[str]:
             return [f"An interrupted move to the Flatpak has no settings to finish with; "
                     f"{path} was kept."]
         _write_config(journal, current)
+    home = Path(home or Path.home())
     _retire(journal)
     path.unlink(missing_ok=True)
-    return [f"Finished moving your games and settings to the Flatpak ({new_data})."]
+    try:
+        moved = json.loads((new_conf / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        moved = None
+    return [f"Finished moving your games and settings to the Flatpak ({new_data}).",
+            *_shortcuts_follow(moved.get("profiles") if isinstance(moved, dict) else None, home)]
 
 
 def moved_note(*, home: Path | None = None) -> str | None:

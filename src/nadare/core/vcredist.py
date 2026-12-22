@@ -345,6 +345,10 @@ def verify(
     raise BackendError(_VERIFY_FAILED)
 
 
+class DownloadFailed(BackendError):
+    """The network or the server failed; nothing ran, so the next launch tries again (#2597)."""
+
+
 def download(
     url: str,
     tmp: Path,
@@ -370,7 +374,7 @@ def download(
     try:
         response = _net.http_open(url, timeout=60, redirect_allowed=_hop_ok)
     except _net.DownloadError as exc:
-        raise BackendError(f"Visual C++ download failed: {exc}") from exc
+        raise DownloadFailed(f"Visual C++ download failed: {exc}") from exc
     # The .part file may be pre-planted in a writable cache: never follow a symlink or
     # reuse someone else's file; create it fresh with O_EXCL and mode 0600.
     tmp.unlink(missing_ok=True)
@@ -751,6 +755,8 @@ def ensure(
             )
         )
         return
+    except DownloadFailed:
+        reason = "download failed"  # transient: not remembered
     except BackendError as e:
         reason = e.message
         if reason != _VERIFY_FAILED:

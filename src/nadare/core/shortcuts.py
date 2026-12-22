@@ -141,7 +141,7 @@ def desktop_entry(
         if own is not None:
             icon = str(own)
         else:
-            icon = FLATPAK_ID if sandbox.in_flatpak() else "nadare"
+            icon = FLATPAK_ID if sandbox.in_flatpak() or FLATPAK_ID in argv else "nadare"
     exec_args = " ".join(_quote_exec(str(a)) for a in argv)
     exec_line = f"{exec_args} launch -p {_quote_exec(profile)}".strip()
     label = profile_display(profile, {"title": title}, profiles)
@@ -241,6 +241,7 @@ def desktop_dir() -> Path:
                 env=process.child_environ(),
                 capture_output=True,
                 text=True,
+                errors="surrogateescape",
                 timeout=5,
                 check=False,
             )
@@ -354,12 +355,16 @@ def remove_desktop_entries(
     desktop_dir: str | os.PathLike[str] | None = None,
     menu: bool = True,
     also_check: Path | None = None,
+    warnings: list[str] | None = None,
 ) -> list[Path]:
     """Delete Nadare-owned entries for ``profile``; never touch foreign files.
 
     ``menu=False`` removes from ``desktop_dir`` only (#2342). The game's icon goes only when no
     entry is left in the app menu, ``desktop_dir`` or ``also_check`` (the desktop folder when
     only the menu entry is removed), and none in Steam.
+
+    An entry that cannot be deleted never keeps the others: with ``warnings`` it is told there,
+    else the first error is raised once the rest is gone (#2737).
     """
     dirs = [_applications_dir(applications_dir)] if menu else []
     if desktop_dir is not None:
@@ -367,6 +372,7 @@ def remove_desktop_entries(
     still = [_applications_dir(applications_dir)]
     still += [Path(d) for d in (desktop_dir, also_check) if d is not None]
     removed: list[Path] = []
+    failed: OSError | None = None
     for directory in dirs:
         if not directory.is_dir():
             continue
@@ -377,10 +383,17 @@ def remove_desktop_entries(
                 path.unlink()
             except FileNotFoundError:
                 continue
+            except OSError as exc:
+                failed = failed or exc
+                if warnings is not None:
+                    warnings.append(f"could not remove the shortcut {path}: {exc.strerror or exc}")
+                continue
             removed.append(path)
     if removed and not any(owner == profile for _, owner in _entries_in(still)):
         if not _in_steam(profile):
             gameicons.remove(profile)
+    if failed is not None and warnings is None:
+        raise failed
     return removed
 
 
@@ -429,7 +442,11 @@ def _entries_in(dirs: list[Path]) -> list[tuple[Path, str]]:
 def _in_steam(profile: str) -> bool:
     """``profile`` still has a Steam shortcut (unreadable counts as yes: keep its icon)."""
     try:
-        return any(owner == profile for _, owner, _ in installed_steam_shortcuts())
+        return any(
+            _steam_shortcut_profile(entry) == profile
+            for path in find_steam_shortcut_files()
+            for entry in _read_shortcuts_file(path)
+        )
     except Exception:  # noqa: BLE001
         return True
 
@@ -837,6 +854,19 @@ def _steam_launch_options(profile: str, argv: list[str]) -> str:
     return " ".join(parts)
 
 
+def _split_steam_options(entry: Mapping[str, Any]) -> tuple[str, str]:
+    """Keep Steam wrappers through the last %command% when repairing our arguments."""
+    options = str(entry.get("LaunchOptions") or "")
+    # A literal %command% in the profile name is part of the argument.
+    launch = _LAUNCH_PROFILE.search(options)
+    marker = "%command%"
+    at = options.rfind(marker, 0, launch.start() if launch else len(options))
+    if at < 0:
+        return "", options
+    end = at + len(marker)
+    return options[:end] + " ", options[end:].lstrip()
+
+
 def _read_shortcuts_file(path: Path) -> list[dict[str, Any]]:
     """Read and parse an existing shortcuts file, keeping corruption loud."""
     if not path.exists():
@@ -904,9 +934,10 @@ def add_steam_shortcut(
             # a title edit must rename this entry, never add a second one (#W10-F4).
             if _steam_shortcut_profile(entry) != profile:
                 continue
+            prefix, args = _split_steam_options(entry)
             if (
                 entry.get("AppName") == plain_title
-                and entry.get("LaunchOptions") == launch_options
+                and args == launch_options
                 and entry.get("Exe") == exe
                 and entry.get("StartDir") == start_dir
                 and (not icon or entry.get("icon") == icon)
@@ -919,7 +950,7 @@ def add_steam_shortcut(
             # The id Steam knows it by stays, so a new title keeps its art and play time.
             appid = _pin_appid(entry)
             entry["AppName"] = plain_title
-            entry["LaunchOptions"] = launch_options
+            entry["LaunchOptions"] = prefix + launch_options
             entry["Exe"], entry["StartDir"] = exe, start_dir
             if icon:
                 entry["icon"] = icon
@@ -975,6 +1006,16 @@ def remove_steam_shortcut(shortcuts_vdf: str | os.PathLike[str], profile: str) -
         return True
 
 
+def remove_all(
+    profile: str, *, desktop_dir: str | os.PathLike[str] | None = None
+) -> tuple[list[Path], list[str]]:
+    """Remove ``profile``'s menu, desktop and Steam shortcuts: files changed, and warnings."""
+    warnings: list[str] = []
+    removed = remove_desktop_entries(profile, desktop_dir=desktop_dir, warnings=warnings)
+    steam_removed, steam_warnings = remove_steam_shortcuts(profile)
+    return removed + steam_removed, warnings + steam_warnings
+
+
 def remove_steam_shortcuts(profile: str) -> tuple[list[Path], list[str]]:
     """Remove ``profile``'s entry from every Steam ``shortcuts.vdf``.
 
@@ -988,6 +1029,10 @@ def remove_steam_shortcuts(profile: str) -> tuple[list[Path], list[str]]:
                 changed.append(path)
         except ShortcutError as exc:
             warnings.append(str(exc))
+        except OSError as exc:  # a read-only or full drive: the caller goes on (#2737)
+            warnings.append(
+                f"could not remove the Steam shortcut in {path}: {exc.strerror or exc}"
+            )
     if changed and not warnings and not _in_steam(profile):
         if not any(owner == profile for _, owner in installed_desktop_entries()):
             gameicons.remove(profile)
@@ -1055,6 +1100,8 @@ def refresh_steam_shortcuts(
     files = find_steam_shortcut_files()
     target = _steam_target(argv) if files and argv and (can_repair or not orphans_only) else None
     for path in files:
+        if not path.exists():
+            continue  # this account has no non-Steam game yet: nothing to refresh (#2738)
         with config_lock(path):
             try:
                 existing = vdf_loads(_read_vdf(path), strict=True)
@@ -1165,11 +1212,15 @@ def _point_at(
 ) -> None:
     """Make a Steam entry start ``profile`` with ``argv`` (program, folder and options)."""
     entry["Exe"], entry["StartDir"] = target
-    entry["LaunchOptions"] = _steam_launch_options(profile, argv)
+    prefix, _ = _split_steam_options(entry)
+    entry["LaunchOptions"] = prefix + _steam_launch_options(profile, argv)
 
 
 def find_steam_shortcut_files() -> list[Path]:
-    """Every existing Steams ``shortcuts.vdf`` (native and Flatpak), de-duplicated."""
+    """Where every Steam account keeps its ``shortcuts.vdf`` (native and Flatpak), once each.
+
+    The file itself is only there once the account has a non-Steam game.
+    """
     home = _host_path(_host_home()) if sandbox.in_flatpak() else Path(
         os.path.expanduser("~")
     )
@@ -1230,6 +1281,7 @@ __all__ = [
     "refresh_desktop_entries",
     "repair_stale_desktop_entries",
     "refresh_steam_shortcuts",
+    "remove_all",
     "remove_desktop_entries",
     "slug",
     "steam_running",

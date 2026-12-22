@@ -185,11 +185,7 @@ def _digests(root: Path) -> dict[str, str]:
             path = Path(current, name)
             if not stat.S_ISREG(os.lstat(path).st_mode):
                 continue
-            digest = hashlib.sha256()
-            with open(path, "rb") as reader:
-                while chunk := reader.read(CHUNK):
-                    digest.update(chunk)
-            found[path.relative_to(root).as_posix()] = digest.hexdigest()
+            found[path.relative_to(root).as_posix()] = _file_digest(path)
     return found
 
 
@@ -368,6 +364,28 @@ def _same_files(old: dict[str, tuple[int, int]], new: dict[str, tuple[int, int]]
     )
 
 
+def _file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as reader:
+        while chunk := reader.read(CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _same_contents(old: Path, new: Path) -> bool:
+    """Whether every file the copy has not rewritten since still holds the original's bytes.
+
+    After a crash or power cut the copy can have the right names, sizes and times and still
+    have lost its data (#2594). A copy with a newer time was written by the game: not compared.
+    """
+    before, after = _stamps(old), _stamps(new)
+    return before.keys() == after.keys() and all(
+        after[name][1] > before[name][1] + _COARSE_NS
+        or _file_digest(old / name) == _file_digest(new / name)
+        for name in before
+    )
+
+
 def _links(root: Path) -> dict[str, str]:
     """``{relative path: link text}`` for every symlink below ``root`` (never followed)."""
     found: dict[str, str] = {}
@@ -419,13 +437,19 @@ _PairedProofs = tuple[dict[str, Any], dict[str, Any]]
 
 
 def remove_original(
-    old: Path, new: Path, *, paired_proofs: _PairedProofs | None = None
+    old: Path,
+    new: Path,
+    *,
+    paired_proofs: _PairedProofs | None = None,
+    recheck: bool = False,
 ) -> OriginalRemoval:
     """Delete ``old`` after a verified copy to ``new`` (Move moves).
 
     Call it only once the profile points at ``new``. The original goes only while ``new``
     still matches it file for file (names, kinds and sizes); overlapping folders and a link
-    as the original are refused. Mounted drives inside ``old`` are left alone and reported.
+    as the original are refused. ``recheck`` also compares the contents: for a clean-up left from
+    an earlier run, whose copy was checked before a crash (#2594). Mounted drives inside ``old``
+    are left alone and reported.
     Never raises: the game already runs from ``new``, so a refusal only leaves a copy behind.
     """
     from . import removal  # removal reaches relocate through other modules: import late
@@ -444,7 +468,11 @@ def remove_original(
         ):
             return OriginalRemoval(False, "The two folders overlap, so nothing was removed.")
         links = _links(new)
-        if not _same_files(_stamps(old), _stamps(new)) or _links(old) != links:
+        if (
+            not _same_files(_stamps(old), _stamps(new))
+            or _links(old) != links
+            or (recheck and not _same_contents(old, new))
+        ):
             return OriginalRemoval(
                 False, f"The copy at {new} does not match the original, so it was kept."
             )
@@ -612,12 +640,14 @@ def _pending_for_profile(
     return found
 
 
-def remove_paired_original(profile: Mapping[str, Any], old: Path, new: Path) -> OriginalRemoval:
+def remove_paired_original(
+    profile: Mapping[str, Any], old: Path, new: Path, *, recheck: bool = False
+) -> OriginalRemoval:
     """Only a committed pair with two strict proofs can authorize cleanup (#2517)."""
     proofs = _pending_for_profile(profile).get((old, new))
     if proofs is None:
         return OriginalRemoval(False)
-    return remove_original(old, new, paired_proofs=proofs)
+    return remove_original(old, new, paired_proofs=proofs, recheck=recheck)
 
 
 def prune_pending_originals(profile: dict[str, Any]) -> bool:

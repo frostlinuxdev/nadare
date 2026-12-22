@@ -29,6 +29,17 @@ class _AutomaticDownloads:
     held_until: dict[str, float] = field(default_factory=dict)
     predownloading: set[str] = field(default_factory=set)
     predownload_paused: set[str] = field(default_factory=set)
+    #: What each running automatic download was started for: the operation and its version.
+    offers: dict[str, tuple[str, str]] = field(default_factory=dict)
+    #: The last offer that ended well, and until when the same offer is not taken again.
+    done: dict[str, tuple[tuple[str, str], float]] = field(default_factory=dict)
+
+    def forget(self, profile: str) -> None:
+        """Drop everything about a game that was removed or added."""
+        for names in (self.updating, self.paused, self.predownloading, self.predownload_paused):
+            names.discard(profile)
+        for records in (self.held_until, self.offers, self.done):
+            records.pop(profile, None)
 
 
 class AutoUpdateMixin:
@@ -93,6 +104,12 @@ class AutoUpdateMixin:
             for name in profiles:
                 if name in self._auto_updating() or self.controller.is_busy(name):
                     continue
+                # With no automatic transfer to pause, only a known running game needs
+                # a rapid exit check. Leave other pages on the normal status timer (#2585).
+                if not active and not gamefacts.is_running(
+                    self._snapshots.get(name, {}).get("status")
+                ):
+                    continue
                 if name not in self._probe_active and name not in self._probe_queue:
                     self._probe_queue.append(name)
             self._pump_probes()
@@ -148,17 +165,25 @@ class AutoUpdateMixin:
             # One the player paused stays paused: it is theirs to resume.
             busy=self.controller.is_busy(profile)
             or bool(self.controller.paused_operation(profile)),
-            predownloading=bool(self.predownloads.is_busy(profile)),
+            predownloading=self.predownloads.is_busy(profile)
+            or self.predownloads.is_paused(profile),
             playing=self._auto_playing(),
             needs_confirmation=bool(needs_confirmation),
         )
         if reason is not None:
             log.debug("%s: automatic update not started: %s", profile, reason)
             return False
+        version = details.get("predownload_version" if predownload else "latest_version")
+        offer = ("predownload" if predownload else "update", str(version or ""))
+        done, until = self._automatic.done.get(profile, (None, 0.0))
+        if offer == done and time.monotonic() < until:
+            log.debug("%s: %s %r was already done; not repeated yet", profile, *offer)
+            return False
         # Claim before start: the controller can emit signals synchronously.
         owners = self._auto_predownloading() if predownload else self._auto_updating()
         self._snapshot(profile).pop("auto_update_message", None)
         owners.add(profile)
+        self._automatic.offers[profile] = offer
         if predownload:
             started = self.predownloads.start(profile, "predownload", "automatic")
         else:
@@ -169,6 +194,18 @@ class AutoUpdateMixin:
         action = "Predownloading" if predownload else "Updating"
         self._set_side_status(f"{action} {self._game_title(profile)} automatically")
         return True
+
+    def _auto_done(self, profile: str) -> None:
+        """An automatic download ended well. If the game still offers the same version, wait.
+
+        Some offers outlive the update that should answer them (files a game still misses, a
+        predownload that is not accepted as ready). Without this wait each status check would
+        start the same download again.
+        """
+        offer = self._automatic.offers.pop(profile, None)
+        if offer is not None:
+            until = time.monotonic() + autoupdate.RETRY_AFTER
+            self._automatic.done[profile] = (offer, until)
 
     def _auto_failure(self, profile: str, message: str) -> None:
         self._auto_update_held_until()[profile] = time.monotonic() + autoupdate.RETRY_AFTER
@@ -213,4 +250,6 @@ class AutoUpdateMixin:
         self._auto_updating().discard(profile)
         if not ok:
             self._auto_update_held_until()[profile] = time.monotonic() + autoupdate.RETRY_AFTER
+        else:
+            self._auto_done(profile)
         return True

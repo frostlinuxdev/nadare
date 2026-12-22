@@ -163,6 +163,7 @@ class OsuBackend(GamePidsMixin, GameBackend):
                 env=process.child_environ(),
                 capture_output=True,
                 text=True,
+                errors="surrogateescape",
                 timeout=10,
                 check=False,
             )

@@ -54,8 +54,8 @@ from .winegame import OlderFileList
 
 log = logging.getLogger(__name__)
 
-#: Measured on 1.0.0.0: 1,336 files, downloaded one by one (no archives).
-INSTALLED_BYTES = 45_171_374_458
+#: Measured on 1.0.1.0: 2,016 files, downloaded one by one (no archives).
+INSTALLED_BYTES = 47_795_000_000
 
 #: What the game itself downloads into its folder at first start (#2405), measured on
 #: 1.0.0.0 with one voice language: 41 packs. Nadare does not download these.
@@ -187,7 +187,7 @@ class SilverPalaceBackend(GraphicsApiMixin, LauncherVersionGuard, DirectBackend)
 
     def _missing_files_to_name(self, missing: list[str]) -> list[str]:
         found = silverpalace.read_patched_version(self.install_dir())
-        recorded = self._recorded_version()
+        recorded = silverpalace.version_floor(self._recorded_version())
         if found is None or recorded is None or not version_older(recorded, found):
             return missing
         return [
@@ -457,6 +457,8 @@ class SilverPalaceBackend(GraphicsApiMixin, LauncherVersionGuard, DirectBackend)
         finally:
             stop.set()
             watcher.join(timeout=2.0)
+        if self._direct_mode == "launcher":
+            return code  # the direct start was unavailable and the launcher already ran
         # Stop removes the request this launch saved; a cancel is the window's own Stop.
         if self.ctx.cancel.cancelled or (saw_request and not request.exists()):
             return code
@@ -470,7 +472,10 @@ class SilverPalaceBackend(GraphicsApiMixin, LauncherVersionGuard, DirectBackend)
                 "Start without the launcher is now off"
             )
             notice = DIRECT_REFUSED_NOTICE
-            self.ctx.set(DIRECT_OPTION, False)
+            try:
+                self.ctx.set(DIRECT_OPTION, False)
+            except OSError as exc:
+                self.info(f"could not save that the direct start is off: {exc}")
         else:
             return code
         # The launcher appears where the game was expected: say why on the desktop too.
@@ -535,7 +540,10 @@ class SilverPalaceBackend(GraphicsApiMixin, LauncherVersionGuard, DirectBackend)
             device=silverpalace_direct.device_id(data_dir, self.prefix()),
             mac=silverpalace_direct.adapter_address(data_dir),
         )
-        silverpalace_launcher.write_binding(self.prefix(), folder)
+        try:
+            silverpalace_launcher.write_binding(self.prefix(), folder)
+        except silverpalace_launcher.SilverPalaceLauncherError as exc:
+            raise silverpalace_direct.HandoffError(str(exc)) from exc
         extra = [
             *self._extra_args("launch_args"),
             *self.skip_intro_args(),

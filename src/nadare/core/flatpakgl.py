@@ -152,10 +152,14 @@ def install_missing(
         *refs,
     ]
     try:
-        added = run(adds, env=env, capture_output=True, text=True, timeout=timeout)
+        added = run(
+            adds, env=env, capture_output=True, text=True, errors="replace", timeout=timeout
+        )
         if added.returncode != 0:
             return False, _install_failure(added.stderr)
-        installed = run(installs, env=env, capture_output=True, text=True, timeout=timeout)
+        installed = run(
+            installs, env=env, capture_output=True, text=True, errors="replace", timeout=timeout
+        )
         if installed.returncode != 0:
             return False, _install_failure(installed.stderr)
     except subprocess.TimeoutExpired:
@@ -248,8 +252,8 @@ def apply_pressure_vessel_arch(env: dict[str, str]) -> None:
     wrapper = prefix / "bin" / "pressure-vessel-unruntime"
     try:
         wrapper.parent.mkdir(parents=True, exist_ok=True)
-        existing = wrapper.read_text(encoding="utf-8") if wrapper.is_file() else None
-        if existing != _PV_UNRUNTIME_WRAPPER:
+        existing = wrapper.read_bytes() if wrapper.is_file() else None
+        if existing != _PV_UNRUNTIME_WRAPPER.encode("utf-8"):
             wrapper.write_text(_PV_UNRUNTIME_WRAPPER, encoding="utf-8")
         if not os.access(wrapper, os.X_OK):
             wrapper.chmod(0o755)

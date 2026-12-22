@@ -146,6 +146,9 @@ def resolve(
         post, "/resource", current_version, env_type, version, null_data=True
     )
     if data is None:
+        if not current_version:
+            # A new install or Repair asked for the whole game: "nothing" is not an answer.
+            raise directdl.DirectError("r1999: the service named no package for the whole game")
         return _nothing_to_do(version)
     package = data.get("diffPackage") if current_version else None
     delta = package is not None

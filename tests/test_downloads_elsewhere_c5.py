@@ -100,11 +100,12 @@ def test_an_elsewhere_row_says_so_and_offers_no_buttons(qapp):
     widget.deleteLater()
 
 
-def test_a_cli_download_is_listed_not_nothing_downloading(tmp_path, qapp, monkeypatch):
+def test_a_cli_download_is_listed_not_nothing_downloading(tmp_path, qapp, monkeypatch, qtbot):
     window = _window(tmp_path, monkeypatch)
     try:
         _held_elsewhere(monkeypatch, "b")
         window.show_downloads()
+        qtbot.waitUntil(lambda: not window._reading_downloads)
         assert window.downloads.row_profiles() == ["b"]
         assert not window.downloads.empty_title.isVisibleTo(window.downloads)
         assert "Another Nadare window" in window.downloads.row("b").status_label.text()
@@ -112,15 +113,17 @@ def test_a_cli_download_is_listed_not_nothing_downloading(tmp_path, qapp, monkey
         _close(window, qapp)
 
 
-def test_a_paused_row_taken_over_elsewhere_has_no_resume(tmp_path, qapp, monkeypatch):
+def test_a_paused_row_taken_over_elsewhere_has_no_resume(tmp_path, qapp, monkeypatch, qtbot):
     window = _window(tmp_path, monkeypatch)
     try:
         _start(window, "a", "b")
         window.show_downloads()
+        qtbot.waitUntil(lambda: not window._reading_downloads)
         window.downloads.row("b").pause_btn.click()
         assert window.controller.is_paused("b")
         _held_elsewhere(monkeypatch, "a", "b")  # a: our own worker holds it
         window.show_downloads()
+        qtbot.waitUntil(lambda: not window._reading_downloads)
         assert window.downloads.row_profiles() == ["a", "b"]
         row = window.downloads.row("b")
         assert not row.resume_btn.isVisibleTo(window.downloads)
@@ -131,17 +134,22 @@ def test_a_paused_row_taken_over_elsewhere_has_no_resume(tmp_path, qapp, monkeyp
         _close(window, qapp)
 
 
-def test_the_open_page_notices_a_cli_download_on_the_status_tick(tmp_path, qapp, monkeypatch):
+def test_the_open_page_notices_a_cli_download_on_the_status_tick(
+    tmp_path, qapp, monkeypatch, qtbot
+):
     window = _window(tmp_path, monkeypatch)
     try:
         window.show_downloads()
+        qtbot.waitUntil(lambda: not window._reading_downloads)
         assert window.downloads.row_profiles() == []
         _held_elsewhere(monkeypatch, "c")
         monkeypatch.setattr(window, "isVisible", lambda: True)
         window._on_status_timer()
+        qtbot.waitUntil(lambda: not window._reading_downloads)
         assert window.downloads.row_profiles() == ["c"]
         _held_elsewhere(monkeypatch)
         window._on_status_timer()
+        qtbot.waitUntil(lambda: not window._reading_downloads)
         assert window.downloads.row_profiles() == []
     finally:
         _close(window, qapp)

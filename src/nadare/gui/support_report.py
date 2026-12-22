@@ -120,6 +120,12 @@ class ReportDialog(QDialog):
         close.clicked.connect(self.accept)
         buttons.addWidget(close)
         layout.addLayout(buttons)
+        self._set_ready(False)
+
+    def _set_ready(self, ready: bool) -> None:
+        """Copy and Save only once the report is there: never the placeholder."""
+        for button in (self.bundle_button, self.copy_button, self.save_button):
+            button.setEnabled(ready)
 
     def set_bundle_context(
         self,
@@ -136,6 +142,7 @@ class ReportDialog(QDialog):
 
     def set_report(self, text: str) -> None:
         self.text.setPlainText(text)
+        self._set_ready(True)
 
     def _copy(self) -> None:
         from PyQt6.QtWidgets import QApplication

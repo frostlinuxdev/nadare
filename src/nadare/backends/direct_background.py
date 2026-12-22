@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,6 +12,8 @@ from typing import Any
 from ..core import autoupdate, background_space, directdl, diskspace, kuropatch
 from ..core.backends import BackendError
 from ..core.events import Cancelled
+
+log = logging.getLogger(__name__)
 
 
 class BackgroundDownloadMixin:
@@ -55,7 +58,14 @@ class BackgroundDownloadMixin:
         if update is None or self._direct_extra_plan(plan) is not None:
             raise BackendError(background_space.UNKNOWN, code=4)
         if kuropatch.EXTRA_KEY in plan.extra:
-            self._background_patches = kuropatch.prepare(plan, update[0], self._patch_fetch)
+            try:
+                self._background_patches = kuropatch.prepare(
+                    plan, update[0], self._patch_fetch
+                )
+            except directdl.DirectError as exc:
+                # The update itself then takes whole files, so the check counts those (#2597).
+                self._background_patches = None
+                log.info("%s: no update patch: %s", self.game_tag, exc)
         self.background.check_update(
             plan, update[0], self._patch_fetch, workers=workers,
             patches=self._background_patches, chunk_cache=chunk_cache, trusted=trusted,

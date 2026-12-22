@@ -349,6 +349,7 @@ class ArknightsBackend(DirectBackend):
             dropped = tuple(path for path in dropped if path.casefold() not in folded)
         self._remove_retired(plan, dropped)
         try:
+            atomicfile.refuse_links(self._manifest_files_path(), self.install_dir())  # #2598
             atomic_write_json(
                 self._manifest_files_path(),
                 {"game": self.game_tag, "version": str(plan.version), "paths": sorted(current)},

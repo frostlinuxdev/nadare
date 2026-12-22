@@ -289,6 +289,7 @@ def test_the_wine_launch_stops_the_relay_if_it_fails_before_streaming(tmp_path, 
     backend = object.__new__(wine.WineBackend)
     backend.ctx = SimpleNamespace(
         cancel=SimpleNamespace(raise_if_cancelled=lambda: None),
+        name="game",
         profile={},
         emit=lambda event: None,
     )
@@ -302,6 +303,7 @@ def test_the_wine_launch_stops_the_relay_if_it_fails_before_streaming(tmp_path, 
         raise RuntimeError("could not print the command")
 
     backend.build = fake_build
+    backend._prefix = lambda: tmp_path / "prefix"
     backend._runner = lambda: None
     backend.info = fail_info
     backend._run_vcredist = lambda: None

@@ -249,8 +249,9 @@ def _refused(
     if path in home.parents:
         return "a folder that contains your home folder"
     for drive in DRIVE_FOLDERS:
-        if path in (Path(drive), _real(drive)):
-            return f"all of {drive} (list a folder inside it)"
+        for hidden in (Path(drive), _real(drive)):
+            if path == hidden or path in hidden.parents:  # /run holds /run/media (#2598)
+                return f"all of {drive} (list a folder inside it)"
     for system in SYSTEM_FOLDERS:
         if _inside(path, Path(system)):
             return f"in {system}, which belongs to the system"

@@ -21,6 +21,19 @@ LOCK_OPERATIONS = {
 }
 
 
+def policy_name(command: str, action: str | None = None) -> str:
+    """The shared operation policy's name for a CLI command."""
+    if command != "patch":
+        return command
+    # ``patch status`` only reads; apply, update and remove hold the install lock (#1866).
+    return {
+        "apply": "apply_patch",
+        "update": "update_patch",
+        "remove": "remove_patch",
+        **LOCK_OPERATIONS,
+    }.get(action or "", "status")
+
+
 def add_patch_arguments(sp: argparse.ArgumentParser) -> None:
     """The arguments of ``nadare patch`` (#1866), including the external actions."""
     sp.add_argument("action", choices=("status", "apply", "update", "remove", *ACTIONS))

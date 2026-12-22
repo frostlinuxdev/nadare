@@ -82,6 +82,11 @@ _CANCEL_GRACE_S = 0.5
 #: A game that exits non-zero after at least this long had a real session; a quicker
 #: non-zero exit is a failed launch. Stop-requested signal codes are always normal.
 _LAUNCH_EXIT_GRACE_S = 30.0
+#: A game without a graphics driver may wait on its own error window before it ends. After this
+#: long it was a real session, and the Vulkan line came from something else (#2778).
+_NO_DRIVER_EXIT_S = 300.0
+#: How the kernel32 stop of a runner too old for the game ends; the driver is not its cause.
+_OLD_RUNNER_EXIT = 222
 #: How long a Wine abort seen before the game started waits before its box shows: Wine prints
 #: the module table after the crash line, and the box names the module from it (#2161).
 _WAITING_CRASH_SETTLE_MS = 1500
@@ -185,6 +190,7 @@ class BusyMixin:
                 and self._sandbox_ready
                 and not self._sandbox_blocked
             )
+            self._launch_sandboxed = self._sandbox_active  # kept for the box after the end
         self._primary_grace_until = time.monotonic() + _CANCEL_GRACE_S
         self.news_frame.setVisible(False)
         self._started_at = time.time()
@@ -322,12 +328,18 @@ class BusyMixin:
             startup_wine_crash = wine_crash is not None and wine_crash.detected and (
                 fast_failure or waiting_crash == "pending"
             )
+            no_driver = (
+                wine_crash is not None and wine_crash.no_graphics_driver
+                and exit_code not in (0, _OLD_RUNNER_EXIT)
+                and (fast_failure or startup_wine_crash or elapsed < _NO_DRIVER_EXIT_S)
+            )
             facts = getattr(self, "_launch_runner", None) or {}
             runner_notice = runner_failures.record_result(
                 self._profile, str(facts.get("runner") or ""),
-                "failure" if fast_failure or startup_wine_crash
+                "neutral" if no_driver
+                else "failure" if fast_failure or startup_wine_crash
                 else "success" if success else "neutral",
-                wine_crash=startup_wine_crash,
+                wine_crash=startup_wine_crash and not no_driver,
             )
             if exit_code == 0:
                 if self._last_done.lower() not in _GAME_END_LINES:  # CZN says it itself
@@ -341,6 +353,12 @@ class BusyMixin:
                         )
                     else:
                         self._append_line("game exited normally", "done")
+                return
+            if no_driver and not stop_requested and exit_code not in STOPPED_EXIT_CODES:
+                self.show_error(
+                    "The game could not start", self._no_driver_text(),
+                    retry_op=retry_op, failed=True,
+                )
                 return
             runner_note, other_runner = self._runner_note()
             broken_runner = self._broken_runner_text(facts) if runner_notice else ""
@@ -440,6 +458,16 @@ class BusyMixin:
             f" This runner may be broken.{advice}"
         )
 
+    def _no_driver_text(self) -> str:
+        """What to do when the launch found no graphics driver (#2778)."""
+        text = (
+            "The game could not reach your graphics driver. Restart your PC, above all after a "
+            "driver update. If it still fails, check that the graphics driver is installed."
+        )
+        if getattr(self, "_launch_sandboxed", False):
+            text += " You can also try once with the Sandbox off."
+        return text
+
     def _report_waiting_crash(self) -> None:
         """Wine aborted before the game started and the launch is still waiting: say so now.
 
@@ -459,6 +487,9 @@ class BusyMixin:
         self._waiting_crash = "shown"
         if self._profile:
             self.waiting_crash_reported.emit(self._profile)
+        if crash.no_graphics_driver:
+            self.show_error("The game could not start", self._no_driver_text(), None, failed=True)
+            return
         facts = getattr(self, "_launch_runner", None) or {}
         name = str(facts.get("runner") or "")
         notice = runner_failures.record_result(self._profile, name, "failure", wine_crash=True)
@@ -637,7 +668,7 @@ class BusyMixin:
         if self._busy_op == "launch" and "runner_recommended" in data:
             self._launch_runner = dict(data)
         if self._busy_op == "launch" and "sandbox" in data:
-            self._sandbox_active = bool(data["sandbox"])
+            self._sandbox_active = self._launch_sandboxed = bool(data["sandbox"])
             self._apply_sandbox()
         if kind in ("step", "status", "done", "error"):
             # Only a step that says so can be skipped, and only until the next step or the end.

@@ -17,7 +17,7 @@ from runner_layout import make_runner
 from nadare.core import atomicfile, runner_failures, runners
 from nadare.core.events import Event
 
-TAG = "dwproton-11.0-19"
+TAG = "dwproton-11.0-20"
 NAME = TAG + "-x86_64"
 WIN_DIR = Path("files/lib/wine/x86_64-windows")
 WIN32U = WIN_DIR / "win32u.dll"

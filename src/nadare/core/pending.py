@@ -2,11 +2,13 @@
 # Copyright (C) 2026 Nadare contributors
 """One read-only view of every storage operation that did not finish (#1372 phase 3).
 
-Four records can say so, each settled by its own code at startup or on a retry:
+Six records can say so, each settled by its own code at startup or on a retry:
 
 - ``removal_pending`` (:mod:`removal`): Uninstall recorded the folders it was deleting;
 - ``move_originals_pending`` (:mod:`relocate`): a Move still has an original to delete;
 - ``move_in_progress`` (:mod:`relocate`): a Move a crash interrupted;
+- ``paired_move_in_progress`` (:mod:`pairedmove`): a move of game files and prefix together;
+- ``prefix_rebuild`` (:mod:`prefixmove`): a rebuild whose old prefix is still the backup;
 - the import-move journal next to the config (:mod:`importmove`).
 
 This module only reads them (and asks whether a named folder still exists), for the support
@@ -26,12 +28,16 @@ from typing import Any
 REMOVAL = "removal_pending"  # removal._PENDING_REMOVAL
 ORIGINALS = "move_originals_pending"  # relocate.PENDING_ORIGINALS
 IN_PROGRESS = "move_in_progress"  # relocate.MOVE_IN_PROGRESS
+PAIRED = "paired_move_in_progress"  # pairedmove.JOURNAL_KEY
+REBUILD = "prefix_rebuild"  # prefixmove.REBUILD_KEY
 
 #: Shown in the report: what the player pressed, not the record's name.
 LABELS = {
     "removal": "Uninstall",
     "move-original": "Move (original still to delete)",
     "move": "Move",
+    "paired-move": "Move (game files and Wine prefix)",
+    "rebuild": "Rebuild Wine prefix",
     "import-move": "Move into a library",
 }
 
@@ -99,9 +105,9 @@ def _originals(name: str, record: Any) -> list[Unfinished]:
         return [Unfinished(name, "move-original", "damaged record")]
     found = []
     for entry in record:
-        if (isinstance(entry, (list, tuple)) and len(entry) in (2, 4)
+        if (isinstance(entry, (list, tuple)) and len(entry) in (2, 4, 5, 6)
                 and _text(entry[0]) and _text(entry[1])):
-            note = "" if len(entry) == 4 else " (no folder identity: never deleted)"
+            note = "" if len(entry) >= 5 else " (no folder identity: never deleted)"
             found.append(Unfinished(
                 name, "move-original",
                 f"original {_where(entry[0])}, copy {_where(entry[1])}{note}",
@@ -117,6 +123,23 @@ def _in_progress(name: str, record: Any) -> list[Unfinished]:
         return [Unfinished(name, "move", "damaged record")]
     return [Unfinished(
         name, "move", f"from {_where(record['from'])} to {_where(record['to'])}"
+    )]
+
+
+def _paired(name: str, record: Any) -> list[Unfinished]:
+    steps = record.get("steps") if isinstance(record, Mapping) else None
+    if not isinstance(steps, list) or not steps or not all(isinstance(s, Mapping) for s in steps):
+        return [Unfinished(name, "paired-move", "damaged record")]
+    parts = [f"from {_where(s.get('source'))} to {_where(s.get('destination'))}" for s in steps]
+    return [Unfinished(name, "paired-move", f"{record.get('phase')}: {'; '.join(parts)}")]
+
+
+def _rebuild(name: str, record: Any) -> list[Unfinished]:
+    if not isinstance(record, Mapping) or _text(record.get("backup")) is None:
+        return [Unfinished(name, "rebuild", "damaged record")]
+    return [Unfinished(
+        name, "rebuild",
+        f"prefix {_where(record.get('prefix'))}, old prefix {_where(record['backup'])}",
     )]
 
 
@@ -155,6 +178,10 @@ def unfinished(profiles: Any, journal: str | Path | None = None) -> list[Unfinis
                 found += _originals(name, profile[ORIGINALS])
             if profile.get(IN_PROGRESS) is not None:
                 found += _in_progress(name, profile[IN_PROGRESS])
+            if profile.get(PAIRED) is not None:
+                found += _paired(name, profile[PAIRED])
+            if profile.get(REBUILD) is not None:
+                found += _rebuild(name, profile[REBUILD])
     if journal is not None:
         found += _journal(Path(journal))
     return found

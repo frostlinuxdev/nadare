@@ -104,7 +104,9 @@ def _check_movable(prefix: Path) -> None:
     reason = _refusal_reason(prefix)
     if reason is not None:
         raise PrefixMoveError(f"refusing to move {prefix}: it is {reason}")
-    if not prefixguard.is_wine_prefix(prefix) and any(prefix.iterdir()):
+    if not prefixguard.is_wine_prefix(prefix) and any(
+        entry.name not in folderproof.MARKER_NAMES for entry in prefix.iterdir()  # ours (#2596)
+    ):
         # A folder wrongly set as the prefix (Documents, a drive) holds the user's own files:
         # renaming it would make them look gone (#850).
         raise PrefixMoveError(

@@ -169,6 +169,8 @@ class ExternalRecord:
     earlier_markers: tuple[str, ...] = ()
     #: Relative paths in ``files`` that did not exist before the tool ran (created by it, #2066).
     created: tuple[str, ...] = ()
+    #: Size, mtime_ns and observed digest. Keep the expected patch bytes in files (#2585).
+    stamps: dict[str, tuple[int, int, str]] = field(default_factory=dict)
 
 
 #: The site's Azur Promilia how-to: picking a translation, switching, after a game update (b29).
@@ -1217,15 +1219,20 @@ def make_record(
     if not changed:
         raise ExternalToolError(f"{tool.short} did not change any game files")
     files: dict[str, str] = {}
+    stamps = {}
     for rel in changed:
         path = _safe_rel(root, rel)
         try:
+            before = path.stat()
             files[rel] = sha256_file(path)
+            after = path.stat()
+            if (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns):
+                stamps[rel] = (before.st_size, before.st_mtime_ns, files[rel])
         except OSError as exc:
             raise ExternalToolError(f"could not read {rel}: {exc.strerror or exc}") from exc
     return ExternalRecord(
         tool_id=tool.id, tag=tag, exe_sha256=exe_sha256, game_build=game_build, files=files,
-        marker_sha256=marker_sha256,
+        marker_sha256=marker_sha256, stamps=stamps,
         created=tuple(sorted(rel for rel in set(created) if rel in files)),
     )
 
@@ -1265,6 +1272,8 @@ def save_record(root: Path, record: ExternalRecord) -> None:
         "files": record.files,
         "marker_sha256": record.marker_sha256,
     }
+    if record.stamps:
+        data[record.tool_id]["stamps"] = record.stamps
     if not record.complete:
         data[record.tool_id]["complete"] = False
     if record.earlier_markers:
@@ -1294,8 +1303,16 @@ def load_record(root: Path, tool_id: str) -> ExternalRecord | None:
     created = item.get("created")
     if not isinstance(created, list):
         created = []
+    stamps = item.get("stamps")
     return ExternalRecord(
         tool_id=tool_id,
+        stamps={
+            key: (value[0], value[1], value[2])
+            for key, value in (stamps if isinstance(stamps, dict) else {}).items()
+            if isinstance(value, list) and len(value) == 3
+            and type(value[0]) is int and type(value[1]) is int
+            and isinstance(value[2], str) and _HASH_RE.fullmatch(value[2])
+        },
         tag=tag,
         exe_sha256=exe,
         game_build=build if isinstance(build, str) else None,
@@ -1433,11 +1450,38 @@ def state(root: Path, record: ExternalRecord | None) -> str:
     has its pre-patch bytes again: the tool's own undo ran)."""
     if record is None:
         return "none"
-    if record.marker_sha256 and (
-        _marker_sha(tool_by_id(record.tool_id), root) == record.marker_sha256
-    ):
+    tool = tool_by_id(record.tool_id)
+    marker = tool.marker if tool and record.marker_sha256 else None
+    stamps = {}
+    paths = list(record.files)
+    if marker and marker not in record.files:
+        paths.append(marker)
+    for rel in paths:
+        try:
+            path = _safe_rel(Path(root), rel)
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            stamp = record.stamps.get(rel)
+            if stamp and stamp[:2] == (info.st_size, info.st_mtime_ns):
+                stamps[rel] = stamp
+            else:
+                digest = sha256_file(path)
+                after = path.stat()
+                if (info.st_size, info.st_mtime_ns) == (after.st_size, after.st_mtime_ns):
+                    stamps[rel] = (info.st_size, info.st_mtime_ns, digest)
+        except (OSError, ExternalToolError):
+            continue
+    if stamps != record.stamps:
+        # A repair or a tool run may have replaced the record while we read large bundles.
+        try:
+            if load_record(root, record.tool_id) == record:
+                save_record(root, dataclasses.replace(record, stamps=stamps))
+        except (OSError, ExternalToolError):
+            pass  # a read-only install can still report its state
+    if marker and marker in stamps and stamps[marker][2] == record.marker_sha256:
         return "undone"
-    kept = sum(_still_has(root, rel, digest) for rel, digest in record.files.items())
+    kept = sum(rel in stamps and stamps[rel][2] == digest for rel, digest in record.files.items())
     if kept == len(record.files):
         return "applied" if record.complete else "partial"
     return "partial" if kept else "undone"

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
+from ...core import inuse
 from ...core import process as process_core
 from ...core.backends import create as create_backend
 from ...core.config import Config
@@ -132,7 +133,7 @@ class FoundCopiesMixin:
         try:
             known = self._snapshot(name).get("status")
             problem = gamefinder.running_problem(
-                lambda: create_backend(name, self.config).status(), known
+                lambda: inuse.status(create_backend(name, self.config)), known
             )
             if problem is not None:
                 # The page already shows it is running; a modal box here would only repeat it.

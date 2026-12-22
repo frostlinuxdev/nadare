@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from _backend_helpers import make_context
+from runner_layout import make_runner
 
 from nadare.backends.czn.backend import CznBackend
 from nadare.core import runners
@@ -13,9 +14,7 @@ from nadare.core.backends import BackendError
 def test_fallback_runner_is_not_offered_for_deletion(tmp_path, monkeypatch):
     root = tmp_path / "runners"
     root.mkdir()
-    fallback = root / "dwproton-11.0-16-x86_64"
-    fallback.mkdir()
-    (fallback / "proton").write_text("#!/bin/sh\n")
+    fallback = make_runner(root / "dwproton-11.0-16-x86_64")
     monkeypatch.setattr(runners.paths, "runners_dir", lambda: root)
     monkeypatch.setattr(runners, "steam_runners", lambda: [])
 

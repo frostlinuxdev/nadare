@@ -8,6 +8,7 @@ suite also runs without ``PYTHONPATH=src``.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import threading
@@ -28,6 +29,12 @@ if str(_SRC) not in sys.path:
 
 # A worker ended by pytest-timeout must not leave --dist loadfile waiting forever.
 from _xdist_loadfile import pytest_xdist_make_scheduler  # noqa: E402, F401
+
+
+@contextlib.contextmanager
+def _no_window_icon(backend, game_pids, source, cancel):
+    """Play's window-icon keeper doing nothing (see :func:`_isolated_environment`)."""
+    yield
 
 
 @pytest.fixture(autouse=True)
@@ -112,6 +119,13 @@ def _isolated_environment(
     if request.module.__name__ != "test_hostlibs":
         monkeypatch.setattr(hostlibs, "missing_32bit", lambda: [])
         monkeypatch.setattr(hostlibs, "missing_gl", lambda: [])
+
+    # Play's window-icon keeper writes to X11 windows (#2578): no launch test may touch the
+    # real display of the PC the tests run on. Its own tests use fakes.
+    if request.module.__name__ != "test_window_icon_2578":
+        from nadare.core import windowicon
+
+        monkeypatch.setattr(windowicon, "keep", _no_window_icon)
 
     # Installers need a display (#437); CI has none. Tests that exercise the
     # headless refusal remove it again.

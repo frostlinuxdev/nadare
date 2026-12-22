@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
+import logging
 import os
 import threading
 import time
@@ -20,8 +21,10 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from . import paths
+from . import atomicfile, paths, process
 from .backends import BackendError
+
+log = logging.getLogger(__name__)
 
 #: Set in the environment of a child process the lock's holder starts itself (CZN's pre-launch
 #: updater, #2102): the resolved lock path it may ignore. Its own parent's lock is not another
@@ -126,6 +129,40 @@ def running(prefix: str | os.PathLike[str]) -> bool:
         return False
 
 
+def held_locks() -> list[str]:
+    """Every lock someone holds in Nadare's state folder: operation locks of *any* profile
+    (another ``--config``, a profile made after this config was read) and Flatpak run locks.
+
+    Deleting the state folder under a held lock lets a second owner take a fresh file while
+    the first still runs (#1499), and renaming the data folder takes the files away from the
+    one who writes them. A lock that cannot be probed counts as held."""
+    held: list[str] = []
+    for folder in (paths.state_dir() / process.LOCK_DIR_NAME, paths.state_dir() / "running"):
+        try:
+            files = sorted(p for p in folder.iterdir() if p.name.endswith(".lock"))
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            held.append(f"{folder} ({exc})")
+            continue
+        for path in files:
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+            except OSError as exc:
+                held.append(f"{path.name} ({exc})")
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if not process.flock_unavailable(exc):
+                    held.append(path.name)
+            finally:
+                os.close(fd)  # closing drops a lock this probe took
+    return held
+
+
 def held_env(prefix: str | os.PathLike[str]) -> dict[str, str]:
     """The environment a child of the lock's holder gets, so it does not count that lock (#2102)."""
     return {HELD_ENV: str(_lock_path(prefix))}
@@ -136,11 +173,22 @@ def held_by_parent(prefix: str | os.PathLike[str]) -> bool:
     return os.environ.get(HELD_ENV) == str(_lock_path(prefix))
 
 
-def request_stop(prefix: str | os.PathLike[str]) -> None:
-    """Ask the instance holding the run lock to stop its game."""
-    path = _stop_path(prefix)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.touch()
+def request_stop(prefix: str | os.PathLike[str]) -> bytes:
+    """Ask the lock holder to stop. Older holders only check that the file exists."""
+    request = os.urandom(16)
+    atomicfile.write(_stop_path(prefix), request, make_parent=True)
+    return request
+
+
+def stop_reply(prefix: str | os.PathLike[str], request: bytes) -> bool | None:
+    """Ignore a previous launch's reply or a peer that does not send one."""
+    try:
+        reply = atomicfile.read_regular_bytes(state_path(prefix, ".reply"), max_bytes=17)
+    except OSError:
+        return None
+    if reply[:-1] == request and reply[-1:] in (b"0", b"1"):
+        return reply[-1:] == b"1"
+    return None
 
 
 def stop_requested(prefix: str | os.PathLike[str]) -> bool:
@@ -158,6 +206,7 @@ __all__ = [
     "request_stop",
     "running",
     "stop_requested",
+    "stop_reply",
 ]
 
 
@@ -170,10 +219,27 @@ def guard(
         done = threading.Event()
 
         def watch() -> None:
+            answered: bytes | None = None
             while not done.wait(0.2):
                 if stop_requested(prefix):
-                    on_stop()
-                    return
+                    try:
+                        request = atomicfile.read_regular_bytes(_stop_path(prefix), max_bytes=16)
+                    except OSError:
+                        request = b""
+                    if request == answered:
+                        continue
+                    # A game that ignored the first Stop gets the next one too.
+                    answered = request
+                    try:
+                        stopped = on_stop()
+                    except Exception as exc:  # noqa: BLE001 - keep listening for the next Stop
+                        log.warning("the requested stop failed: %s", exc)
+                        stopped = False
+                    if len(request) == 16 and isinstance(stopped, bool):
+                        with contextlib.suppress(OSError):
+                            atomicfile.write(
+                                state_path(prefix, ".reply"), request + (b"1" if stopped else b"0")
+                            )
 
         thread = threading.Thread(target=watch, daemon=True, name="nadare-runlock")
         thread.start()

@@ -119,7 +119,7 @@ def test_only_installer_files_are_touched() -> None:
         _file("czn/.MicrosoftEdgeWebView2RuntimeInstallerX64.exe.lock"),
         _file("arknights-yostar/manifest.json"),
         _file("nikke-latest/NIKKE.json"),
-        _file("runners/dwproton-11.0-19-x86_64.tar.xz"),
+        _file("runners/dwproton-11.0-20-x86_64.tar.xz"),
         _file(f"umu/{VC}"),  # a folder the table does not own
         _file(VC),  # the cache root itself
     ]

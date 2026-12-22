@@ -12,7 +12,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import diskspace, execmount, pairedstorage, process, vcredist
+from . import diskspace, execmount, inuse, pairedstorage, process, vcredist
 from .backends import BackendError
 
 
@@ -192,12 +192,34 @@ def policy_for(operation: str) -> OperationPolicy:
     return POLICIES[operation.replace("-", "_")]
 
 
+def refuse_launch_during_operation(name: str) -> None:
+    """Do not start a game whose files an install, update, repair or removal is changing."""
+    if process.launch_blocked(name):
+        raise BackendError(process.OPERATION_IN_PROGRESS.format(name=name))
+
+
+def refuse_while_played(operation: str, backend: object) -> None:
+    """Do not change the files of a game another Nadare window is running (#2589).
+
+    Call it with the operation lock held. Play takes its run lock and then looks for an
+    operation; this looks for the run lock after taking the operation lock, so whichever of
+    the two comes second sees the first. The backends look for processes themselves.
+    """
+    policy = policy_for(operation)
+    if not (policy.mutating and policy.locked) or policy.running == "allowed":
+        return
+    if inuse.played_elsewhere(backend):
+        raise BackendError(
+            "The game is running in another Nadare window. Stop it there, then try again.", 8
+        )
+
+
 @contextmanager
 def operation_lock(operation: str, name: str):
     """Acquire profile resources and release them on every exit, including partial acquire."""
     policy = policy_for(operation)
-    if operation == "launch" and process.launch_blocked(name):
-        raise BackendError(process.OPERATION_IN_PROGRESS.format(name=name))
+    if operation == "launch":
+        refuse_launch_during_operation(name)
     with ExitStack() as resources:
         for resource in policy.resources:
             lock = (

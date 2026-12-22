@@ -245,6 +245,7 @@ class GameView(
         self._predownload_version = ""
         self._predownload_ready = False
         self._predownload_running = False
+        self._predownload_paused = False
         self._predownload_fraction: float | None = None
 
         self._timer = QTimer(self)
@@ -289,9 +290,48 @@ class GameView(
         self.more_button.setObjectName("GhostButton")
         self.more_button.setAccessibleName("More")
         self.more_button.setToolTip(
-            i18n.tr("More: move or remove this game, add it to the app menu, the desktop or Steam")
+            i18n.tr("Manage game files, safety checks and shortcuts")
         )
         self.more_menu = QMenu(self.more_button)
+        self.more_menu.setToolTipsVisible(True)
+        # While the primary says UPDATE this action plays the installed version instead, so
+        # the page never shows two Update buttons and a failing update check never locks
+        # the game (#1907). ``_refresh_actions`` sets its text and what it does.
+        self.update_btn = self.more_menu.addAction("Update")
+        self._update_btn_op = "update"
+        self.update_btn.triggered.connect(lambda: self.action_requested.emit(self._update_btn_op))
+        self.verify = self.more_menu.addAction("Check game files")
+        self.verify.setToolTip(
+            "Compares the installed game files with the official list. "
+            "Does not change or download anything."
+        )
+        self._verify_tip = self.verify.toolTip()
+        self.verify.triggered.connect(lambda: self.action_requested.emit("verify"))
+        self.quick_check_btn = self.more_menu.addAction(i18n.tr("Quick check"))
+        self.quick_check_btn.setToolTip(
+            i18n.tr(
+                "Checks that every game file is there at its expected size, in seconds. "
+                "Does not compare contents: use Check game files for that."
+            )
+        )
+        self._quick_check_tip = self.quick_check_btn.toolTip()
+        self.quick_check_btn.triggered.connect(lambda: self.action_requested.emit("verify_quick"))
+        self.quick_check_btn.setVisible(False)
+        self.repair_btn = self.more_menu.addAction("Repair files")
+        self.repair_btn.setToolTip(
+            "Re-check every game file and re-download the ones that are missing or damaged"
+        )
+        self._repair_tip = self.repair_btn.toolTip()
+        self.repair_btn.triggered.connect(lambda: self.action_requested.emit("repair"))
+        self.safety = self.more_menu.addAction(i18n.tr("Safety check"))
+        self.safety.setToolTip(
+            i18n.tr(
+                "Looks for signs of known attacks in this game's files. "
+                "It only reads: nothing is changed or uploaded."
+            )
+        )
+        self.safety.triggered.connect(lambda: self.safety_check_requested.emit(self._profile))
+        self.more_menu.addSeparator()
         self.more_menu.addAction("Move game…").triggered.connect(
             lambda: self.move_requested.emit(self._profile)
         )
@@ -356,8 +396,8 @@ class GameView(
         hero = HeroCard()
         self.hero = hero
         hero_layout = QHBoxLayout(hero)
-        hero_layout.setContentsMargins(26, 24, 26, 24)
-        hero_layout.setSpacing(26)
+        hero_layout.setContentsMargins(18, 24, 18, 24)
+        hero_layout.setSpacing(16)
 
         copy = QVBoxLayout()
         copy.setSpacing(9)
@@ -478,6 +518,20 @@ class GameView(
         primary_row.addWidget(self.stop_button)
         copy.addLayout(primary_row)
 
+        # A text action below Play becomes a plain receipt when the files are ready (#2583).
+        self.predownload_btn = QPushButton()
+        self.predownload_btn.setObjectName("PredownloadLink")
+        self.predownload_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.predownload_btn.clicked.connect(self._on_predownload_clicked)
+        self.predownload_btn.hide()
+        copy.addWidget(self.predownload_btn)
+        self.predownload_ready_label = QLabel()
+        self.predownload_ready_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.predownload_ready_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.predownload_ready_label.setWordWrap(True)
+        self.predownload_ready_label.hide()
+        copy.addWidget(self.predownload_ready_label)
+
         # An icon, not a word: the pause symbol reads the same in every language.
         self.pause_button = QPushButton()
         self.pause_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPause))
@@ -537,43 +591,6 @@ class GameView(
         self.logout.setObjectName("GhostButton")
         self.logout.clicked.connect(lambda: self.action_requested.emit("logout"))
         self.logout.setVisible(False)
-        # While the primary says UPDATE this button plays the installed version instead, so
-        # the page never shows two Update buttons and a failing update check never locks
-        # the game (#1907). ``_refresh_actions`` sets its text and what it does.
-        self.update_btn = QPushButton("Update")
-        self.update_btn.setObjectName("GhostButton")
-        self._update_btn_op = "update"
-        self.update_btn.clicked.connect(lambda: self.action_requested.emit(self._update_btn_op))
-        self.predownload_btn = QPushButton()
-        self.predownload_btn.setObjectName("GhostButton")
-        self.predownload_btn.clicked.connect(self._on_predownload_clicked)
-        self.predownload_btn.setVisible(False)
-        self.verify = QPushButton("Check game files")
-        self.verify.setObjectName("GhostButton")
-        self.verify.setToolTip(
-            "Compares the installed game files with the official list. "
-            "Does not change or download anything."
-        )
-        self._verify_tip = self.verify.toolTip()
-        self.verify.clicked.connect(lambda: self.action_requested.emit("verify"))
-        self.quick_check_btn = QPushButton(i18n.tr("Quick check"))
-        self.quick_check_btn.setObjectName("GhostButton")
-        self.quick_check_btn.setToolTip(
-            i18n.tr(
-                "Checks that every game file is there at its expected size, in seconds. "
-                "Does not compare contents: use Check game files for that."
-            )
-        )
-        self._quick_check_tip = self.quick_check_btn.toolTip()
-        self.quick_check_btn.clicked.connect(lambda: self.action_requested.emit("verify_quick"))
-        self.quick_check_btn.setVisible(False)
-        self.repair_btn = QPushButton("Repair files")
-        self.repair_btn.setObjectName("GhostButton")
-        self.repair_btn.setToolTip(
-            "Re-check every game file and re-download the ones that are missing or damaged"
-        )
-        self._repair_tip = self.repair_btn.toolTip()
-        self.repair_btn.clicked.connect(lambda: self.action_requested.emit("repair"))
         self.steam_setup_btn = QPushButton("Set up")
         self.steam_setup_btn.setObjectName("GhostButton")
         self.steam_setup_btn.setToolTip(
@@ -582,15 +599,6 @@ class GameView(
         )
         self.steam_setup_btn.setVisible(False)
         self.steam_setup_btn.clicked.connect(self.steam_setup_requested.emit)
-        self.safety = QPushButton(i18n.tr("Safety check"))
-        self.safety.setObjectName("GhostButton")
-        self.safety.setToolTip(
-            i18n.tr(
-                "Looks for signs of known attacks in this game's files. "
-                "It only reads: nothing is changed or uploaded."
-            )
-        )
-        self.safety.clicked.connect(lambda: self.safety_check_requested.emit(self._profile))
         self.logs = QPushButton("Open logs")
         self.logs.setObjectName("GhostButton")
         self.logs.clicked.connect(self._open_logs)
@@ -600,13 +608,7 @@ class GameView(
         for button in (
             self.login,
             self.logout,
-            self.update_btn,
-            self.predownload_btn,
-            self.verify,
-            self.quick_check_btn,
-            self.repair_btn,
             self.steam_setup_btn,
-            self.safety,
             self.logs,
             self.report,
         ):
@@ -1048,8 +1050,10 @@ class GameView(
         self._predownload_version = ""
         self._predownload_ready = False
         self._predownload_running = False
+        self._predownload_paused = False
         self._predownload_fraction = None
         self.predownload_btn.setVisible(False)
+        self.predownload_ready_label.hide()
         # Switching games ends the previous game's operation on this page. The
         # timer/elapsed clock belonged to that page state; MainWindow restores
         # set_busy below when the *new* profile is itself running an operation.
@@ -1194,10 +1198,11 @@ class GameView(
         self.images.wait(timeout_ms)
 
     def set_predownload_progress(
-        self, active: bool, fraction: float | None = None
+        self, active: bool, fraction: float | None = None, *, paused: bool = False
     ) -> None:
         """Show a predownload running beside the normal page, without disabling Play."""
         self._predownload_running = active
+        self._predownload_paused = paused
         self._predownload_fraction = fraction if active else None
         self._refresh_predownload_button()
 
@@ -1208,14 +1213,15 @@ class GameView(
             self.predownload_requested.emit()
 
     def _refresh_predownload_button(self) -> None:
-        """Pick the one of four states the button can have, or hide it when there is none."""
+        """A paused predownload retains its own action and leaves Play available (#2583)."""
         version = self._predownload_version
+        self.predownload_ready_label.hide()
         if self._predownload_running:
             text = f"Predownloading {version}…" if version else "Predownloading…"
             if self._predownload_fraction is not None:
                 percent = int(self._predownload_fraction * 100)
                 text = f"{text} {percent}%"
-            self.predownload_btn.setText(text)
+            self.predownload_btn.setText(f"{text} · Stop")
             self.predownload_btn.setToolTip(
                 "Click to stop. What is downloaded so far is kept."
             )
@@ -1224,16 +1230,17 @@ class GameView(
         elif not version:
             self.predownload_btn.setVisible(False)
         elif self._predownload_ready:
-            self.predownload_btn.setText(f"{version} predownloaded")
-            self.predownload_btn.setToolTip(
-                f"Version {version} is downloaded. The update on release day will use it."
-            )
-            self.predownload_btn.setEnabled(False)
-            self.predownload_btn.setVisible(True)
+            self.predownload_btn.hide()
+            self.predownload_ready_label.setText(f"{version} ready, installs when it releases")
+            self.predownload_ready_label.show()
         else:
             paused = self._paused_op is not None
             busy = self._busy_op not in (None, "launch", "stop")
-            self.predownload_btn.setText(f"Predownload {version}")
+            if self._predownload_paused:
+                text, action = f"{version} predownload paused", "Resume"
+            else:
+                text, action = f"{version} is available early", "Download now"
+            self.predownload_btn.setText(text if paused or busy else f"{text} · {action}")
             if paused:
                 self.predownload_btn.setToolTip(
                     i18n.tr("Resume or cancel the paused download first.")
@@ -1241,6 +1248,10 @@ class GameView(
             elif busy:
                 self.predownload_btn.setToolTip(
                     i18n.tr("Wait for the current operation to finish before predownloading.")
+                )
+            elif self._predownload_paused:
+                self.predownload_btn.setToolTip(
+                    i18n.tr("Resume from the files already downloaded.")
                 )
             else:
                 self.predownload_btn.setToolTip(

@@ -23,6 +23,21 @@ from pathlib import Path
 FLOCK_UNSUPPORTED = frozenset({errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP})
 
 
+def refuse_links(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> None:
+    """Raise ``OSError`` when a folder between ``root`` and ``path`` is a link (#2598).
+
+    A game can write to its own folder and prefix, so a folder Nadare writes into there may be
+    a link it planted. ``root`` itself is the player's choice and may be one. The file at
+    ``path`` is not checked: :func:`write` replaces a link there, it never follows it.
+    """
+    root = Path(root)
+    folder = root
+    for part in Path(path).relative_to(root).parts[:-1]:
+        folder = folder / part
+        if folder.is_symlink():
+            raise OSError(errno.ELOOP, "refusing to write through a link", os.fspath(folder))
+
+
 def write(
     path: str | os.PathLike[str],
     data: str | bytes,

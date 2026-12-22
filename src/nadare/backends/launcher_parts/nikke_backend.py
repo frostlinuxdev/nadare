@@ -576,6 +576,13 @@ class NikkeBackend(LauncherBackend):
                 process.OPERATION_IN_PROGRESS.format(name=self.display_name)
             ) from None
         try:
+            if (
+                self._running_elsewhere()
+                or _launcher.scan_pids(self._patterns())
+                or _launcher.scan_pids(ProcessQuery(prefix=str(self.prefix())))
+            ):
+                self.info("NIKKE started in the meantime; not updating the game now")
+                return
             self._update_before_play_locked()
         finally:
             lock.release()
@@ -1436,6 +1443,11 @@ class NikkeBackend(LauncherBackend):
         target = self._launcher_root()
         destination = endfield_shim.win_path(self.prefix(), target)
         folder = _wine_user_dir(self.prefix()) / "AppData" / "Local" / "nikkeminiloader"
+        try:
+            # The clean-up below would delete outside the prefix through a planted link (#2732).
+            atomicfile.refuse_links(folder, self.prefix())
+        except OSError as exc:
+            raise SilentInstallUnavailable(f"a folder in the prefix is a link: {exc}") from exc
         # Nadare's own unpack folder, started clean: a downloader left by an earlier version must
         # never be mistaken for the one in this installer.
         if folder.is_dir() and not folder.is_symlink():

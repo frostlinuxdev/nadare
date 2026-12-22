@@ -339,10 +339,10 @@ class TestGuiWiring:
                 type(window)._real_maybe_start_check_update,
             )
             window._after_status("sample")
-            window._update_checked["sample"] = time.time() - 890
+            window._full_checked["sample"] = time.time() - 890
             window._after_status("sample")
             assert seen.count("check_update") == 1
-            window._update_checked["sample"] = time.time() - 901
+            window._full_checked["sample"] = time.time() - 901
             window._after_status("sample")
             assert seen.count("check_update") == 2
         finally:

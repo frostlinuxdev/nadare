@@ -349,6 +349,9 @@ def _parse_manifest(payload: Any, source: str = "") -> Manifest:
             )
     if not isinstance(files_raw, list):
         raise ManifestError("manifest files is not a list")
+    if not files_raw:
+        # A game has files. An empty list would remove every file already here (#2595).
+        raise ManifestError("manifest lists no files")
     files: list[ManifestFile] = []
     seen: set[str] = set()
     for item in files_raw:

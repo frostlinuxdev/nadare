@@ -4,7 +4,7 @@
 With an update available the primary already says UPDATE, and the row under it used to
 show a second "Update" that did the same thing, while nothing on the page could start the
 installed version. A wrong or failing update check (Strinova, #1905) then locked the game.
-The row's button now offers "Play without updating" in that state, and stays "Update"
+The menu action now offers "Play without updating" in that state, and stays "Update"
 otherwise.
 """
 
@@ -45,7 +45,7 @@ def _installed(update: bool) -> Status:
     return Status(state="installed", data={"update_available": update})
 
 
-def test_with_an_update_the_row_offers_to_play_the_installed_version(page):
+def test_with_an_update_the_menu_offers_to_play_the_installed_version(page):
     page.set_status(_installed(True))
     assert page.primary.text() == "UPDATE"
     assert page.update_btn.text() == "Play without updating"
@@ -55,7 +55,7 @@ def test_with_an_update_the_row_offers_to_play_the_installed_version(page):
 
 def test_play_without_updating_launches_and_the_primary_still_updates(page):
     page.set_status(_installed(True))
-    page.update_btn.click()
+    page.update_btn.trigger()
     page.primary.click()
     assert page.emitted == ["launch", "update"]
 
@@ -66,15 +66,15 @@ def test_there_is_only_one_update_button_with_an_update(page):
     assert labels.count("update") == 1
 
 
-def test_without_an_update_the_row_button_updates(page):
+def test_without_an_update_the_menu_button_updates(page):
     page.set_status(_installed(False))
     assert page.primary.text() == "LAUNCH"
     assert page.update_btn.text() == "Update"
-    page.update_btn.click()
+    page.update_btn.trigger()
     assert page.emitted == ["update"]
 
 
-def test_the_row_button_follows_the_status_both_ways(page):
+def test_the_menu_button_follows_the_status_both_ways(page):
     page.set_status(_installed(True))
     page.set_status(_installed(False))
     assert page.update_btn.text() == "Update"

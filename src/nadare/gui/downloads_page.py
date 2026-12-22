@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .game_view_parts.shared import OneLineLabel
-from .i18n import tr_n
+from .i18n import tr, tr_n
 from .images import ImageLoader
 from .theme import badge_style, cover_pixmap, scaled, set_state_property
 
@@ -55,6 +55,19 @@ def row_badge(state: str, operation: str) -> tuple[str, str]:
     A running row says what it runs; a waiting, paused, finished or elsewhere row says that
     instead, so a queued install never claims to be installing while it waits.
     """
+    if operation == "predownload":
+        if state == "offered":
+            return "info", tr("AVAILABLE EARLY")
+        if state == "finished":
+            return "ok", tr("READY")
+        if state == "running":
+            return "info", tr("PREDOWNLOADING")
+    if state == "available":
+        return "info", tr("UPDATE AVAILABLE")
+    if state == "interrupted":
+        if operation == "update":
+            return "warn", tr("UPDATE INTERRUPTED")
+        return "warn", tr("INSTALL INTERRUPTED")
     key = _BADGE_OPERATIONS.get(operation, operation) if state == "running" else state
     return badge_style(key)
 
@@ -66,8 +79,19 @@ _ELSEWHERE_TEXT = (
 )
 
 
-def downloads_label(active: int, paused: int) -> tuple[str, str]:
+def downloads_label(
+    active: int, paused: int, available: int = 0, failed: int = 0
+) -> tuple[str, str]:
     """``(text, tooltip)`` for the Downloads entry: running and waiting, and paused apart (#941)."""
+    if failed:
+        _, tip = downloads_label(active, paused, available)
+        count = active + paused + available + failed
+        return f"Downloads ({count})", " · ".join(filter(None, (tip, f"{failed} failed")))
+    if available:
+        count = active + paused + available
+        _, tip = downloads_label(active, paused)
+        updates = tr("Updates available: {count}", count=available)
+        return f"Downloads ({count})", " · ".join(filter(None, (tip, updates)))
     if active and paused:
         return f"Downloads ({active} · {paused} paused)", (
             f"{active} downloading or waiting, {paused} paused"
@@ -84,7 +108,7 @@ class DownloadRow:
     profile: str
     title: str
     operation: str  # install, update or repair
-    state: str  # running, waiting, paused, or elsewhere (another process holds the lock)
+    state: str  # running, waiting, paused, elsewhere, available or interrupted
     detail: str = ""  # running: the current step, in the app's own words
     fraction: float | None = None  # running: 0..1, or None while nothing is measurable
     eta: str = ""
@@ -93,6 +117,7 @@ class DownloadRow:
     can_now: bool = False  # waiting: the running install can be paused to start this one
     parent_profile: str = ""  # runner rows: the game it belongs under, if any
     cancel_tip: str = ""  # a row that needs its own words for what Cancel stops
+    blocked: str = ""  # reason an available update must wait
     art: tuple[str, ...] = ()  # cover candidates, best first, as the library tries them (#1623)
 
 
@@ -186,7 +211,9 @@ class DownloadRowWidget(QFrame):
             "afterwards. Nothing already downloaded is lost.",
         )
         self.cancel_btn = _button("Cancel", _CANCEL_TIP)
+        self.update_btn = _button(tr("Update"), tr("Update this game"))
         for button in (
+            self.update_btn,
             self.pause_btn,
             self.resume_btn,
             self.next_btn,
@@ -229,10 +256,23 @@ class DownloadRowWidget(QFrame):
         paused_offline = row.state == "paused_offline"
         paused = row.state in ("paused", "paused_offline")
         elsewhere = row.state == "elsewhere"
-        if elsewhere:
+        available = row.state in ("available", "offered", "failed", "interrupted")
+        if row.operation == "predownload":
+            self.update_btn.setText(tr("Retry") if row.state == "failed" else tr("Download"))
+            self.update_btn.setToolTip(tr("Download before release"))
+        elif row.state == "interrupted":
+            self.update_btn.setText(tr("Resume"))
+            self.update_btn.setToolTip(tr("Finish the download that stopped part-way"))
+        else:
+            self.update_btn.setText(tr("Update"))
+            self.update_btn.setToolTip(tr("Update this game"))
+        self.update_btn.setVisible(available and not row.blocked)
+        if available:
+            self._set_status(" · ".join(filter(None, (row.blocked, row.detail))))
+        elif elsewhere:
             self._set_status(_ELSEWHERE_TEXT)
         elif row.state == "finished":
-            self._set_status("Finished")
+            self._set_status(row.detail or "Finished")
         elif running:
             self._set_status(row.detail or "Starting…")
         elif waiting:
@@ -251,6 +291,11 @@ class DownloadRowWidget(QFrame):
                 f"{_operation_word(row.operation)} · "
                 "Paused. Everything downloaded so far is kept."
             )
+        # Reserve progress space so a click does not move the rows below this one.
+        for label in (self.bar, self.eta_label):
+            policy = label.sizePolicy()
+            policy.setRetainSizeWhenHidden(row.operation == "update")
+            label.setSizePolicy(policy)
         self.bar.setVisible(running)
         self.eta_label.setVisible(running)
         if running:
@@ -260,7 +305,7 @@ class DownloadRowWidget(QFrame):
         self.next_btn.setVisible(waiting and row.ahead > 0)
         self.now_btn.setVisible(waiting and row.can_now)
         # Nothing here can stop or resume another process's job; the lock would refuse it.
-        self.cancel_btn.setVisible(row.state not in ("finished", "elsewhere"))
+        self.cancel_btn.setVisible(not available and row.state not in ("finished", "elsewhere"))
         self.cancel_btn.setToolTip(
             row.cancel_tip
             or (_CANCEL_KEEPS_TIP if (row.can_pause or paused) else _CANCEL_TIP)
@@ -296,6 +341,8 @@ class DownloadRowWidget(QFrame):
 
 
 class DownloadsPage(QWidget):
+    predownload_requested = pyqtSignal(str, str)
+    update_requested = pyqtSignal(str)
     pause_requested = pyqtSignal(str)
     resume_requested = pyqtSignal(str)
     cancel_requested = pyqtSignal(str)
@@ -306,6 +353,7 @@ class DownloadsPage(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._rows: dict[str, DownloadRowWidget] = {}
+        self._last_rows: dict[str, DownloadRow] = {}
         self._images = ImageLoader(capacity=32, parent=self)
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 18)
@@ -315,7 +363,15 @@ class DownloadsPage(QWidget):
         root.addWidget(kicker)
         title = QLabel("Downloads")
         title.setObjectName("Title")
-        root.addWidget(title)
+        heading = QHBoxLayout()
+        heading.addWidget(title, 1)
+        self.update_all_btn = _button(tr("Update all"), tr("Queue all available updates"))
+        policy = self.update_all_btn.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.update_all_btn.setSizePolicy(policy)
+        self.update_all_btn.hide()
+        heading.addWidget(self.update_all_btn)
+        root.addLayout(heading)
         subtitle = QLabel(
             "Game downloads and Proton runners. Installs, updates and repairs run one "
             "at a time."
@@ -358,27 +414,37 @@ class DownloadsPage(QWidget):
         return self._rows.get(profile)
 
     def set_rows(self, rows: list[DownloadRow]) -> None:
-        wanted = {row.profile for row in rows}
+        current = {row.profile: row for row in rows}
+        if current and current == self._last_rows and list(current) == list(self._last_rows):
+            return
+        self.update_all_btn.setVisible(
+            sum(
+                row.operation == "update"
+                and row.state in ("available", "interrupted")
+                and not row.blocked
+                for row in rows
+            )
+            > 1
+        )
+        wanted = set(current)
         for profile in [name for name in self._rows if name not in wanted]:
             widget = self._rows.pop(profile)
             self._list.removeWidget(widget)
             widget.hide()
             widget.deleteLater()
-        for row in rows:
+        for index, row in enumerate(rows):
             widget = self._rows.get(row.profile)
             if widget is None:
                 widget = DownloadRowWidget(row.profile)
                 self._wire(widget, row.profile)
                 self._rows[row.profile] = widget
-            widget.apply(row)
-            self._request_art(widget, row.art)
-        # Put the (kept) widgets in the order given; the trailing stretch stays last.
-        while self._list.count():
-            self._list.takeAt(0)
-        for row in rows:
-            self._list.addWidget(self._rows[row.profile])
-            self._rows[row.profile].show()
-        self._list.addStretch(1)
+            if self._last_rows.get(row.profile) != row:
+                widget.apply(row)
+                self._request_art(widget, row.art)
+            if self._list.itemAt(index).widget() is not widget:
+                self._list.insertWidget(index, widget)
+                widget.show()
+        self._last_rows = current
         self.empty_title.setVisible(not rows)
         self.empty_label.setVisible(not rows)
         gap = self._empty_gap.spacerItem() if self._empty_gap is not None else None
@@ -407,9 +473,21 @@ class DownloadsPage(QWidget):
         self._images.wait(timeout_ms)
 
     def _wire(self, widget: DownloadRowWidget, profile: str) -> None:
+        if profile.startswith("predownload:"):
+            name = profile.removeprefix("predownload:")
+            widget.clicked.connect(lambda: self.open_requested.emit(name))
+            for button, action in (
+                (widget.update_btn, "start"), (widget.pause_btn, "pause"),
+                (widget.resume_btn, "resume"), (widget.cancel_btn, "cancel"),
+            ):
+                button.clicked.connect(
+                    lambda _checked=False, op=action: self.predownload_requested.emit(name, op)
+                )
+            return
         if not profile.startswith("runner:"):
             widget.clicked.connect(lambda: self.open_requested.emit(profile))
         for button, signal in (
+            (widget.update_btn, self.update_requested),
             (widget.pause_btn, self.pause_requested),
             (widget.resume_btn, self.resume_requested),
             (widget.cancel_btn, self.cancel_requested),

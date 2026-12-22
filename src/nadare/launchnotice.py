@@ -347,11 +347,20 @@ def _direct_update_needed(backend: Any, name: str) -> str | None:
         return
     if not gamefacts.update_available(status):
         return
+    if not backend.ctx.published_version_fresh(latest_record.get("checked_at")):
+        # The check above keeps an old answer when the publisher cannot be reached.
+        log.info("%s: the latest version could not be confirmed; launching anyway", game)
+        return
     installed = str(status.version or (status.data or {}).get("version") or "")
     data = status.data or {}
-    if data.get("pending_quality") or data.get("pending_voice_packs"):
-        # A switched WuWa tier or missing NTE voice packs (#2373) set update_available while
-        # the game version is current; only block when a newer version is published (#2282).
+    if (
+        data.get("pending_quality")
+        or data.get("pending_voice_packs")
+        or data.get("pending_game_files")
+    ):
+        # A switched WuWa tier, missing NTE voice packs (#2373) or NTE 1.6 files an older
+        # Nadare left out (#2580) set update_available while the game version is current;
+        # only block when a newer version is published (#2282).
         published = str(latest_record["version"])
         if (
             not installed

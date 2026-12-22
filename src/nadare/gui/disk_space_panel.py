@@ -174,7 +174,7 @@ class DiskSpacePanel(QWidget):
         self.web_rows: list[ClearRow] = []
         #: Set once a Clear button really removed something (the tests wait on it).
         self.cleared_once = False
-        self._signals = _Signals(self)
+        self._signals = _Signals()
         self._signals.measured.connect(self._on_measured)
         self._signals.runtimes.connect(self._on_runtimes)
         self.runtime_folders = []
@@ -249,11 +249,8 @@ class DiskSpacePanel(QWidget):
         self.signin_label.setWordWrap(True)
         self.signin_button = QPushButton(i18n.tr("Remove…"))
         self.signin_button.setObjectName("GhostButton")
-        self.signin_button.setToolTip(i18n.tr(
-            "Delete the window Mongil signs in with. The next sign-in asks whether to "
-            "download it again or to use your browser."
-        ))
-        self.signin_button.clicked.connect(self._remove_signin)
+        self.signin_button.clicked.connect(self._on_signin_button)
+        self._signin_browser = False
         self.signin_row = _row(self.signin_label, self.signin_button)
         layout.addWidget(self.signin_row)
         self._show_signin(0)
@@ -311,8 +308,14 @@ class DiskSpacePanel(QWidget):
         if self._config is None or not self.runtime_folders:
             return
         dialog = RuntimeFoldersDialog(self._config, self.runtime_folders, self)
+        self._run_review(dialog)
+
+    def _run_review(self, dialog: ProfileFoldersDialog) -> None:
+        """Show ``dialog`` and measure again when it deleted something, also after it closed."""
         dialog.exec()
-        if dialog.deleted_any:
+        if dialog.deleting:
+            dialog.delete_ended.connect(self.refresh)
+        elif dialog.deleted_any:
             self.refresh()
 
     # ---- measuring ----------------------------------------------------------------------------
@@ -620,12 +623,32 @@ class DiskSpacePanel(QWidget):
 
     # ---- clearing -----------------------------------------------------------------------------
     def _show_signin(self, size: int) -> None:
-        shown = size > 0
-        self.signin_label.setText(
-            i18n.tr("Sign-in window · {size}", size=diskspace.human_size(size))
-            if shown
-            else ""
+        # A browser answer has nothing on disk, but it is the only place to change it (#2573).
+        settings = self._config.data if self._config is not None else {}
+        self._signin_browser = (
+            size <= 0
+            and signin_helper.PIN.published
+            and settings.get(signin_helper.CHOICE_KEY) == "paste"
         )
+        shown = size > 0 or self._signin_browser
+        if self._signin_browser:
+            self.signin_label.setText(i18n.tr("Sign-in window · you sign in through your browser"))
+            self.signin_button.setText(i18n.tr("Use the window…"))
+            self.signin_button.setToolTip(i18n.tr(
+                "Sign in with the one-click window instead. Nadare downloads it at the next "
+                "sign-in that uses it."
+            ))
+        elif shown:
+            self.signin_label.setText(
+                i18n.tr("Sign-in window · {size}", size=diskspace.human_size(size))
+            )
+            self.signin_button.setText(i18n.tr("Remove…"))
+            self.signin_button.setToolTip(i18n.tr(
+                "Delete the sign-in window. The next sign-in asks whether to "
+                "download it again or to use your browser."
+            ))
+        else:
+            self.signin_label.setText("")
         for widget in (self.signin_row, self.signin_label, self.signin_button):
             widget.setVisible(shown)
         self.signin_button.setEnabled(shown and not self._clearing)
@@ -633,6 +656,30 @@ class DiskSpacePanel(QWidget):
     def _on_signin_measured(self, generation: int, size: object) -> None:
         if generation == self._generation:
             self._show_signin(size if isinstance(size, int) else 0)
+
+    def _on_signin_button(self) -> None:
+        if self._signin_browser:
+            self._use_signin_window()
+        else:
+            self._remove_signin()
+
+    def _use_signin_window(self) -> None:
+        config = self._config
+        if config is None or self._clearing:
+            return
+        if not self._ask(
+            i18n.tr("Use the sign-in window"),
+            i18n.tr(
+                "Sign in with the one-click window from now on? Nadare downloads it "
+                "(about {size}) at the next sign-in that uses it.",
+                size=diskspace.human_size(signin_helper.PIN.size),
+            ),
+        ):
+            return
+        from .signin_offer import save_choice
+
+        save_choice(config, "download")
+        self._show_signin(0)
 
     def _remove_signin(self) -> None:
         config = self._config
@@ -778,13 +825,13 @@ class DiskSpacePanel(QWidget):
         if self._config is None or not self.folders_found:
             return
         dialog = ProfileFoldersDialog(self._config, list(self.folders_found), self)
-        dialog.exec()
-        if dialog.deleted_any:
-            self.refresh()
+        self._run_review(dialog)
 
 
 class ProfileFoldersDialog(QDialog):
     """Lists the folders of removed games; deletes only the ticked ones, after a Yes."""
+
+    delete_ended = pyqtSignal()
 
     def __init__(
         self,
@@ -799,8 +846,9 @@ class ProfileFoldersDialog(QDialog):
         self._config = config
         self._folders = list(folders)
         self.deleted_any = False
+        self.deleting = False
         self.finished_deleting = False
-        self._signals = _Signals(self)
+        self._signals = _Signals()
         self._signals.deleted.connect(self._on_deleted)
 
         layout = QVBoxLayout(self)
@@ -900,6 +948,7 @@ class ProfileFoldersDialog(QDialog):
         for box in self.boxes:
             box.setEnabled(False)
         self.status.setText("Deleting…")
+        self.deleting = True
         threading.Thread(
             target=self._delete,
             args=(items, profiles, roots),
@@ -943,6 +992,8 @@ class ProfileFoldersDialog(QDialog):
         self.status.setText(text)
         self._update_delete()
         self.finished_deleting = True
+        self.deleting = False
+        self.delete_ended.emit()
 
 
 __all__ = ["DiskSpacePanel", "ProfileFoldersDialog", "RuntimeFoldersDialog"]

@@ -55,13 +55,18 @@ class WebView2SignInMixin:
             # Keep the prefix inside the Sandbox when Sandbox is enabled (#2318).
             sandboxed = self.secure_mode_enabled()
             if sandboxed:
-                cmd, env = self._prefix_command(args, process.installer_env(), sandboxed=True)
-                cmd, env = self._wrap_prefix_run(cmd, env, args, subject="installer")
+                inner, inner_env = self._prefix_command(
+                    args, process.installer_env(), sandboxed=True
+                )
+                cmd, env = self._wrap_prefix_run(inner, inner_env, args, subject="installer")
             else:
-                cmd, env = self._prefix_command(args, process.installer_env())
+                inner, inner_env = self._prefix_command(args, process.installer_env())
+                cmd, env = inner, inner_env
             try:
                 return stream(cmd, env, on_line=self._on_line, cancel=self.ctx.cancel, cwd=prefix)
             finally:
+                # A direct ``proton run`` returns while the installer still works.
+                self._wait_for_direct_proton(inner, inner_env)
                 if sandboxed:
                     self._cleanup_sandbox()
 

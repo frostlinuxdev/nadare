@@ -13,6 +13,7 @@ Every function is best-effort: a missing or broken image means the shortcut keep
 
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Mapping
 from pathlib import Path
@@ -36,7 +37,21 @@ def icon_dir() -> Path:
 
 
 def icon_file(profile: str) -> Path:
-    """The icon file for ``profile``, whether or not it exists yet."""
+    """The icon file for ``profile``, whether or not it exists yet.
+
+    A name that is not its own slug (capitals, spaces, Japanese) adds a short hash, so two games
+    whose names look alike as a file name never share an icon (#2740).
+    """
+    from .shortcuts import slug
+
+    name = slug(profile)
+    if name != profile:
+        name += "-" + hashlib.sha256(profile.encode("utf-8")).hexdigest()[:8]
+    return icon_dir() / f"nadare-{name}.png"
+
+
+def _older_file(profile: str) -> Path:
+    """Where the icon was before the hash: used until the shortcut is made again."""
     from .shortcuts import slug
 
     return icon_dir() / f"nadare-{slug(profile)}.png"
@@ -44,8 +59,10 @@ def icon_file(profile: str) -> Path:
 
 def existing(profile: str) -> Path | None:
     """The icon file for ``profile`` if it was made, else ``None``."""
-    path = icon_file(profile)
-    return path if path.is_file() else None
+    for path in (icon_file(profile), _older_file(profile)):
+        if path.is_file():
+            return path
+    return None
 
 
 def source_image(data: Mapping[str, Any]) -> Path | None:
@@ -85,7 +102,7 @@ def write(profile: str, data: Mapping[str, Any]) -> Path | None:
 def remove(profile: str) -> bool:
     """Delete ``profile``'s icon; ``True`` when one was there."""
     try:
-        icon_file(profile).unlink()
+        (existing(profile) or icon_file(profile)).unlink()
     except FileNotFoundError:
         return False
     except OSError as exc:

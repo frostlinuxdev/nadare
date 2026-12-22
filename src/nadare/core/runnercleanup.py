@@ -4,11 +4,10 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Callable
 from pathlib import Path
 
-from . import paths, process, runners, steamglue, steamtools
+from . import paths, runners, steamglue, steamtools
 
 log = logging.getLogger(__name__)
 
@@ -40,12 +39,7 @@ def _protected(path: Path) -> bool:
         mapped = steamtools.mapped_tools(text) if text is not None else None
         if mapped is None or path.name in mapped:
             return True
-    prefixes = (str(path) + os.sep, str(target) + os.sep)
-    return any(
-        arg.startswith(prefixes)
-        for record in process.ProcessScanRound().records()
-        for arg in record.argv
-    )
+    return False  # runners.remove itself keeps a runner in use
 
 
 def after_download(pin: Path, profiles: Callable[[], dict]) -> None:

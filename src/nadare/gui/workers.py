@@ -35,6 +35,7 @@ from ..core import (
     externalops,
     flatpakreport,
     friendly,
+    gamefacts,
     graphicsapi,
     launch_window,
     launchgate,
@@ -42,6 +43,7 @@ from ..core import (
     patchops,
     paths,
     runlog,
+    windowicon,
 )
 from ..core.backends import (
     BackendError,
@@ -244,8 +246,9 @@ class BackendWorker(QThread):
         self._cancel_token.skip_step()
 
     def run(self) -> None:  # noqa: D401 - QThread entry point
-        started = time.monotonic()
         code: int | None = None
+        failure: str | None = None
+        cancelled = False
         resources = ExitStack()
         if self._operation not in BACKGROUND:
             # Bind the run on this thread now: a first line from a helper thread would bind it
@@ -259,6 +262,7 @@ class BackendWorker(QThread):
                     raise BackendError("the quality cleanup needs its settings snapshot")
                 config = self._payload.config
             backend = create(self._profile, config, emit=self._on_event, cancel=self._cancel_token)
+            operation_policy.refuse_while_played(self._operation, backend)
             resources.enter_context(
                 operation_policy.preflight(
                     self._operation,
@@ -282,18 +286,12 @@ class BackendWorker(QThread):
             rl = self._open_log()
             if rl is not None:
                 rl.finish(outcome="cancelled")
-            self.cancelled.emit()
-            return
-        except BackendUnsupported as exc:
-            self._end_failed(exc, started)
-            return
+            cancelled = True
         except BackendError as exc:
-            self._end_failed(exc, started)
-            return
+            failure = self._end_failed(exc)
         except Exception as exc:  # noqa: BLE001 - surfaced to the user, logged raw
             self._note(traceback.format_exc(), important=True)
-            self._end_failed(exc, started)
-            return
+            failure = self._end_failed(exc)
         else:
             code = 0 if code is None else int(code)
             sig = exitcode.crash_signal(code)
@@ -305,21 +303,28 @@ class BackendWorker(QThread):
                     signal_name=sig or None,
                 )
         finally:
-            resources.close()
+            try:
+                resources.close()
+            except Exception:  # noqa: BLE001 - the page must still hear how the operation ended
+                log.exception("could not release what %s of %r held",
+                              self._operation, self._profile)
             self._close_log()
-        self.succeeded.emit(code)
+        # Said only now: a download may be resumed from the signal, and it needs the lock that
+        # was held until here.
+        if cancelled:
+            self.cancelled.emit()
+        elif failure is not None:
+            self.failed.emit(failure)
+        else:
+            self.succeeded.emit(code)
 
-    def _end_text(self, detail: str, started: float) -> str:
-        """One ``[end]`` line: the log must say how the run ended even when no dialog was read."""
-        elapsed = exitcode.short_duration(time.monotonic() - started)
-        return f"[end] {detail} after {elapsed}"
-
-    def _end_failed(self, exc: Exception, started: float) -> None:
-        """Report the failure and then end the log with the same one-line message."""
+    def _end_failed(self, exc: Exception) -> str:
+        """Show the failure, end the log with the same one-line message and return it."""
         message = self._fail_exception(exc)
         rl = self._open_log()
         if rl is not None:
             rl.finish(outcome="failed", reason=" ".join(message.split()))
+        return message
 
     def _dispatch(self, backend: GameBackend) -> int:
         if self._operation in ("update", "predownload") and self._payload == "automatic":
@@ -327,11 +332,24 @@ class BackendWorker(QThread):
                 return self._run_operation(backend)
         return self._run_operation(backend)
 
+    def _icon_source(self):
+        """The image for the game window's taskbar icon (#2578); runs off this thread."""
+        data = getattr(self._config, "data", None) or {}
+        profile = (data.get("profiles") or {}).get(self._profile) or {}
+        return windowicon.icon_source(self._profile, profile)
+
     def _run_operation(self, backend: GameBackend) -> int:
         op = self._operation
         if op == "status":
             # An old game outside the Flatpak's folders says why, not "not installed" (#1299).
-            self.result.emit(flatpakreport.status_of(backend))
+            status = flatpakreport.status_of(backend)
+            launcher_open = getattr(backend, "launcher_open", None)
+            if callable(launcher_open) and gamefacts.update_available(status):
+                # The same publisher launcher guard also covers other Flatpak windows.
+                elsewhere = getattr(backend, "_running_elsewhere", None)
+                if launcher_open() or (callable(elsewhere) and elsewhere()):
+                    status.data["launcher_open"] = True
+            self.result.emit(status)
         elif op == "verify":
             self.result.emit(backend.verify())
         elif op == "verify_quick":
@@ -368,7 +386,8 @@ class BackendWorker(QThread):
                 self._on_event,
                 self._cancel_token,
                 game_processes=_game_processes(backend, pids),
-            ) as watched:
+            ) as watched, windowicon.keep(backend, pids, self._icon_source, self._cancel_token):
+                # Silver Palace's window gets its art as a sharp taskbar icon (#2578).
                 self._window_watch = watched
                 try:
                     # The notice is advice only: a config without profiles must not stop Play.
@@ -600,7 +619,6 @@ class BackendWorker(QThread):
     def _fail(self, message: str) -> None:
         self._note(f"error: {message}")
         self.backend_event.emit(Event("error", message))
-        self.failed.emit(message)
 
     def _fail_exception(self, exc: Exception) -> str:
         """Report an exception in plain words where a common cause is known, else its own text."""
@@ -1039,6 +1057,9 @@ class BackendController(QObject):
                     worker.cancel()
         elif action == "resume":
             to_resume = [name for name in list(self._paused) if name in self._offline_paused]
+            # A game that did something else since has no paused download any more: its mark
+            # must not hold up the games that wait.
+            self._offline_paused.intersection_update(self._paused)
             for name in to_resume:
                 self.resume(name)
             self._release_waiting()
@@ -1234,7 +1255,10 @@ class BackendController(QObject):
             self.paused.emit(profile, queued[0])
             return True
         worker = self._workers.get(profile)
-        if worker is None or not worker.isRunning() or worker.operation not in PAUSABLE:
+        if worker is None or not worker.isRunning():
+            return False
+        # Predownloads resume from the backend cache outside the capped install queue.
+        if worker.operation not in PAUSABLE and worker.operation != "predownload":
             return False
         self._pausing.add(profile)
         worker.cancel()
@@ -1428,7 +1452,8 @@ class BackendController(QObject):
         self.queue_changed.emit()
         self._pausing.clear()
         self._requeue.clear()
-        self._paused.clear()
+        if not keep_launches:
+            self._paused.clear()  # else the window can come back, with its Resume buttons
         workers = [
             worker
             for worker in self._workers.values()
@@ -1485,14 +1510,24 @@ class BackendController(QObject):
         self._pending.pop(profile, None)
         self._start_or_wait(profile, pending[0], pending[1])
 
+    def _forget_offline(self, profile: str) -> None:
+        """``profile``'s download ended: drop what the connection monitor kept for it.
+
+        A status check or probe also ends here while the download itself is paused; that
+        pause must stay, or the download never resumes and the queue moves past it.
+        """
+        if profile in self._paused:
+            return
+        self._offline_pausing.discard(profile)
+        self._offline_paused.discard(profile)
+        self._download_endpoints.pop(profile, None)
+
     def _on_succeeded(self, profile: str, operation: str, code: int, worker) -> None:
         if self._workers.get(profile) is not worker:
             return
         self._pausing.discard(profile)
         self._requeue.discard(profile)
-        self._offline_pausing.discard(profile)
-        self._offline_paused.discard(profile)
-        self._download_endpoints.pop(profile, None)
+        self._forget_offline(profile)
         self._finish(profile, operation, worker)
         self._sync_connection_monitor()
         self.succeeded.emit(profile, operation, code)
@@ -1502,9 +1537,7 @@ class BackendController(QObject):
             return
         self._pausing.discard(profile)
         self._requeue.discard(profile)
-        self._offline_pausing.discard(profile)
-        self._offline_paused.discard(profile)
-        self._download_endpoints.pop(profile, None)
+        self._forget_offline(profile)
         self._finish(profile, operation, worker)
         self._sync_connection_monitor()
         self.failed.emit(profile, operation, message)
@@ -1537,10 +1570,13 @@ class BackendController(QObject):
             self._finish(profile, operation, worker)
             self._sync_connection_monitor()
             self.paused.emit(profile, operation)
+            if offline and not self._closed and not self._connection_monitor.is_offline:
+                # The connection came back while this worker was still stopping, so the
+                # monitor's one resume has already passed.
+                self.resume(profile)
+                self._release_waiting()
             return
-        self._offline_pausing.discard(profile)
-        self._offline_paused.discard(profile)
-        self._download_endpoints.pop(profile, None)
+        self._forget_offline(profile)
         self._finish(profile, operation, worker)
         self._sync_connection_monitor()
         self.cancelled.emit(profile, operation)

@@ -10,8 +10,15 @@ from types import SimpleNamespace
 import pytest
 
 from nadare.app import run_cli
-from nadare.core import graphics, process, runners, steamrt, userns
+from nadare.core import gamesandbox, graphics, process, runners, sandbox, steamrt, userns
 from nadare.core import paths as core_paths
+
+
+@pytest.fixture(autouse=True)
+def _a_sandbox(monkeypatch):
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
+    located = gamesandbox.Located("/usr/bin/bwrap", "system", True)
+    monkeypatch.setattr(gamesandbox, "locate", lambda *, record: located)
 
 
 def _runtime(tmp_path: Path, relative: str = "files/usr/bin/steam-runtime-system-info"):
@@ -90,7 +97,8 @@ def test_it_runs_verbose_with_a_timeout_and_writes_the_output(tmp_path, monkeypa
 
     log = steamrt.save_report(tmp_path / "logs", run=run)
 
-    assert seen["argv"] == [str(tool), "--verbose"]
+    assert seen["argv"][0] == "/usr/bin/bwrap"  # never on the host itself (#2598)
+    assert seen["argv"][-2:] == [str(tool), "--verbose"]
     assert seen["timeout"] == steamrt.TIMEOUT_SECONDS
     assert log == tmp_path / "logs" / steamrt.LOG_NAME
     assert "System information:" in log.read_text(encoding="utf-8")

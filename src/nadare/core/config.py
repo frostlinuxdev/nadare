@@ -743,7 +743,14 @@ class Config:
         copy never sets the process-wide download limit.
         """
         with self.locked():
-            return Config(path=self.path, data=copy.deepcopy(self.data))
+            copied = Config(path=self.path, data=copy.deepcopy(self.data))
+            # What this object last read or wrote. Without it every value would count as
+            # changed here, and a save would undo what others saved since.
+            copied._snapshot = copy.deepcopy(self._snapshot)
+            copied._top_snapshot = copy.deepcopy(self._top_snapshot)
+            copied._removed = self._removed.copy()
+            copied._renames = dict(self._renames)
+            return copied
 
     def _top_level(self) -> dict[str, Any]:
         return {k: copy.deepcopy(v) for k, v in self.data.items() if k != "profiles"}

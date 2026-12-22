@@ -35,7 +35,7 @@ def test_install_is_refused_when_the_chosen_quality_does_not_fit(
     )
     window = MainWindow(config)
     try:
-        monkeypatch.setattr(diskspace, "free_bytes", lambda path: 70 * 2**30)
+        monkeypatch.setattr(diskspace, "free_bytes", lambda path: 85 * 2**30)
         shown = []
 
         def accept_when_it_fits(dialog):
@@ -49,7 +49,7 @@ def test_install_is_refused_when_the_chosen_quality_does_not_fit(
         config.profiles["wuwa"]["wuwa_quality"] = "hd"
         too_big = window._confirm_download("wuwa")
         assert (fits, too_big) == (True, False), (
-            "SD (58 GiB) fits in 70 GiB, HD (80 GiB) does not",
+            "SD (69 GiB) fits in 85 GiB, HD (95 GiB) does not",
             fits,
             too_big,
         )

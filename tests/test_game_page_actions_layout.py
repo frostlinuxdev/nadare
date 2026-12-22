@@ -33,10 +33,8 @@ from nadare.gui.game_view import GameView
 ACTION_WIDGETS = (
     "primary",
     "pause_button",
-    "update_btn",
-    "verify",
-    "repair_btn",
-    "safety",
+    "predownload_btn",
+    "predownload_ready_label",
     "logs",
     "report",
     "remember",
@@ -238,3 +236,52 @@ def test_a_short_page_with_the_output_open_keeps_the_actions_in_the_hero(qapp, a
         assert not found, ", ".join(found)
     finally:
         _close(page, qapp)
+
+
+def test_wuwa_secondary_actions_share_one_line(qapp, app_text):
+    app_text(13)
+    page = GameView()
+    page.set_profile("wuwa", {"backend": "direct-wuwa", "title": "Wuthering Waves"})
+    page.set_sandbox(True, False)
+    page.show()
+    try:
+        for width, height in ((1280, 800), (640, 560)):
+            page.resize(width, height)
+            for update in (False, True):
+                page.set_status(Status("installed", data={
+                    "update_available": update, "predownload_version": "4.0.0",
+                }))
+                _settle(qapp)
+                assert page.primary.text() == ("UPDATE" if update else "LAUNCH")
+                assert page.update_btn in page.more_menu.actions()
+                assert page.primary.y() < page.predownload_btn.y() < page.logs.y()
+                assert page.logs.y() == page.report.y() < page.sandbox.y()
+                assert not _layout_problems(page)
+    finally:
+        _close(page, qapp)
+
+
+def test_wuwa_controls_fit_minimum_window(tmp_path, monkeypatch, qapp, app_text):
+    from nadare.core.config import Config
+    from nadare.gui.main_window import MainWindow
+    from nadare.gui.workers import BackendController
+
+    app_text(13)
+    monkeypatch.setattr(BackendController, "_spawn", lambda *a, **kw: True)
+    config = Config.load(tmp_path / "config.json")
+    config.add_profile("wuwa", backend="direct-wuwa", title="Wuthering Waves")
+    window = MainWindow(config)
+    window.resize(window.minimumSize())
+    window.show()
+    window.open_game("wuwa")
+    try:
+        window._on_result("wuwa", "status", Status("installed", "3.8.0"))
+        _settle(qapp)
+        page = window.game
+        assert page.logs.isVisible() and page.report.isVisible()
+        assert page.logs.y() == page.report.y()
+        assert not _layout_problems(page)
+    finally:
+        window.close()
+        window.deleteLater()
+        _settle(qapp)

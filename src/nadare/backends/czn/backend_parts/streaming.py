@@ -20,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ....core import maintenance, news
+from ....core import maintenance, news, runneruse
 from ....core.backends import (
     BackendError,
 )
@@ -248,6 +248,32 @@ class StreamingMixin:
         a game runs); ``beat_until`` stops the beats once it returns true. Those log lines
         come from ``wait`` (:mod:`nadare.core.launchwait`, #2163), which reads the output.
         """
+        with runneruse.hold(cmd, env):
+            return self._stream_child(
+                cmd,
+                env,
+                parse_json=parse_json,
+                collect=collect,
+                cwd=cwd,
+                kill_game=kill_game,
+                beat_as_log=beat_as_log,
+                beat_until=beat_until,
+                wait=wait,
+            )
+
+    def _stream_child(
+        self,
+        cmd: list[str],
+        env: dict[str, str],
+        *,
+        parse_json: bool,
+        collect: list[dict[str, Any]] | None,
+        cwd: Path | None,
+        kill_game: bool,
+        beat_as_log: bool,
+        beat_until: Callable[[], bool] | None,
+        wait: LaunchWait | None,
+    ) -> int:
         self.ctx.emit(Event("log", "$ " + " ".join(cmd)))
         try:
             proc = subprocess.Popen(
@@ -256,6 +282,7 @@ class StreamingMixin:
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
                 text=True,
+                errors="replace",
                 bufsize=1,
                 env=env,
                 cwd=str(cwd) if cwd else None,

@@ -738,17 +738,17 @@ def test_a_runner_download_in_set_up_is_reported_with_its_step_token(qapp, tmp_p
             Event(
                 "status",
                 "DW-Proton",
-                data={"runner": "dwproton", "tag": "dwproton-11.0-19", "total": 10},
+                data={"runner": "dwproton", "tag": "dwproton-11.0-20", "total": 10},
             )
         )
         emit(
             Event(
                 "progress",
                 progress=0.5,
-                data={"runner": "dwproton", "tag": "dwproton-11.0-19", "done": 5, "total": 10},
+                data={"runner": "dwproton", "tag": "dwproton-11.0-20", "done": 5, "total": 10},
             )
         )
-        return tmp_path / "dwproton-11.0-19"
+        return tmp_path / "dwproton-11.0-20"
 
     monkeypatch.setattr(runners, "ensure_pinned", fake_ensure)
     monkeypatch.setattr(steamglue, "ensure_steam_tool", lambda root, runner: runner.name)
@@ -771,7 +771,7 @@ def test_a_runner_download_in_set_up_is_reported_with_its_step_token(qapp, tmp_p
     try:
         dialog._act_fn(SetupItem("runner", "Runner", "todo", action="set_runner"))
         progress = [event for _, event in seen if event.kind == "progress"]
-        assert [event.data.get("tag") for event in progress] == ["dwproton-11.0-19"]
+        assert [event.data.get("tag") for event in progress] == ["dwproton-11.0-20"]
         assert len({id(token) for token, _ in seen}) == 1  # one step, one Cancel token
         assert [event.kind for _, event in seen][-1] == "runner_end"
     finally:
@@ -809,10 +809,10 @@ def test_the_profiles_steam_command_is_given_to_the_set_up_dialog(tmp_path, qapp
             Event(
                 "progress",
                 progress=0.5,
-                data={"runner": "dwproton", "tag": "dwproton-11.0-19", "done": 1, "total": 2},
+                data={"runner": "dwproton", "tag": "dwproton-11.0-20", "done": 1, "total": 2},
             ),
         )
-        assert window.downloads.row("runner:dwproton-11.0-19") is not None
+        assert window.downloads.row("runner:dwproton-11.0-20") is not None
     finally:
         window.controller._workers.clear()
         window.close()

@@ -124,7 +124,9 @@ class FakeWindow(AutoUpdateMixin):
     def __init__(self, profiles, status="update_available"):
         self.config = SimpleNamespace(profiles=profiles, data={"check_updates": True})
         self.controller = FakeController()
-        self.predownloads = SimpleNamespace(is_busy=lambda profile: False)
+        self.predownloads = SimpleNamespace(
+            is_busy=lambda profile: False, is_paused=lambda profile: False
+        )
         self._snapshots = {
             name: {"status": Status(state=status, version="1.0")} for name in profiles
         }
@@ -936,3 +938,10 @@ def test_automatic_download_never_credits_negative_estimates(space, tmp_path, pa
         plan = directdl.Plan("test", "2", files=(packed,))
         peak = space.predownload_peak(plan, tmp_path, tmp_path / "cache", Cancel(), [packed])
         assert peak is None
+
+
+def test_tray_only_rechecks_the_running_game_when_downloads_idle(window, polling):
+    _, seen = polling
+    window._snapshot("other")["status"] = Status("running", running=True)
+    window._refresh_tray_tooltip()
+    assert seen == [("other", "status")]

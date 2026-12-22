@@ -151,7 +151,7 @@ def resolve(
         try:
             return _plan(get, cdn, installed_build=installed_build)
         except directdl.DirectError as exc:
-            if "HTTP" not in str(exc) and "connect" not in str(exc).lower():
+            if not directdl.transfer_failed(exc):
                 raise  # a bad document is not a network problem: do not paper over it
             errors.append(str(exc))
     raise directdl.DirectError("dna: no CDN answered: " + "; ".join(errors))

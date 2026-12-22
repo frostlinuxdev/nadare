@@ -343,7 +343,7 @@ class StorePage(QWidget):
         #: Fetched cover files by kind, so cards rebuilt by a search keep their art.
         self._art_paths: dict[str, str] = {}
         self._images = ImageLoader(parent=self)
-        self._art_signals = _FetchSignals(self)
+        self._art_signals = _FetchSignals()
         self._art_signals.finished.connect(self._on_art_fetched)
 
         root = QVBoxLayout(self)

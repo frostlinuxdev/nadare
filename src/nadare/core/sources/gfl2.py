@@ -164,12 +164,15 @@ def resolve(
     rows: list[tuple[str, str, str, str]] = []
     for line in version_data.decode("utf-8", "replace").splitlines():
         line = line.strip()
-        if not line or "#" not in line:
+        if not line:
             continue
         parts = line.split("#")
         if len(parts) < 4:
-            raise directdl.DirectError(f"malformed Version.txt line: {line!r}")
+            raise directdl.DirectError(f"malformed Version.txt line: {line[:80]!r}")
         rows.append((parts[0], parts[1], parts[2], parts[3]))
+    if not rows and not client_only:
+        # The list is the whole asset set: an empty one would remove every asset.
+        raise directdl.DirectError("Version.txt lists no files")
 
     wanted = _VOICE_PREFIXES.get(voice_of(voice), "")
     if wanted:

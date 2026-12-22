@@ -75,6 +75,7 @@ def host_which(name: str) -> str | None:
             env=process.child_environ(),
             capture_output=True,
             text=True,
+            errors="surrogateescape",
             timeout=10,
             check=False,
         )

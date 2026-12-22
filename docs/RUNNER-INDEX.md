@@ -23,15 +23,15 @@ The file that is signed is the body, with one entry per runner family:
   "epoch": 9,
   "runners": {
     "dwproton": {
-      "tag": "dwproton-11.0-19",
-      "file": "dwproton-11.0-19-x86_64.tar.xz",
+      "tag": "dwproton-11.0-20",
+      "file": "dwproton-11.0-20-x86_64.tar.xz",
       "sha256": "…",
-      "size": 353136544,
+      "size": 353132780,
       "published_at": "2026-11-19T00:00:00Z",
       "tested": {
         "yes": true,
         "date": "2026-11-19",
-        "report": "https://example.org/nadare/test-reports/dwproton-11.0-19"
+        "report": "https://example.org/nadare/test-reports/dwproton-11.0-20"
       },
       "critical": false,
       "min_nadare": "0.1.0b25"
@@ -56,9 +56,9 @@ never falls back to GitHub's `.sha512sum` for a pin that came from this file.
 2. Run the script from the source checkout:
 
    ```sh
-   python scripts/make_runners_json.py dwproton-11.0-19 \
-       /path/to/dwproton-11.0-19-x86_64.tar.xz --epoch 9 \
-       --test-report https://example.org/nadare/test-reports/dwproton-11.0-19 \
+   python scripts/make_runners_json.py dwproton-11.0-20 \
+       /path/to/dwproton-11.0-20-x86_64.tar.xz --epoch 9 \
+       --test-report https://example.org/nadare/test-reports/dwproton-11.0-20 \
        --output build/runners.json
    ```
 
@@ -101,8 +101,8 @@ A signed rollback goes back to an earlier build (never below the built-in pin). 
 epoch:
 
 ```sh
-python scripts/make_runners_json.py dwproton-11.0-19 \
-    /path/to/dwproton-11.0-19-x86_64.tar.xz --test-report https://example.org/nadare/test-reports/dwproton-11.0-19 \
+python scripts/make_runners_json.py dwproton-11.0-20 \
+    /path/to/dwproton-11.0-20-x86_64.tar.xz --test-report https://example.org/nadare/test-reports/dwproton-11.0-20 \
     --previous build/runners.json --rollback --output build/runners.json
 ```
 

@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
 )
 
-from ...core import folderproof, gamefacts
+from ...core import folderproof, gamefacts, inuse
 from ...core import libraries as core_libraries
 from ...core import process as process_core
 from ...core.backends import create as create_backend
@@ -67,7 +67,7 @@ class PrefixToolsMixin:
 
         def probe() -> tuple[int, object]:
             try:
-                return generation, create_backend(profile, config).status()
+                return generation, inuse.status(create_backend(profile, config))
             except Exception:  # noqa: BLE001 - reported as "could not check", never as "free"
                 return generation, None
 
@@ -210,7 +210,7 @@ class PrefixToolsMixin:
                 return
             try:
                 problem = gamefinder.running_problem(
-                    lambda: create_backend(name, config).status()
+                    lambda: inuse.status(create_backend(name, config))
                 )
                 if problem is not None:
                     QMessageBox.warning(self, "Change location", problem)
@@ -268,6 +268,30 @@ class PrefixToolsMixin:
                 self, "Change location", f"{home} is inside the folder of {who}. Pick another."
             )
             return
+        lock = process_core.OperationLock(name)
+        try:
+            lock.acquire()  # an install in another window writes to the folders this replaces
+        except process_core.ProfileLockError:
+            QMessageBox.warning(
+                self, i18n.tr("Change location"), process_core.OPERATION_BUSY.format(name=name)
+            )
+            return
+        try:
+            saved = self._save_new_location(config, name, profile, home, library_path)
+        finally:
+            lock.release()
+        if not saved:
+            return
+        self.load(config, name)
+        self.saved.emit(name)
+
+    def _save_new_location(
+        self, config: Config, name: str, profile: dict[str, Any], home: Path, library_path: Path
+    ) -> bool:
+        """Point a game that has no files yet at ``home``; the caller holds its lock."""
+        from ...core import libraries as core_libraries
+        from ...core import location
+
         backup = copy.deepcopy(profile)
         libraries_backup = copy.deepcopy(config.data.get(core_libraries.CONFIG_KEY))
         try:
@@ -302,9 +326,8 @@ class PrefixToolsMixin:
                 else:
                     config.data[core_libraries.CONFIG_KEY] = libraries_backup
             QMessageBox.critical(self, "Change location", f"Could not save config: {exc}")
-            return
-        self.load(config, name)
-        self.saved.emit(name)
+            return False
+        return True
 
     def _first_deletable_backup(self, name: str) -> Path | None:
         """The first recorded backup the removal dialog would also let the user delete."""
@@ -408,7 +431,7 @@ class PrefixToolsMixin:
 
         def probe() -> object:
             try:
-                status = create_backend(name, config).status()
+                status = inuse.status(create_backend(name, config))
                 if gamefacts.is_running(status):
                     return ticket, RUNNING
                 return ticket, getattr(status, "state", "")

@@ -20,7 +20,6 @@ import hmac
 import io
 import json
 import os
-import shutil
 import stat
 import struct
 import sys
@@ -38,6 +37,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from . import directdl, hpatch
 from .events import Cancelled
+from .scratch import clear_scratch
 
 #: The plan's extra key holding the :class:`PatchInfo` for the installed version.
 EXTRA_KEY = "endfield_patch"
@@ -467,12 +467,12 @@ def _clear_work(root: Path, keep: Path | None = None) -> None:
     if not base.is_dir():
         return
     if keep is None:
-        shutil.rmtree(base, ignore_errors=True)
+        clear_scratch(base)
         return
     for child in base.iterdir():
         if child != keep:
             if child.is_dir() and not child.is_symlink():
-                shutil.rmtree(child, ignore_errors=True)
+                clear_scratch(child)
             else:
                 child.unlink(missing_ok=True)
 

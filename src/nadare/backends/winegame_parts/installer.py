@@ -171,7 +171,7 @@ class InstallerMixin:
             process.installer_env(),
             sandboxed=self.secure_mode_enabled(),
         )
-        plain = argv
+        plain, plain_env = argv, env
         argv, env = self._secure_wrap(
             argv, env, subject="installer", read_only=(installer,), links=False
         )
@@ -188,6 +188,10 @@ class InstallerMixin:
                 )
             )
             self.info("exec: " + " ".join(shlex.quote(part) for part in argv))
-            return stream(argv, env, on_line=self._on_line, cancel=self.ctx.cancel)
+            try:
+                return stream(argv, env, on_line=self._on_line, cancel=self.ctx.cancel)
+            finally:
+                # A direct ``proton run`` returns while the installer still works.
+                self._wait_for_direct_proton(plain, plain_env)
         finally:
             self._cleanup_sandbox()

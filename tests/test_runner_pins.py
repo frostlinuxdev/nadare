@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""DW-Proton 11.0-19 is the tested pin in the runner table."""
+"""DW-Proton 11.0-20 is the tested pin in the runner table."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from nadare.core import runners as core_runners
 
 def test_dwproton_has_a_tested_pin():
     tag, sha = core_runners.RUNNERS["dwproton"].tested
-    assert tag == "dwproton-11.0-19"
-    assert sha == "e16aa7ce6e518751e1793191b73b48537584c6da2b267c130d23afbf5355e74b"
+    assert tag == "dwproton-11.0-20"
+    assert sha == "166747a792e18030c7629d95f0637ee0f07e467e52290cafc858d713d6e5d934"
     assert len(sha) == 64 and set(sha) <= set("0123456789abcdef")
 
 

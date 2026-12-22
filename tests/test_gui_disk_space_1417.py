@@ -84,7 +84,7 @@ def _config(tmp_path) -> Config:
 def test_the_card_counts_unused_runners_but_never_the_pin_or_one_a_game_names(
     qapp, tmp_path, runner_root, profiles_root
 ):
-    _runner(runner_root, "dwproton-11.0-19-x86_64", 5000)  # the pin
+    _runner(runner_root, "dwproton-11.0-20-x86_64", 5000)  # the pin
     _runner(runner_root, "dwproton-11.0-13-x86_64", 3000)  # unused
     _runner(runner_root, "GE-Proton10-1", 2000)  # unused (GE-Proton11-7 is GE's pin)
     named = _runner(runner_root, "dwproton-11.0-15-x86_64", 7000)  # a game names it
@@ -106,7 +106,7 @@ def test_the_card_counts_unused_runners_but_never_the_pin_or_one_a_game_names(
 
 
 def test_the_card_says_when_no_runner_is_unused(qapp, tmp_path, runner_root, profiles_root):
-    _runner(runner_root, "dwproton-11.0-19-x86_64", 100)
+    _runner(runner_root, "dwproton-11.0-20-x86_64", 100)
     panel = DiskSpacePanel()
     try:
         panel.load(_config(tmp_path))

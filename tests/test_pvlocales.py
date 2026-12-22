@@ -198,7 +198,7 @@ def test_prefix_command_uses_it_for_umu_launches(tmp_path, monkeypatch):
     monkeypatch.setattr(protoncmd.umu, "resolve", lambda *a, **k: "/usr/bin/umu-run")
     monkeypatch.setattr(launching, "_refuse_if_userns_blocked", lambda: None)
     monkeypatch.setattr(protoncmd.umu, "note_first_runtime", lambda emit: None)
-    monkeypatch.setattr(launching.sandbox, "in_flatpak", lambda: False)
+    monkeypatch.setattr(launching.wine.sandbox, "in_flatpak", lambda: False)
     monkeypatch.setattr(
         protoncmd.pvlocales,
         "prepare",

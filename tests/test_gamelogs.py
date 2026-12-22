@@ -68,7 +68,7 @@ def test_finds_unity_unreal_proton_and_dxvk_logs(tmp_path: Path) -> None:
     _write(user / "LocalLow" / "Studio" / "Game" / "Player.log")
     _write(user / "Local" / "Client" / "Saved" / "Logs" / "Client.log")
     _write(install / "Client" / "Saved" / "Logs" / "Client.log")
-    _write(prefix / "steam-default-dwproton-11.0-19.log")
+    _write(prefix / "steam-default-dwproton-11.0-20.log")
     _write(prefix / "PGR_d3d11.log")
     _write(prefix / "PGR_dxgi.log")
 
@@ -79,7 +79,7 @@ def test_finds_unity_unreal_proton_and_dxvk_logs(tmp_path: Path) -> None:
         "prefix/AppData/LocalLow/Studio/Game/Player.log",
         "prefix/AppData/Local/Client/Saved/Logs/Client.log",
         "install/Client/Saved/Logs/Client.log",
-        "prefix/steam-default-dwproton-11.0-19.log",
+        "prefix/steam-default-dwproton-11.0-20.log",
         "prefix/PGR_d3d11.log",
         "prefix/PGR_dxgi.log",
     }
@@ -152,11 +152,11 @@ def test_bundle_holds_the_game_logs_redacted(tmp_path: Path) -> None:
     install, prefix = _game(tmp_path)
     home = str(Path.home())
     _write(
-        prefix / "steam-default-dwproton-11.0-19.log",
+        prefix / "steam-default-dwproton-11.0-20.log",
         f"err:virtual:map_image_into_view noexec filesystem? {home}/x\n",
         age_days=0,
     )
-    os.utime(prefix / "steam-default-dwproton-11.0-19.log")  # now, for the real clock
+    os.utime(prefix / "steam-default-dwproton-11.0-20.log")  # now, for the real clock
 
     dest = tmp_path / "out.zip"
     count = logview.bundle(
@@ -165,8 +165,8 @@ def test_bundle_holds_the_game_logs_redacted(tmp_path: Path) -> None:
 
     with zipfile.ZipFile(dest) as zf:
         names = set(zf.namelist())
-        assert "pgr/game/prefix/steam-default-dwproton-11.0-19.log" in names
-        text = zf.read("pgr/game/prefix/steam-default-dwproton-11.0-19.log").decode()
+        assert "pgr/game/prefix/steam-default-dwproton-11.0-20.log" in names
+        text = zf.read("pgr/game/prefix/steam-default-dwproton-11.0-20.log").decode()
         readme = zf.read("README.txt").decode()
     assert count == 2
     assert "noexec filesystem?" in text

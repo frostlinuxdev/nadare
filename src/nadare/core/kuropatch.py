@@ -74,6 +74,29 @@ class PatchPlan:
     def download_bytes(self) -> int:
         return sum(int(g.patch.size or 0) for g in self.groups)
 
+    def predownloaded_bytes(self, cache: Path | str | None) -> int:
+        """Bytes of the patches ``cache`` holds whole, by size; :func:`apply` checks the content."""
+        if cache is None:
+            return 0
+        held = 0
+        for group in self.groups:
+            try:
+                info = os.lstat(directdl.cached_file(cache, group.patch))
+            except (OSError, directdl.DirectError):
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_size == int(group.patch.size or 0):
+                held += info.st_size
+        return held
+
+    def size_text(self, cache: Path | str | None) -> str:
+        """What is left to download for the update's step line, in words."""
+        held = self.predownloaded_bytes(cache)
+        left = max(0, self.download_bytes - held)
+        if held and not left:
+            return "already predownloaded"
+        text = f"{diskspace.human_size(left)} to download"
+        return f"{text}, the rest is predownloaded" if held else text
+
 
 @dataclass(frozen=True)
 class PublisherSize:
@@ -291,6 +314,8 @@ def apply(
     outcome = Outcome()
     directdl._check_work_dirs(root)  # never clear a staging folder through a linked .nadare (#2232)
     staging = root / directdl.STATE_DIR / STAGING
+    if staging.is_symlink():
+        staging.unlink()  # never write or clean up in the folder a planted link names
     shutil.rmtree(staging, ignore_errors=True)
     total = len(patches.groups)
     try:

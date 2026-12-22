@@ -75,6 +75,7 @@ def _creds(verb: str, account: str, data: str) -> str | None:
             input=data,
             capture_output=True,
             text=True,
+            errors="strict",
             timeout=TIMEOUT,
             check=False,
             env=_host_env(),

@@ -342,6 +342,7 @@ def _smoke_test(python: str | None, executable: Path) -> None:
             env=process.sanitize_game_env(process.child_environ()),
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=30,
             check=False,
         )
@@ -469,6 +470,7 @@ def system(
             env=process.child_environ(),
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
             stdin=subprocess.DEVNULL,
             timeout=15,

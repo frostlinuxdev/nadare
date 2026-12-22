@@ -561,10 +561,15 @@ def finish_interrupted(config) -> list[str]:
             continue
         if os.path.lexists(source):
             # Copied to another disk: the original is still there. Only a copy that is still
-            # the very folder the run made goes (#1400); anything else is kept.
-            recorded = move.copies.get(key)
-            if source.is_dir() and folderproof.matches(
-                destination, "import", folderproof.record_of(recorded, move.tokens.get(key))
+            # the very folder the run made goes (#1400), and only while the original is the
+            # recorded one too: beside a replaced folder the copy is the last one (#2606).
+            token = move.tokens.get(key)
+            if all(
+                folderproof.matches(folder, "import", folderproof.record_of(identity, token))
+                for folder, identity in (
+                    (source, move.sources.get(key)),
+                    (destination, move.copies.get(key)),
+                )
             ):
                 copies.append(destination)
                 continue
@@ -620,6 +625,11 @@ def _saved_profile(config, name: str) -> dict | None:
     return profile if isinstance(profile, dict) else None
 
 
+def unfinished_record(config) -> dict | None:
+    """The journal of a move that is not finished yet, or ``None``."""
+    return _read_journal(config)
+
+
 def forget_if_recorded(config) -> bool:
     """Remove the journal once the SAVED config uses every folder it moved (#1486)."""
     path = _journal_path(config)
@@ -640,5 +650,5 @@ def forget_if_recorded(config) -> bool:
 
 __all__ = [
     "ImportMove", "Unverified", "commit", "finish_interrupted", "forget_if_recorded",
-    "movable", "plan", "relink_plan", "run",
+    "movable", "plan", "relink_plan", "run", "unfinished_record",
 ]

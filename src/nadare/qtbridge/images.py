@@ -10,6 +10,7 @@ exit (exit 139, reproduced under host load).
 
 from __future__ import annotations
 
+import array
 import contextlib
 import threading
 from collections.abc import Iterator
@@ -70,17 +71,35 @@ class QtImageCodec:
 
     def square_png(self, source: Path, size: int) -> bytes | None:
         with self.gate():
-            image = QImage(str(source))
-            if image.isNull():
+            scaled = _square(source, size)
+            return None if scaled is None else _encode(scaled, "PNG")
+
+    def argb_square(self, source: Path, size: int) -> list[int] | None:
+        with self.gate():
+            scaled = _square(source, size)
+            if scaled is None:
                 return None
-            side = min(image.width(), image.height())
-            square = image.copy(
-                (image.width() - side) // 2, (image.height() - side) // 2, side, side
-            )
-            scaled = square.scaled(
-                size,
-                size,
-                Qt.AspectRatioMode.IgnoreAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            return _encode(scaled, "PNG")
+            # Format_ARGB32 keeps each pixel as one native 0xAARRGGBB number and a 32-bit
+            # row needs no padding, so the bytes are the pixels row by row (#2578).
+            argb = scaled.convertToFormat(QImage.Format.Format_ARGB32)
+            bits = argb.constBits()
+            if bits is None:
+                return None
+            bits.setsize(argb.sizeInBytes())
+            pixels = array.array("I", bytes(bits))
+            return pixels.tolist()[: size * size]
+
+
+def _square(source: Path, size: int) -> QImage | None:
+    """The centre square of the image at ``source`` scaled to ``size``, or ``None``."""
+    image = QImage(str(source))
+    if image.isNull():
+        return None
+    side = min(image.width(), image.height())
+    square = image.copy((image.width() - side) // 2, (image.height() - side) // 2, side, side)
+    return square.scaled(
+        size,
+        size,
+        Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )

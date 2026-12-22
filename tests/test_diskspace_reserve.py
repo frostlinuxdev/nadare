@@ -46,7 +46,7 @@ def test_a_second_install_that_fits_beside_the_first_is_accepted(disk, tmp_path)
 
 
 def test_a_second_install_reserves_the_selected_quality(disk, tmp_path):
-    """#2479: with 70 GiB left, WuWa SD fits even before a plan has been cached."""
+    """#2479: with 80 GiB left, WuWa SD fits even before a plan has been cached."""
     from _backend_helpers import make_context
 
     from nadare.backends.direct_wuwa import WutheringWavesBackend
@@ -55,7 +55,7 @@ def test_a_second_install_reserves_the_selected_quality(disk, tmp_path):
     backend = WutheringWavesBackend(
         make_context(tmp_path, "direct-wuwa", {"wuwa_quality": "sd"})
     )
-    with diskspace.reserve(tmp_path, 30 * GB, owner="first"):
+    with diskspace.reserve(tmp_path, 20 * GB, owner="first"):
         with operation_policy.preflight("install", backend, name="wuwa", adapter="cli"):
             pass
 

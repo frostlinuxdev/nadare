@@ -423,14 +423,14 @@ def apply(backend: GameBackend, patch_id: str) -> None:
         raise BackendError(reason)
     root = storage.installed_root(backend)
     _refuse_external_edits(root)
-    _refuse_other_build(backend, spec)
     try:
-        patches.recover(root)
+        patches.recover(root)  # first: a refusal below must not leave half-patched files
         record = _record_in(root, patch_id)
     except patches.PatchError as exc:
         raise BackendError(str(exc)) from exc
     except OSError as exc:
         raise BackendError(f"Could not apply {spec.title}: {exc.strerror or exc}") from exc
+    _refuse_other_build(backend, spec)
     stale_record = False
     if record is not None:
         if _newer_than(record, spec):

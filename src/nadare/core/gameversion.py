@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from pathlib import Path
 from typing import Any
@@ -111,6 +112,18 @@ def versions_equal(recorded: object, current: str) -> bool:
     return bool(sep) and recorded == base
 
 
+#: The build number some publishers add: ``1.8 (18001)``.
+_BUILD = re.compile(r"\s*\((\d{1,12})\)$")
+
+
+def _split_build(version: object) -> tuple[object, int | None]:
+    """``("1.8", 18001)`` for ``1.8 (18001)``; the version itself and ``None`` without a build."""
+    found = _BUILD.search(version.strip()) if isinstance(version, str) else None
+    if found is None:
+        return version, None
+    return version.strip()[: found.start()], int(found.group(1))
+
+
 def base_version(version: object) -> tuple[int, ...] | None:
     """The plain dotted number before any ``+suffix`` (``v3.8.0+hd-3.8.1`` -> ``(3, 8, 0)``)."""
     if not isinstance(version, str):
@@ -134,11 +147,18 @@ def version_older(candidate: object, installed: object) -> bool:
     """Whether ``candidate`` is certainly an older version than ``installed`` (#1960).
 
     Only plain dotted numbers are compared (a ``+suffix`` is ignored, so ``3.8.0+hd-3.8.1``
-    counts as 3.8.0). Anything else, or the same base, is ``False``: an unreadable version
-    is never taken for a downgrade.
+    counts as 3.8.0). The same number with a build behind it (``1.8 (18001)``) is ordered by
+    that build. Anything else, or the same base, is ``False``: an unreadable version is never
+    taken for a downgrade.
     """
+    candidate, old_build = _split_build(candidate)
+    installed, new_build = _split_build(installed)
     old, new = base_version(candidate), base_version(installed)
-    return old is not None and new is not None and old < new
+    if old is None or new is None:
+        return False
+    if old == new:
+        return old_build is not None and new_build is not None and old_build < new_build
+    return old < new
 
 
 __all__ = [

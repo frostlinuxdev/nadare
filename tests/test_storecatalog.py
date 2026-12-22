@@ -210,9 +210,10 @@ def test_every_size_in_a_page_notice_is_a_declared_hint_in_one_unit(kind, monkey
     entry = next(item for item in entries() if item.kind == kind)
     asked = backends.install_choice(kind)
     if asked is not None:
-        # NTE's voice language (#2373): the notice names the game files, each choice adds a
-        # pack to them, and "None" is exactly the declared download.
-        assert min(asked[1].values()) == backends.download_size_hint(kind), kind
+        # NTE's voice language (#2373): the notice and the card name what a normal install
+        # downloads, the default voices included (#2699).
+        option, sizes = asked
+        assert sizes[option.default] == backends.download_size_hint(kind), kind
     assert entry.size_bytes == backends.download_size_hint(kind)
 
 

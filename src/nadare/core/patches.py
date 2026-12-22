@@ -275,6 +275,17 @@ def _state_dir(root: Path) -> Path:
     return root / STATE_DIR_NAME
 
 
+def _check_state_dirs(root: Path) -> None:
+    """Refuse a linked state or backup folder: a game can plant one, and applying or reverting
+    would then write to, and delete from, a folder outside the install (#2733)."""
+    try:
+        atomicfile.refuse_links(_state_dir(root) / BACKUP_DIR_NAME / "any", root)
+    except OSError as exc:
+        raise PatchError(
+            f"{exc.filename} is a link; remove it and retry (Nadare keeps patch backups there)"
+        ) from exc
+
+
 def _require_install_dir(install_dir: str | os.PathLike[str]) -> Path:
     root = Path(install_dir).expanduser()
     try:
@@ -736,6 +747,7 @@ def apply(
         f"another patch operation is already running in {root}",
         busy=PatchBusy,
     ):
+        _check_state_dirs(root)
         records = _load_state(root)
         record = records.get(spec.id)
         if record is not None:
@@ -886,6 +898,7 @@ def revert(
         f"another patch operation is already running in {root}",
         busy=PatchBusy,
     ):
+        _check_state_dirs(root)
         records = _load_state(root)
         if patch_id not in records:
             raise PatchError(f"patch {patch_id!r} is not applied to {root}")
@@ -941,21 +954,26 @@ def recover(install_dir: str | os.PathLike[str]) -> list[str]:
     back (empty when there was nothing to do).
     """
     root = _require_install_dir(install_dir)
-    payload = _read_json(_journal_path(root))
-    if payload is None:
+    if _read_json(_journal_path(root)) is None:
         return []
-    if not isinstance(payload, dict) or not isinstance(payload.get("patch"), str):
-        raise PatchError(f"{_journal_path(root)} is malformed; inspect it by hand")
-    patch_id = payload["patch"]
-    entries = payload.get("files")
-    if not isinstance(entries, list):
-        raise PatchError(f"{_journal_path(root)} is malformed; inspect it by hand")
     with installlock.hold(
         root,
         PatchError,
         f"another patch operation is already running in {root}",
         busy=PatchBusy,
     ):
+        _check_state_dirs(root)
+        # Read under the lock: the operation seen above may have finished since, and undoing
+        # it from a stale journal would take a good patch apart (#2596).
+        payload = _read_json(_journal_path(root))
+        if payload is None:
+            return []
+        if not isinstance(payload, dict) or not isinstance(payload.get("patch"), str):
+            raise PatchError(f"{_journal_path(root)} is malformed; inspect it by hand")
+        patch_id = payload["patch"]
+        entries = payload.get("files")
+        if not isinstance(entries, list):
+            raise PatchError(f"{_journal_path(root)} is malformed; inspect it by hand")
         _undo_entries(root, entries)
         records = _load_state(root)
         if records.pop(patch_id, None) is not None:

@@ -139,13 +139,13 @@ def test_the_quick_check_button_needs_can_quick_check_and_an_idle_page(qapp):  #
     view.set_profile("g", {"backend": "direct-bd2", "title": "G"})
     view.set_status(Status("installed", data={}))
     assert not view.quick_check_btn.isEnabled()
-    assert view.quick_check_btn.isHidden()
+    assert not view.quick_check_btn.isVisible()
 
     view.set_status(Status("installed", data={"can_quick_check": True}))
     assert view.quick_check_btn.isEnabled()
-    assert not view.quick_check_btn.isHidden()
+    assert view.quick_check_btn.isVisible()
     assert "size" in view.quick_check_btn.toolTip()
-    view.quick_check_btn.click()
+    view.quick_check_btn.trigger()
     assert emitted == ["verify_quick"]
 
     view.set_busy("verify")

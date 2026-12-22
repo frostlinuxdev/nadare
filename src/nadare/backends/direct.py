@@ -419,6 +419,7 @@ class DirectBackend(
         *,
         plan_id: str | None = None,
     ) -> None:
+        atomicfile.refuse_links(self._predownload_state_path(), self.install_dir())  # #2598
         atomic_write_json(
             self._predownload_state_path(),
             {
@@ -917,7 +918,7 @@ class DirectBackend(
                 Event(
                     "step",
                     f"{self.display_name}: updating {installed} -> {plan.version} with patches "
-                    f"({diskspace.human_size(patches.download_bytes)} to download)",
+                    f"({patches.size_text(cache)})",
                 )
             )
             outcome = kuropatch.apply(

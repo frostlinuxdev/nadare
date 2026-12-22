@@ -35,11 +35,13 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import shlex
 import shutil
+import signal
 import subprocess
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -53,6 +55,7 @@ from ..core import (
     legacywine,
     mangohud,
     monitors,
+    operation_policy,
     paths,
     prefixguard,
     process,
@@ -203,25 +206,71 @@ def stop_runner_wineserver(
     _stop_wineserver(argv, env)
 
 
+#: The other window first asks the game to close, then sweeps its processes for up to 10 s, and
+#: only then lets go of the run lock.
+STOP_ELSEWHERE_SECONDS = 35.0
+
+
 def stop_elsewhere(
     prefix: Path,
     info: Callable[[str], object],
     *,
-    timeout: float = 20.0,
+    timeout: float | None = None,
     poll: float = 0.2,
-) -> None:
+) -> bool | None:
     """Ask the Nadare window that started the game in ``prefix`` to stop it, and wait.
 
     In the Flatpak every window has its own process namespace, so the game's processes are not
     visible here; the run lock (:mod:`nadare.core.runlock`) carries the request. One helper for
-    every Wine backend (#1455 R4-2)."""
+    every Wine backend (#1455 R4-2). Raises when the game is still running at the end, so no
+    caller can report it as stopped (#2588)."""
+    if timeout is None:
+        timeout = STOP_ELSEWHERE_SECONDS
     info("asking the other Nadare window to stop the game")
-    runlock.request_stop(prefix)
+    request = runlock.request_stop(prefix)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and runlock.running(prefix):
         time.sleep(poll)
     if runlock.running(prefix):
         info(f"the game did not stop within {timeout:g} s")
+        raise BackendError(
+            "The game is still running in another Nadare window. Close it there, then try again."
+        )
+    return runlock.stop_reply(prefix, request)
+
+
+@contextlib.contextmanager
+def run_lock(ctx: Any, prefix: Path, on_stop: Callable[[], object]) -> Iterator[None]:
+    """Hold what a running game holds, and start only when no operation has its files.
+
+    Inside the Flatpak the run lock lets other Nadare windows see this launch and ask it to
+    stop. The operation check comes after it: Play may have waited since its first check, and
+    an operation looks for the run lock once it has its own (#2589)."""
+    held = (
+        runlock.guard(prefix, on_stop, cancel=ctx.cancel)
+        if sandbox.in_flatpak()
+        else contextlib.nullcontext()
+    )
+    with held:
+        operation_policy.refuse_launch_during_operation(ctx.name)
+        ctx.holds_run_lock = True
+        try:
+            yield
+        finally:
+            ctx.holds_run_lock = False
+
+
+def running_elsewhere(ctx: Any, prefix: Path) -> bool:
+    """Another Flatpak window launched the game in ``prefix``.
+
+    Neither the launch that asks nor the one that started this process counts: a Stop that
+    asked its own launch would wait for a lock only that launch can release (#2102, #2588)."""
+    return (
+        sandbox.in_flatpak()
+        and not getattr(ctx, "holds_run_lock", False)
+        and not runlock.held_by_parent(prefix)
+        and runlock.running(prefix)
+    )
 
 
 def launch_options(profile: dict[str, Any]) -> dict[str, str]:
@@ -311,7 +360,8 @@ class ProcessQuery:
       (the Wine/Proton/umu process tree), or
     * it has *no* Wine prefix environment and its ``argv[0]`` basename matches
       one of :attr:`names` (the game or launcher executable, e.g. ``game.exe``
-      started directly), or
+      started directly); with :attr:`exe_path` it must also run in this game's
+      prefix or be that very file, or
     * one of its argv elements equals one of :attr:`args` exactly (a resolved
       script path, a ``steam://rungameid/<id>`` token).
 
@@ -343,6 +393,10 @@ class ProcessQuery:
     #: With :attr:`appimage`: the program the AppImage starts. Only it counts through
     #: ``APPIMAGE``; a browser the game opens inherits that variable and is not the game.
     appimage_inner: str = ""
+    #: The full path of the configured executable. A process without a Wine prefix in its
+    #: environment then counts by name only in Wine's default prefix; elsewhere it must be this
+    #: file, so another program with the same file name is never stopped.
+    exe_path: str = ""
     _extra: tuple[str, ...] = field(default=(), repr=False)
 
 
@@ -372,6 +426,14 @@ def _environ_map(entry: Path) -> dict[str, str]:
         key, _, value = chunk.partition(b"=")
         out[key.decode("utf-8", "replace")] = value.decode("utf-8", "replace")
     return out
+
+
+def _cwd_of(entry: Path) -> str:
+    """The working directory of ``/proc/<pid>``, or ``""`` when it cannot be read."""
+    try:
+        return os.readlink(entry / "cwd")
+    except OSError:
+        return ""
 
 
 def environ_of(pid: int, *, proc_root: str | os.PathLike[str] = "/proc") -> dict[str, str]:
@@ -436,7 +498,38 @@ appimage_argv_target = _appimage_argv_target
 same_path = _same_path
 
 
-def _query_matches(query: ProcessQuery, argv: list[str], env: dict[str, str]) -> bool:
+def _runs_configured_exe(query: ProcessQuery, argv: list[str], cwd: str) -> bool:
+    """Whether a process that names no Wine prefix runs ``query.exe_path``'s game.
+
+    Without ``WINEPREFIX`` Wine uses ``~/.wine``, so a name is enough only for a game set up
+    there. Nadare's own launches always name the prefix; this is for one started by hand.
+    """
+    length = len(_executable_path(argv))
+    shown = argv[0][:length].replace("\\", "/") if argv else ""
+    if shown.rsplit("/", 1)[-1].lower() not in {name.lower() for name in query.names if name}:
+        return False
+    default = os.path.expanduser("~/.wine")
+    if query.prefix and _is_prefix(default, str(query.prefix)):
+        return True
+    if re.match(r"[A-Za-z]:/", shown):
+        drive, rest = shown[0].lower(), shown[3:]
+        root = {"z": "/", "c": os.path.join(default, "drive_c")}.get(
+            drive, os.path.join(default, "dosdevices", f"{drive}:")
+        )
+        shown = os.path.join(root, rest.lstrip("/"))
+    elif not shown.startswith("/"):
+        if not cwd:
+            return False
+        shown = os.path.join(cwd, shown)
+    wanted = {os.path.normpath(query.exe_path).lower(), os.path.realpath(query.exe_path).lower()}
+    return bool(
+        wanted & {os.path.normpath(shown).lower(), os.path.realpath(shown).lower()}
+    )
+
+
+def _query_matches(
+    query: ProcessQuery, argv: list[str], env: dict[str, str], cwd: str = ""
+) -> bool:
     prefix = str(query.prefix).strip() if query.prefix else ""
     names = {name.lower() for name in query.names if name}
     extra = str(query.match).strip() if query.match else ""
@@ -476,8 +569,10 @@ def _query_matches(query: ProcessQuery, argv: list[str], env: dict[str, str]) ->
                 target, query.appimage
             )
     if not belongs and names and not env_prefixes:
-        basename = os.path.basename(argv[0]).lower()
-        belongs = basename in names
+        if query.exe_path:
+            belongs = _runs_configured_exe(query, argv, cwd)
+        else:
+            belongs = os.path.basename(argv[0]).lower() in names
     if not belongs and wanted_args:
         if query.arg_runners:
             runner = os.path.basename(argv[0]).lower() if argv else ""
@@ -529,7 +624,8 @@ def _scan_query(query: ProcessQuery, *, proc_root: str | os.PathLike[str] = "/pr
             continue
         # The environment only matters to the prefix, AppImage and basename branches below.
         env = _environ_map(entry) if (prefix or names or query.appimage) else {}
-        if _query_matches(query, argv, env):
+        cwd = _cwd_of(entry) if query.exe_path else ""
+        if _query_matches(query, argv, env, cwd):
             hits.append(pid)
     return hits
 
@@ -663,7 +759,8 @@ def scan_pids(
         if round_ is not None and Path(proc_root) == round_.proc_root:
             hits: list[int] = []
             for record in round_.records():
-                if _query_matches(patterns, record.argv, record.environ):
+                cwd = _cwd_of(round_.proc_root / str(record.pid)) if patterns.exe_path else ""
+                if _query_matches(patterns, record.argv, record.environ, cwd):
                     _SCAN_START[record.pid] = record.started
                     hits.append(record.pid)
             return hits
@@ -710,7 +807,10 @@ def end_browser_helpers(query: ProcessQuery) -> list[str]:
     if not query.prefix or not query.names:
         return []
     records = process.ProcessScanRound().records()
-    if any(_query_matches(query, r.argv, r.environ) for r in records):
+    if any(
+        _query_matches(query, r.argv, r.environ, _cwd_of(Path("/proc") / str(r.pid)))
+        for r in records
+    ):
         return []  # the game restarted during the grace period
     ended = []
     names = {name.lower(): name for name in _BROWSER_HELPERS}
@@ -746,6 +846,30 @@ def stop_pids(pids: Iterable[int], signal_: int = _SIGNAL_TERM) -> None:
             os.kill(pid, signal_)
         except OSError:
             continue
+
+
+def sweep_pids(
+    pids: list[int],
+    scan: Callable[[], list[int]],
+    stop: Callable[..., None] | None = None,
+) -> None:
+    """Stop ``pids``; inside the Flatpak, look again until no process of the game is left.
+
+    A Sandboxed game's Wine helpers can outlive the first signal (measured: a winedevice.exe
+    that ignored SIGTERM and kept the launching Flatpak instance alive), and the app's
+    ``wineserver -k`` cannot reach the Sandbox's wineserver.
+    """
+    stop = stop or stop_pids
+    stop(pids)
+    if not sandbox.in_flatpak():
+        return
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        pids = scan()
+        if not pids:
+            return
+        stop(pids, signal.SIGKILL)
 
 
 def first_wine() -> Path:
@@ -997,6 +1121,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             prefix=str(self._prefix()),
             names=names,
             match=str(extra) if extra else "",
+            exe_path=str(target) if target is not None else "",
         )
 
     def _prefix_command(
@@ -1237,21 +1362,20 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
 
     def _running_elsewhere(self) -> bool:
         """Another Flatpak window launched this prefix's game (#1455 R4-3)."""
-        return sandbox.in_flatpak() and runlock.running(self._prefix())
+        return running_elsewhere(self.ctx, self._prefix())
 
     def _run_lock(self) -> contextlib.AbstractContextManager[None]:
         """Inside the Flatpak, let other Nadare windows see this launch and ask it to stop."""
-        if not sandbox.in_flatpak():
-            return contextlib.nullcontext()
-        return runlock.guard(self._prefix(), self._stop_from_elsewhere, cancel=self.ctx.cancel)
+        return run_lock(self.ctx, self._prefix(), self._stop_from_elsewhere)
 
-    def _stop_from_elsewhere(self) -> None:
+    def _stop_from_elsewhere(self) -> bool:
         """Another window asked to stop this game: end its processes, then the wait."""
         pids = scan_pids(self._patterns())
         if pids:
             self.info(f"stopping {len(pids)} process(es) for another Nadare window: {pids}")
-            stop_pids(pids)
+            sweep_pids(pids, lambda: scan_pids(self._patterns()))
         self.ctx.cancel.cancel()
+        return bool(pids)
 
     def launch(self) -> int:
         self._require_storage()
@@ -1277,6 +1401,8 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
                 on_result=lambda label: self.info(f"renderer: {label}"),
             ).start()
             try:
+                # The setup above can take minutes; look again right before the game starts.
+                operation_policy.refuse_launch_during_operation(self.ctx.name)
                 return stream(
                     argv,
                     env,
@@ -1327,14 +1453,13 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             observed_api=observed, api_source=source,
         )
 
-    def stop(self) -> None:
+    def stop(self) -> bool | None:
         pids = scan_pids(self._patterns())
         if pids:
             self.info(f"stopping {len(pids)} process(es): {pids}")
-            stop_pids(pids)
+            sweep_pids(pids, lambda: scan_pids(self._patterns()))
         elif self._running_elsewhere():
-            stop_elsewhere(self._prefix(), self.info)
-            return
+            return stop_elsewhere(self._prefix(), self.info)
         proton: str | None = None
         runner = self._runner()
         if runner:

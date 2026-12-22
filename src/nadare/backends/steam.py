@@ -135,6 +135,7 @@ def host_matching_pids(
             env=process.child_environ(),
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=10,
             check=False,
         )

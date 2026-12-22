@@ -359,6 +359,9 @@ def _repository_list(info: dict[str, Any]) -> tuple[list[Repository], dict[int, 
             access[record["repository_id"]] = record
         except (KeyError, TypeError) as exc:
             raise RailError("repository access record has no id") from exc
+    if not repo_records:
+        # A game has files. An empty list would "install" nothing and prune everything (#2595).
+        raise RailError("the version info lists no repositories")
     repositories_out: list[Repository] = []
     for record in repo_records:
         if not isinstance(record, dict):

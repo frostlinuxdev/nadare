@@ -24,6 +24,7 @@ from nadare.backends import arknights as ak
 from nadare.backends import winegame as wg
 from nadare.backends.arknights import ArknightsBackend
 from nadare.backends.winegame import WineGameBackend
+from nadare.core import sandbox
 from nadare.core.backends import BackendError, BackendUnsupported, get, kinds
 
 
@@ -226,7 +227,7 @@ class TestBuildLaunch:
         (proton / "proton").write_text("")
         monkeypatch.setattr(wg.runners, "resolve_runner", lambda value: proton)
         monkeypatch.setattr(wg.shutil, "which", lambda name, *_a, **_k: None)
-        monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: True)
+        monkeypatch.setattr(sandbox, "in_flatpak", lambda: True)
         backend = _backend(tmp_path, {"prefix": str(prefix), "runner": "MyProton"})
         argv, env, target = backend.build_launch()
         # The direct fallback also supplies a safe id for protonfixes (#2472).
@@ -244,7 +245,7 @@ class TestBuildLaunch:
         (proton / "proton").write_text("")
         monkeypatch.setattr(wg.runners, "resolve_runner", lambda value: proton)
         monkeypatch.setattr(wg.shutil, "which", lambda name, *_a, **_k: None)
-        monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: False)
+        monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
         return _backend(tmp_path, {"prefix": str(prefix), "runner": "MyProton"}), proton
 
     def test_proton_runner_without_umu_never_runs_proton_directly(self, tmp_path, monkeypatch):

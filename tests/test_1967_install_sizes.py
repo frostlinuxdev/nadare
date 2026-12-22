@@ -13,7 +13,7 @@ from pathlib import Path
 
 from _backend_helpers import make_context
 
-from nadare.backends import direct, direct_games, direct_tof
+from nadare.backends import direct, direct_games, direct_tof, nte_voices
 from nadare.core import directdl as dd
 from nadare.core import diskspace
 from nadare.core.sources import bd2, hoyo
@@ -96,17 +96,27 @@ def test_bd2_reports_the_unpacked_size_its_api_gives():
 
 
 def test_the_hints_are_the_publishers_current_numbers():
-    assert direct.WutheringWavesBackend.install_size_hint == int(82.1 * GIB)
+    assert direct.WutheringWavesBackend.install_size_hint == int(94.6 * GIB)
     assert direct.WutheringWavesBackend.install_choice_sizes == {
-        "sd": int(59.3 * GIB),
-        "hd": int(82.1 * GIB),
-        "uhd": int(101.8 * GIB),
+        "sd": int(68.5 * GIB),
+        "hd": int(94.6 * GIB),
+        "uhd": int(117.0 * GIB),
     }
-    assert direct.GenshinBackend.install_size_hint == int(154.7 * GB)
+    assert direct.GenshinBackend.install_size_hint == int(162.3 * GB)
     assert direct.StarRailBackend.install_size_hint == int(121.3 * GB)
-    assert direct_games.NteDirectBackend.install_size_hint == int(85.9 * GB)
+    assert direct.ZenlessBackend.install_size_hint == int(93.7 * GB)
+    assert direct_games.SnowbreakBackend.install_size_hint == int(56.2 * GB)
+    assert direct_games.EndfieldBackend.download_size_hint == int(66.8 * GB)
     assert direct_tof.TofBackend.install_size_hint == int(131.0 * GB)
     assert direct.BrownDust2Backend.install_size_hint == int(0.86 * GB)
+
+
+def test_ntes_figure_counts_the_voices_a_normal_install_downloads():
+    """#2699: the store and the confirm window left the two default packs out."""
+    nte = direct_games.NteDirectBackend
+
+    assert nte.install_size_hint == nte.install_choice_sizes[nte_voices.DEFAULT]
+    assert nte.install_choice_sizes["none"] == int(86.3 * GB)
 
 
 def test_the_wuwa_quality_text_names_the_sizes_the_option_holds():
@@ -115,9 +125,9 @@ def test_the_wuwa_quality_text_names_the_sizes_the_option_holds():
     )
     text = option.help or ""
 
-    assert "SD about 59 GiB" in text
-    assert "HD about 82 GiB" in text
-    assert "UHD about 102 GiB" in text
+    assert "SD about 68 GiB" in text
+    assert "HD about 95 GiB" in text
+    assert "UHD about 117 GiB" in text
 
 
 def _wuwa(tmp_path):

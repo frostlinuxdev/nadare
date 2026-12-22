@@ -83,14 +83,20 @@ def decode_scaled(
 
 
 class _TaskSignals(QObject):
+    """What a background thread emits on; one per window or loader, made without a parent.
+
+    As a child it died with the window under a running emit (a segmentation fault). Now the
+    thread keeps it alive, and the connections to the window go when the window does.
+    """
+
     done = pyqtSignal(object, object)  # key, QImage | None
 
 
 class _DecodeTask(QRunnable):
     """One decode on a pool thread.
 
-    ``signals`` belongs to the loader, never to the task: Qt deletes a finished task on a
-    pool thread, and a QObject created on the GUI thread must not be destroyed there
+    ``signals`` is shared by the loader's tasks, never made per task: Qt deletes a finished
+    task on a pool thread, and a QObject created on the GUI thread must not be destroyed there
     (it left dangling wrappers that crashed PyQt when the QApplication was released).
     """
 
@@ -147,7 +153,7 @@ class ImageLoader(QObject):
         self._waiters: dict[tuple, list[Callable]] = {}
         self._decode = decode or decode_scaled
         self._pool = pool or QThreadPool.globalInstance()
-        self._signals = _TaskSignals(self)
+        self._signals = _TaskSignals()
         self._signals.done.connect(self._on_done)
 
     @staticmethod

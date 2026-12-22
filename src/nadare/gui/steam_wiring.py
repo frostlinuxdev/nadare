@@ -11,6 +11,7 @@ use, and builds the dialog.
 from __future__ import annotations
 
 import contextlib
+import logging
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -35,6 +36,8 @@ from ..core.backends import BackendError
 from ..core.diskspace import human_size
 from ..core.events import Cancel, Emitter, Event
 from .steam_setup import SteamSetupDialog
+
+log = logging.getLogger(__name__)
 
 
 class SteamUnavailable(Exception):
@@ -142,7 +145,10 @@ def install_webview2(
             base_env=env_in,
             emit=emit,
         )
-        return subprocess.run(argv, env=env, cwd=prefix.parent, check=False).returncode  # noqa: S603
+        code = subprocess.run(argv, env=env, cwd=prefix.parent, check=False).returncode  # noqa: S603
+        # A direct ``proton run`` returns while the installer still works.
+        protoncmd.wait_for_direct_proton(argv, env, log.info)
+        return code
 
     def verify(path: Path) -> None:
         webview2.verify(

@@ -35,6 +35,7 @@ from . import directdl, diskspace, hpatch
 from .backends import BackendError
 from .download import regular_file_md5 as _md5_of
 from .events import Cancel, Cancelled, Emitter, Event, emitter, patch_finished, patch_step
+from .scratch import clear_scratch
 
 log = logging.getLogger(__name__)
 
@@ -240,7 +241,7 @@ def apply(
     current = {rf.path: rf for rf in plan.files}
     directdl._check_work_dirs(root)  # never clear a staging folder through a linked .nadare (#2232)
     staging = root / directdl.STATE_DIR / STAGING
-    shutil.rmtree(staging, ignore_errors=True)
+    clear_scratch(staging)
     total = len(grouped)
     # A link or an uncleared directory must never become the parent of a work folder.
     try:
@@ -268,7 +269,7 @@ def apply(
                 outcome.notes.append(f"{path}: {reason}")
                 log.info("object patch %s skipped: %s", path, reason)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        clear_scratch(staging)
     return outcome
 
 

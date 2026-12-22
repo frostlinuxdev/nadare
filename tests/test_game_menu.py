@@ -36,6 +36,11 @@ def test_the_game_page_has_a_more_menu_with_move_and_remove(qapp):
     assert view.more_button.objectName() == view.settings.objectName()
     assert view.more_button.menu() is view.more_menu
     assert _texts(view.more_menu) == [
+        "Update",
+        "Check game files",
+        "Quick check",
+        "Repair files",
+        "Safety check",
         "Move game…",
         "Uninstall or remove…",
         "Add to app menu",
@@ -108,3 +113,22 @@ def test_the_more_button_has_no_second_arrow(qapp):
     from nadare.gui.theme import stylesheet
 
     assert "QPushButton::menu-indicator" in stylesheet()
+
+
+def test_maintenance_actions_in_more_keep_their_signals(qapp):
+    from nadare.core.backends import Status
+
+    view = GameView()
+    view.set_profile("wuwa", {"backend": "direct-wuwa"})
+    view.set_status(Status("installed", data={"can_repair": True}))
+    operations = []
+    view.action_requested.connect(operations.append)
+    view.safety_check_requested.connect(operations.append)
+    for action in (view.verify, view.repair_btn, view.safety):
+        assert action in view.more_menu.actions()
+        action.trigger()
+    assert operations == ["verify", "repair", "wuwa"]
+    view.set_paused("update")
+    assert not view.repair_btn.isEnabled() and view.repair_btn.toolTip()
+    assert view.more_menu.toolTipsVisible()
+    view.deleteLater()

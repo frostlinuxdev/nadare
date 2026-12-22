@@ -31,6 +31,7 @@ from . import (
     atomicfile,
     backends,
     flatpakfs,
+    folderproof,
     fstype,
     location,
     pairedstorage,
@@ -696,17 +697,10 @@ def record_profile_dir_ownership(profile: dict[str, Any], name: str) -> bool:
     return True
 
 
-def backfill(config) -> bool:
-    """:func:`sync_game` for every game (games from before libraries existed); ``True`` if the
-    config changed and should be saved.
-
-    Libraries are remembered only while the setting does not exist yet (the first start with
-    libraries; adding, picking or removing a library writes it). After that a library the user
-    removed in Settings stays removed (round 4: it came back on every start); manifests are
-    still written.
-    """
-    first = not _set_up(config)
-    changed = normalise_entries(config)
+def finish_interrupted(config) -> bool:
+    """Finish or undo every Move and prefix rebuild a crash cut off; ``True`` if the config
+    changed. The caller saves."""
+    changed = False
     # Moves a crash interrupted (#1366 B-F2), before anything reads the games' paths.
     for note in relocate.finish_interrupted_moves(config.profiles):
         log.warning("interrupted move: %s", note)
@@ -738,6 +732,60 @@ def backfill(config) -> bool:
             changed = True
     except (OSError, ValueError):
         log.warning("could not settle an interrupted paired move", exc_info=True)
+    return changed
+
+
+def _cut_off(config) -> bool:
+    """Whether a Move, a paired move, a prefix rebuild or a move into a library left a record."""
+    from . import importmove, pairedmove, prefixmove  # noqa: PLC0415 - they import this module
+
+    keys = (relocate.MOVE_IN_PROGRESS, pairedmove.JOURNAL_KEY, prefixmove.REBUILD_KEY)
+    return importmove.unfinished_record(config) is not None or any(
+        isinstance(profile, dict) and any(profile.get(key) is not None for key in keys)
+        for profile in config.profiles.values()
+    )
+
+
+def settle_interrupted(config) -> None:
+    """:func:`finish_interrupted` with its save, for a command that runs without the window.
+
+    Every Move and rebuild runs under an operation lock, so while any lock is held nothing is
+    settled: the record may belong to a Move another Nadare is still working on."""
+    from . import importmove, runlock  # noqa: PLC0415 - importmove imports this module
+
+    if not _cut_off(config):
+        return
+    with config.locked():
+        if runlock.held_locks():
+            return
+        if finish_interrupted(config):
+            config.save()
+        importmove.forget_if_recorded(config)
+
+
+def settle_before_command(config) -> None:
+    """:func:`settle_interrupted` for a command line that then works on a game; never raises.
+
+    Until it ran, the settings can name the folder the game was in before: a shortcut finds no
+    game, and an install downloads a second copy there."""
+    try:
+        settle_interrupted(config)
+    except Exception:  # noqa: BLE001 - the command itself reports what it cannot use
+        log.warning("could not settle an interrupted move", exc_info=True)
+
+
+def backfill(config) -> bool:
+    """:func:`sync_game` for every game (games from before libraries existed); ``True`` if the
+    config changed and should be saved.
+
+    Libraries are remembered only while the setting does not exist yet (the first start with
+    libraries; adding, picking or removing a library writes it). After that a library the user
+    removed in Settings stays removed (round 4: it came back on every start); manifests are
+    still written.
+    """
+    first = not _set_up(config)
+    changed = normalise_entries(config)
+    changed = finish_interrupted(config) or changed
     for name in list(config.profiles):
         profile = config.profiles.get(name)
         try:
@@ -1218,6 +1266,13 @@ def reclaim_matching_trees(config, name: str, profile: dict[str, Any]) -> None:
             profile["owned_dirs"] = [str(folder)]
 
 
+def _adopted_proof(folder: Path) -> dict[str, Any] | None:
+    """Mark a folder this profile may delete, so another one put at its path later is not
+    taken for it (#2594). None when it cannot be marked; the next sync tries again."""
+    proof = folderproof.try_stamp(folder.resolve(), "pair")
+    return proof.record() if proof is not None else None
+
+
 def adopt(config, candidate: Candidate) -> str:
     """Add a profile for ``candidate`` and return its name. The caller saves the config."""
     base = _slugify(short_name(candidate.kind) or candidate.title) or "game"
@@ -1274,6 +1329,8 @@ def adopt(config, candidate: Candidate) -> str:
             prefix_path=candidate.prefix,
             prefix_folder=candidate.partner_dir if made_prefix else None,
             prefix_owned=made_prefix,
+            install_proof=_adopted_proof(candidate.install_dir) if made_install else None,
+            prefix_proof=_adopted_proof(candidate.prefix) if made_prefix else None,
         )
         values: dict[str, Any] = {
             "backend": candidate.kind,

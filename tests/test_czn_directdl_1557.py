@@ -352,7 +352,7 @@ def test_the_lock_covers_the_version_marker(czn, monkeypatch):
                 held.append(False)
         except directdl.InstallBusy:
             held.append(True)
-        real(manifest, target)
+        return real(manifest, target)
 
     monkeypatch.setattr(czn_update, "_write_local_version", check)
     assert czn_update.main(["update", "--apply"]) == 0

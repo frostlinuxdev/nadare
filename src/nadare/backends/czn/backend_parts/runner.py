@@ -8,7 +8,6 @@ Split out of :mod:`nadare.backends.czn.backend`; the code is unchanged.
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
 
 from ....core import download as net
@@ -45,54 +44,17 @@ class RunnerMixin:
     """Mixin for :class:`CznBackend`; see the module text."""
 
     # ---- runner ------------------------------------------------------------
-    def _installed_runner(self, rid: str) -> Path | None:
-        root = self._runners_dir()
-        if not root.is_dir():
-            return None
-        rid = rid.strip()
-        exact = root / rid
-        if rid and not rid.startswith(".") and (exact / "proton").is_file():
-            return exact  # "GE-Proton9-1" must not resolve to GE-Proton9-10
-        def matches(name: str) -> bool:
-            if rid in core_runners.RUNNERS:
-                return core_runners.runner_family(name) == rid
-            # A tag names one release, not every name containing it.
-            return core_runners.matches_tag(name, rid)
-
-        cands = [
-            d
-            for d in root.iterdir()
-            if d.is_dir() and not d.name.startswith(".") and (d / "proton").is_file()
-            and matches(d.name)
-        ]
-        def _key(d: Path) -> list[int]:
-            return [int(n) for n in re.findall(r"\d+", d.name)]
-
-        return max(cands, key=lambda d: (_key(d), d.name)) if cands else None
-
     def _installed_pinned(self, rid: str) -> Path | None:
-        """The already-installed *tested* release of ``rid``, if there is one."""
-        tag = core_runners.pinned_tag(rid)
-        root = self._runners_dir()
-        if not tag or not root.is_dir():
-            return None
-        for d in sorted(root.iterdir()):
-            if (
-                d.is_dir()
-                and not d.name.startswith(".")
-                and (d / "proton").is_file()
-                and core_runners.matches_tag(d.name, tag)
-            ):
-                return d
+        """The already-installed *tested* release of ``rid``, if there is a whole one."""
         return core_runners.installed_pinned(rid)
 
     def _pinned_runner(self, rid: str) -> Path:
         """The tested release of ``rid``: reuse it when installed, else download it once.
 
-        A newer or older untested build that happens to be installed is not used
-        in its place, nor a Steam copy of the same tag (#2165). Only when the pinned release
-        cannot be downloaded (offline) does an installed build of the same family stand in,
-        Nadare's own first, then Steam's, with a notice naming its folder.
+        A newer or older untested build that happens to be installed is not used in its place,
+        nor a Steam copy of the same tag (#2165). Only when the pinned release cannot be
+        downloaded (offline) does a whole installed build of the same family stand in, with a
+        notice naming its folder.
         """
         pinned = self._installed_pinned(rid)
         if pinned is not None and core_runners.needs_reinstall(pinned):
@@ -119,7 +81,7 @@ class RunnerMixin:
         except BackendError as exc:
             if exc.code == _RUNNER_INTEGRITY_EXIT:
                 raise  # a tampered or corrupt download must not fall back quietly
-            fallback = self._installed_runner(rid) or core_runners.fallback_build(rid)
+            fallback = core_runners.fallback_build(rid)
             if fallback is None:
                 raise
             self.ctx.emit(

@@ -175,6 +175,7 @@ def _probe(python: str) -> bool:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=_PROBE_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError):

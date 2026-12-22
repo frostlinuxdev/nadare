@@ -403,6 +403,7 @@ def _query_vulkan() -> VulkanInfo:
                 env={**process.child_environ(), "VK_LOADER_LAYERS_DISABLE": "~implicit~"},
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=20,
                 check=False,
             )
@@ -450,6 +451,7 @@ def _run_vkprobe() -> dict | None:
             env={**process.child_environ(), "VK_LOADER_LAYERS_DISABLE": "~implicit~"},
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=_VKPROBE_TIMEOUT,
             check=False,
         )

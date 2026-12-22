@@ -35,6 +35,7 @@ from . import download as download_module
 from .download import DownloadError
 from .events import Cancel, Cancelled, Emitter, Event, emitter
 from .runlog import ContextThreadPoolExecutor as ThreadPoolExecutor
+from .scratch import clear_scratch
 
 log = logging.getLogger(__name__)
 
@@ -573,6 +574,20 @@ def all_owned_files(root: Path) -> Ownership:
     return Ownership(frozenset(collected), True)
 
 
+def _keep_install_time(ledger: Path, when: float | None) -> None:
+    """Give a ledger the time of the install it still speaks for (#2594).
+
+    A file changed after its install is the player's and stays. The ledger's time is that
+    install's, so writing it again before an unfinished prune must not make it newer.
+    """
+    if when is None:
+        return
+    try:
+        os.utime(ledger, (when, when), follow_symlinks=False)
+    except OSError:
+        log.warning("could not keep the time of %s", ledger, exc_info=True)
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     """Write ``text`` through a temporary file and ``os.replace`` (never the target)."""
     if path.parent.name == STATE_DIR:
@@ -739,7 +754,7 @@ def _discard_diffs(root: Path) -> None:
     _check_state_storage(root)
     folder = root / STATE_DIR / LDIFF_DIR
     if not folder.is_symlink() and folder.is_dir():
-        shutil.rmtree(folder, ignore_errors=True)
+        clear_scratch(folder)
 
 
 def retire_packages(root: Path, pattern: str, keep: Iterable[str]) -> list[str]:
@@ -1208,6 +1223,7 @@ def sync_package(
         superseded = _superseded_ledgers(pkg, root)
         try:
             for old_ledger in superseded:
+                _check_state_storage(root, old_ledger)
                 raw_old = old_ledger.read_text(encoding="utf-8")
                 lines = [line for line in raw_old.splitlines() if line]
                 previous.extend(_validate_ledger_entry(line, old_ledger) for line in lines)
@@ -1516,6 +1532,7 @@ def sync_package(
     known = set(previous)
     pending = previous + [path for path in current if path not in known]
     _atomic_write_text(ledger, "".join(f"{path}\n" for path in pending))
+    _keep_install_time(ledger, changed_after)
     try:
         _atomic_write_text(marker, pkg.manifest_id)
     except BaseException:
@@ -1524,6 +1541,7 @@ def sync_package(
                 ledger.unlink(missing_ok=True)
             else:
                 _atomic_write_text(ledger, previous_text)
+                _keep_install_time(ledger, changed_after)
         except OSError:
             pass
         raise

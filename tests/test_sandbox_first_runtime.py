@@ -24,7 +24,7 @@ import pytest
 from _backend_helpers import make_context, write_exe
 
 from nadare.backends import wine as generic_wine
-from nadare.core import gamesandbox, umu, userns
+from nadare.core import gamesandbox, sandbox, umu, userns
 
 
 def _copy(tmp_path: Path, name: str = "srt-bwrap") -> Path:
@@ -206,7 +206,7 @@ def test_the_catalog_games_take_the_same_first_step(tmp_path, monkeypatch, copie
     from nadare.backends import winegame as wg
     from nadare.core import backends
 
-    monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: False)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
     monkeypatch.setattr(umu, "runtime_downloaded", lambda executable=None: False)
     seen: list[list[str]] = []
 

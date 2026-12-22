@@ -467,7 +467,7 @@ def test_sandbox_fallback_to_unsandboxed_must_record_taskkill_not_x11(
     assert backend._sandbox_insisted() is False
 
     # Host has no bubblewrap, so _secure_wrap falls back to running unsandboxed.
-    monkeypatch.setattr(launching.sandbox, "in_flatpak", lambda: False)
+    monkeypatch.setattr(launching.wine.sandbox, "in_flatpak", lambda: False)
     monkeypatch.setattr(
         gamesandbox,
         "locate",

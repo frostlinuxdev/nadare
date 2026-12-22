@@ -166,6 +166,7 @@ def _extract(sevenz: str, archive: Path, outdir: Path, run: Callable[..., Any]) 
             env=process.child_environ(),
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:

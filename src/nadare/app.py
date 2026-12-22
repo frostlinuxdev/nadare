@@ -541,15 +541,7 @@ def _operation_lock(command: str, name: str, action: str | None = None):
     """Use the shared profile resource lifetime (CLI spelling is accepted there)."""
     from .core import operation_policy
 
-    if command == "patch":
-        # ``patch status`` only reads; apply, update and remove hold the install lock (#1866).
-        command = {
-            "apply": "apply_patch",
-            "update": "update_patch",
-            "remove": "remove_patch",
-            **external_cli.LOCK_OPERATIONS,
-        }.get(action or "", "status")
-    return operation_policy.operation_lock(command, name)
+    return operation_policy.operation_lock(external_cli.policy_name(command, action), name)
 
 
 def _run_patch(args: argparse.Namespace, backend: Any, name: str, printer: Any) -> int:
@@ -640,6 +632,9 @@ def _run_backend_command(
 
     backend = create_backend(name, config, emit=printer, cancel=cancel)
     command = args.command
+    operation_policy.refuse_while_played(
+        external_cli.policy_name(command, getattr(args, "action", None)), backend
+    )
     if command == "patch":
         return _run_patch(args, backend, name, printer)
     if command == "remake-prefix" and not getattr(args, "yes", False):
@@ -763,14 +758,14 @@ def _run_backend_command(
         launcher_open = getattr(backend, "launcher_open", None)
         if not was_running and callable(launcher_open):
             was_running = bool(launcher_open())
-        backend.stop()
-        if not was_running:
+        stopped = backend.stop()
+        if not was_running and stopped is not True:
             print(f"{name}: not running")
             return 1
         print(f"{name}: stopped")
         return 0
     if command == "launch":
-        return _launch_backend(backend, name, ignore_hold=getattr(args, "ignore_hold", False))
+        return _launch_backend(backend, name, args=args, config=config, cancel=cancel)
     if command == "verify":
         from .core import process
 
@@ -912,16 +907,14 @@ def _run_shortcut(args: argparse.Namespace, config: Config) -> int:
     title = str(profile.get("title") or name)
 
     if action == "remove":
-        removed = shortcuts.remove_desktop_entries(name, desktop_dir=_desktop_dir())
-        steam_removed, steam_warnings = shortcuts.remove_steam_shortcuts(name)
-        removed += steam_removed
-        for warning in steam_warnings:
+        removed, warnings = shortcuts.remove_all(name, desktop_dir=_desktop_dir())
+        for warning in warnings:
             print(warning, file=sys.stderr)
         for path in removed:
             print(f"removed {path}")
-        if not removed:
+        if not removed and not warnings:
             print(i18n.translate("no shortcuts for {name}", name=name))
-        return 0
+        return 1 if warnings else 0
 
     argv = shortcuts.launcher_argv()
     written = shortcuts.install_desktop_entry(
@@ -1005,13 +998,14 @@ def _run_uninstall_all(args: argparse.Namespace, config: Config) -> int:
     return 1 if report.refused or kept else 0
 
 
-def _launch_backend(backend, name: str, *, ignore_hold: bool = False) -> int:
-    """``nadare launch``: every pre-Play check, then the backend's own launch (#1451)."""
-    from .core import launchgate
+def _launch_backend(backend, name: str, *, args=None, config=None, cancel=None) -> int:
+    """``nadare launch``: pre-Play checks, the game, a sharp window icon (#1451, #2578)."""
+    from .core import launchgate, windowicon
 
     launchnotice.check_direct_update(backend, name)
     try:
-        return launchgate.play(backend, ignore_hold=ignore_hold)
+        with windowicon.for_launch(backend, name, config, cancel or Cancel()):
+            return launchgate.play(backend, ignore_hold=getattr(args, "ignore_hold", False))
     except BackendError as exc:
         if isinstance(exc, BackendNotInstalled):
             raise BackendError(
@@ -1174,6 +1168,11 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 i18n.translate("operation failed: {message}", message=exc), file=sys.stderr
             )
             return 1
+
+    if args.command != "status":
+        from .core import libraries
+
+        libraries.settle_before_command(config)
 
     if args.command == "remove":
         try:

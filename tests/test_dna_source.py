@@ -11,6 +11,7 @@ import pytest
 from _httpserver import Server
 
 from nadare.core import directdl as dd
+from nadare.core.download import DownloadError
 from nadare.core.sources import dna
 
 FIX = Path(__file__).parent / "fixtures"
@@ -35,7 +36,7 @@ class Fetch:
     def __call__(self, url, headers=None):
         self.urls.append(url)
         if url not in self.routes:
-            raise dd.DirectError(f"HTTP 404 for {url}")
+            raise dd.DirectError(f"HTTP 404 for {url}") from DownloadError("HTTP 404")
         return self.routes[url]
 
 

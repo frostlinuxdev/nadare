@@ -24,6 +24,7 @@ from ...core import (
     fstype,
     gamefacts,
     importmove,
+    inuse,
     location,
     movelog,
     pairedmove,
@@ -84,17 +85,21 @@ def _forget_pending(config: Config, name: str, old: Path) -> None:
         pass  # the next start prunes it once the original is gone
 
 
-def remove_original_quietly(config: Config, name: str, old: Path, new: Path) -> None:
+def remove_original_quietly(
+    config: Config, name: str, old: Path, new: Path, *, recheck: bool = False
+) -> None:
     """:func:`relocate.remove_original` in the background, with no page to report to.
 
     Used when the Settings page closed mid-move (review A5) and at start for originals a
     crash left behind (round 2, C4); the record goes either way, so a refused one is not
-    re-checked on every start.
+    re-checked on every start. ``recheck`` (at start) compares the contents again (#2594).
     """
     if pairedstorage.LAYOUT_KEY in config.profiles.get(name, {}):
-        task = CallTask(lambda: pairedmove.remove_pending_original(config, name, old, new))
+        task = CallTask(
+            lambda: pairedmove.remove_pending_original(config, name, old, new, recheck=recheck)
+        )
     else:
-        task = CallTask(lambda: relocate_core.remove_original(old, new))
+        task = CallTask(lambda: relocate_core.remove_original(old, new, recheck=recheck))
 
     def done(outcome: object) -> None:
         _forget_pending(config, name, old)
@@ -514,7 +519,7 @@ class MoveMixin:
             return
         self._move_running = True
         cancel = Cancel()
-        signals = _MoveSignals(self)
+        signals = _MoveSignals()
         title = str(config.profiles.get(name, {}).get("title") or name)
         moving_both = len(move.steps) > 1
         label = (
@@ -709,7 +714,7 @@ class MoveMixin:
             return
         self._move_running = True
         cancel = Cancel()
-        signals = _MoveSignals(self)
+        signals = _MoveSignals()
         dialog = QProgressDialog(
             "Moving the game and prefix…" if managed else "Moving the Wine prefix…",
             "Cancel",
@@ -765,6 +770,7 @@ class MoveMixin:
         # ~/.wine, nor an imported game). Kept ones are named in the result.
         originals: list[tuple[Path, Path]] = []
         kept: list[Path] = []
+        recorded: list[bool] = []  # this Move wrote its own recovery record
         how: list[str] = []  # "renamed (same drive)" or "copied and checked", for the log (#1352)
         title = str(config.profiles.get(name, {}).get("title") or name)
 
@@ -796,7 +802,9 @@ class MoveMixin:
             try:
                 # The page's idea of "not running" may be minutes old: ask again right now.
                 try:
-                    running = gamefacts.is_running(create_backend(name, config).status())
+                    running = gamefacts.is_running(
+                        inuse.status(create_backend(name, config))
+                    )
                 except Exception as exc:  # noqa: BLE001 - unknown means do not move
                     raise relocate_core.RelocateError(
                         f"Could not check whether the game is running ({exc})."
@@ -817,6 +825,7 @@ class MoveMixin:
                     # A folder holding only Nadare's old manifest is cleared now, after the
                     # player confirmed, not while the question was being built (review A9).
                     _record_move(config, name, old, dst)
+                    recorded.append(True)
                     relink_core.clear_stale_folder(dst, config.profiles)
                     def save_checkpoint() -> None:
                         with config.locked():
@@ -955,7 +964,7 @@ class MoveMixin:
 
         def failed(message: str) -> None:
             release_held()  # normally already released by the worker
-            if import_move is None:
+            if recorded:  # else the record there is an earlier Move's, still to be recovered
                 _forget_move(config, name)  # nothing moved (move_tree undoes its own copy)
             log_move(
                 "cancelled; nothing was changed" if cancel.cancelled else f"not moved: {message}"

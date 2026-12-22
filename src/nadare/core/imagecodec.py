@@ -34,6 +34,8 @@ class ImageCodec(Protocol):
 
     def to_png(self, data: bytes) -> bytes | None: ...
 
+    def argb_square(self, source: Path, size: int) -> list[int] | None: ...
+
     def close(self, timeout: float) -> bool: ...
 
 
@@ -134,4 +136,20 @@ def to_png(content: bytes) -> bytes | None:
         return codec.to_png(content)
     except Exception as exc:  # noqa: BLE001 - closing for exit, or an odd image
         log.debug("png conversion skipped: %s", exc)
+        return None
+
+
+def argb_square(source: Path, size: int) -> list[int] | None:
+    """The centre square of ``source`` scaled to ``size``, as ``size * size`` ARGB pixels.
+
+    Each pixel is one ``0xAARRGGBB`` number, row by row: the layout of X11's
+    ``_NET_WM_ICON`` (#2578). ``None`` without a codec, once it is closed, or on an odd image.
+    """
+    codec = _codec
+    if codec is None or codec.closed:
+        return None
+    try:
+        return codec.argb_square(source, size)
+    except Exception as exc:  # noqa: BLE001 - closing for exit, or an odd image
+        log.debug("no icon pixels from %s: %s", source, exc)
         return None

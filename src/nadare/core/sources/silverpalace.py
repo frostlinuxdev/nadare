@@ -246,6 +246,16 @@ def _parse(payload: Any, source: str = "") -> Manifest:
     )
 
 
+def require_game(manifest: Manifest) -> Manifest:
+    """``manifest`` when it lists the game's program; else refuse it.
+
+    The list is the whole game, so a cut-off one would remove what it does not name.
+    """
+    if not any(entry.path.lower() == GAME_EXE.lower() for entry in manifest.files):
+        raise ManifestError(f"the file list does not include {GAME_EXE}")
+    return manifest
+
+
 def _is_url(source: str) -> bool:
     return urllib.parse.urlparse(source).scheme in ("http", "https")
 
@@ -350,7 +360,7 @@ def to_plan(manifest: Manifest) -> directdl.Plan:
 
 def resolve(fetch: Any = None, *, manifest_index: str) -> directdl.Plan:
     """The plan from the list at ``manifest_index`` (``fetch`` is unused: the list is static)."""
-    return to_plan(load_manifest(manifest_index))
+    return to_plan(require_game(load_manifest(manifest_index)))
 
 
 def game_conf_text(version: str, install_path: str, install_date: str) -> str:
@@ -479,10 +489,12 @@ def leave_to_game(
     checked; files outside the pack folder are untouched. Left-out paths are never pruned.
     """
     found = read_patched_version(install_dir)
-    if found is None or not version_older(recorded or plan.version, found):
+    # Only the leading number has an order: a list may call its version ``1.0.0.0-hotfix``.
+    listed = version_floor(plan.version) or plan.version
+    if found is None or not version_older(version_floor(recorded) or listed, found):
         return plan
     root = Path(install_dir)
-    keep_version = not version_older(found, plan.version)
+    keep_version = not version_older(found, listed)
     files: list[directdl.RemoteFile] = []
     kept: set[str] = set()
     for rf in plan.files:

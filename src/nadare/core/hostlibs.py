@@ -73,6 +73,7 @@ def _ldconfig_sonames(run) -> tuple[set[str], set[str]] | None:  # noqa: ANN001
                 env=process.child_environ(),
                 capture_output=True,
                 text=True,
+                errors="replace",
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
@@ -139,6 +140,7 @@ def missing_32bit(run=subprocess.run) -> list[str] | None:  # noqa: ANN001
                 env=process.child_environ(),
                 capture_output=True,
                 text=True,
+                errors="replace",
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):

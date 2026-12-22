@@ -22,6 +22,7 @@ from ..core import (
     removal,
 )
 from ..core.backends import BackendError, Option, Status
+from ..core.download import DownloadError
 from ..core.gameversion import versions_equal
 from ..core.sources import (
     wuwa,
@@ -34,11 +35,11 @@ from .graphics_api import GraphicsApiMixin
 from .wine import profile_setting
 from .winegame import atomic_write_json
 
-#: What each resource quality takes on disk, GiB, as Kuro's index reports it (#1967).
+#: What each resource quality takes on disk, GiB, as Kuro's index reports it (#1967); 4.0.0 (#2699).
 WUWA_QUALITY_SIZES = {
-    "sd": int(59.3 * 2**30),
-    "hd": int(82.1 * 2**30),
-    "uhd": int(101.8 * 2**30),
+    "sd": int(68.5 * 2**30),
+    "hd": int(94.6 * 2**30),
+    "uhd": int(117.0 * 2**30),
 }
 
 
@@ -63,7 +64,7 @@ class WutheringWavesBackend(GraphicsApiMixin, DirectBackend):
     #: The game itself, for the launch sheet only: the stub above is never started by
     #: Nadare. Not ``game_process_names``, which also drives Flatpak running detection.
     first_frame_process_names = ("Client-Win64-Shipping.exe",)
-    install_size_hint = int(82.1 * 2**30)
+    install_size_hint = WUWA_QUALITY_SIZES["hd"]
     plan_factory = staticmethod(wuwa.resolve)
     supports_predownload = True
     predownload_factory = staticmethod(wuwa.resolve_predownload)
@@ -257,7 +258,7 @@ class WutheringWavesBackend(GraphicsApiMixin, DirectBackend):
             prefixfonts.ensure_cjk_fonts(
                 self.prefix(), cache=paths.cache_dir() / "fonts", fetch=fetch
             )
-        except OSError as exc:
+        except (OSError, DownloadError) as exc:
             log.warning("%s: could not add the Chinese fonts: %s", self.display_name, exc)
 
     launch_extra_args_before_user = True

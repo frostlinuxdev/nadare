@@ -19,13 +19,25 @@ The command without ``--yes`` prints the plan and deletes nothing.
 
 from __future__ import annotations
 
-import fcntl
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import libraries, location, paths, process, profilefolders, removal
+from . import (
+    importmove,
+    libraries,
+    location,
+    pairedmove,
+    paths,
+    prefixmove,
+    process,
+    profilefolders,
+    relocate,
+    removal,
+    runlock,
+)
 from . import umu as umu_runtime
 
 #: Tree keys ``remove_game`` understands for the game's own files.
@@ -99,44 +111,13 @@ def _running_from(root: Path) -> list[str]:
             continue  # gone, or another user's
         if exe == base or exe.is_relative_to(base):
             try:
-                name = Path(f"/proc/{entry}/comm").read_text().strip()
+                # The kernel cuts a name at 15 bytes, maybe inside a letter: never strict.
+                comm = Path(f"/proc/{entry}/comm").read_text(encoding="utf-8", errors="replace")
+                name = comm.strip()
             except OSError:
                 name = exe.name
             found.append(f"{name} ({entry})")
     return found
-
-
-def _held_locks() -> list[str]:
-    """Every lock someone holds in Nadare's state folder: operation locks of *any* profile
-    (another ``--config``, a profile made after this config was read) and Flatpak run locks.
-
-    Deleting the state folder under a held lock lets a second owner take a fresh file while
-    the first still runs (#1499). A lock that cannot be probed counts as held."""
-    held: list[str] = []
-    for folder in (paths.state_dir() / process.LOCK_DIR_NAME, paths.state_dir() / "running"):
-        try:
-            files = sorted(p for p in folder.iterdir() if p.name.endswith(".lock"))
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            held.append(f"{folder} ({exc})")
-            continue
-        for path in files:
-            if path.is_symlink() or not path.is_file():
-                continue
-            try:
-                fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
-            except OSError as exc:
-                held.append(f"{path.name} ({exc})")
-                continue
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as exc:
-                if not process.flock_unavailable(exc):
-                    held.append(path.name)
-            finally:
-                os.close(fd)  # closing drops a lock this probe took
-    return held
 
 
 def plan(config) -> list[Group]:
@@ -263,6 +244,29 @@ def _recorded_backup_paths(config) -> list[Path]:
     return out
 
 
+def _record_paths(value: Any) -> list[Path]:
+    """Every absolute path in a recovery record, except the drive it was checked against."""
+    if isinstance(value, str):
+        return [Path(value)] if value.startswith("/") and "\x00" not in value else []
+    if isinstance(value, Mapping):
+        return [p for key, item in value.items() if key != "anchor" for p in _record_paths(item)]
+    if isinstance(value, list):
+        return [p for item in value for p in _record_paths(item)]
+    return []
+
+
+def _unsettled_paths(config) -> list[Path]:
+    """Existing folders named by a Move or rebuild that could not be finished or undone."""
+    records = [
+        profile.get(key)
+        for profile in config.profiles.values()
+        if isinstance(profile, Mapping)
+        for key in (relocate.MOVE_IN_PROGRESS, prefixmove.REBUILD_KEY, pairedmove.JOURNAL_KEY)
+    ]
+    records.append(importmove.unfinished_record(config))
+    return list(_existing([path for record in records for path in _record_paths(record)]))
+
+
 def _applications_dir() -> Path:
     """The menu folder Remove uses when no override is passed."""
     from . import shortcuts
@@ -339,6 +343,11 @@ def run(
 
     warnings: list[str] = []
 
+    # A Move or prefix rebuild a crash cut off: until it is settled (as the window does when it
+    # starts), the game is at a path only its record names. What cannot be settled is kept.
+    libraries.settle_interrupted(config)
+    unsettled = _unsettled_paths(config)
+
     # 1. Before anything is touched, prove no game is running. One problem refuses the
     # whole run, so a running game never loses its profile or another game's data.
     problems: list[str] = []
@@ -348,9 +357,12 @@ def run(
             # An install or update is writing: Remove would refuse this game later, after
             # earlier games were already gone.
             problem = process.OPERATION_BUSY.format(name=name)
+        if problem is None:
+            # A drive that is not there: Remove would refuse this game after the others went.
+            problem = removal._storage_problem(config, name)
         if problem is not None:
             problems.append(problem)
-    busy = _held_locks()
+    busy = runlock.held_locks()
     if busy:
         problems.append(
             "another Nadare is installing, updating, moving or running a game ("
@@ -416,15 +428,17 @@ def run(
 
     # 3. What must survive the deletion of Nadare's own folders. Folders of games removed
     # earlier with their files kept always do (#1498), with or without ``games``.
-    keep: list[Path] = list(groups["kept"].paths)
+    keep: list[Path] = [*groups["kept"].paths, *unsettled]
     if not games:
         keep.extend(game_paths)
         keep.extend(configured_paths)
     else:
         # Even with games chosen, a folder Nadare did not make is never deleted, wherever it is.
         keep.extend(path for path in configured_paths if path not in game_paths)
-    if not backups:
-        keep.extend(backup_paths)
+    # A backup Remove would not delete is not deleted with its parent folder either.
+    keep.extend(
+        path for path in backup_paths if not backups or path not in groups["backups"].paths
+    )
     if not runtimes:
         keep.extend(groups["runtimes"].paths)
 

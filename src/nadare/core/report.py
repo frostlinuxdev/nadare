@@ -257,6 +257,7 @@ def _command(runner: Callable[..., Any], args: list[str], *, timeout: float = 3)
             env=process.child_environ(),
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
             check=False,
         )

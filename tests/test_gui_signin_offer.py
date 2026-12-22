@@ -157,3 +157,77 @@ def test_the_card_hides_the_row_when_nothing_was_downloaded(qapp, tmp_path):
     panel.refresh()
     assert _wait(qapp, lambda: panel.report is not None)
     assert panel.signin_label.isHidden() and panel.signin_button.isHidden()
+
+
+# ---- #2573: a "Use my browser" answer can be changed later -----------------------------------
+def test_the_question_says_where_the_answer_can_be_changed(qapp):
+    # The question promises a later switch; it has to name a place that offers one.
+    assert "Disk space" in offer.question()
+
+
+def test_the_question_recommends_the_window_over_the_browser(qapp, monkeypatch):
+    # The browser way means copying the address the page ends on back into Nadare; the window
+    # is one click. The question says so, and Enter picks the window (#2573).
+    from PyQt6.QtWidgets import QMessageBox
+
+    seen = {}
+
+    def fake_exec(box):
+        seen["buttons"] = [b.text() for b in box.buttons()]
+        seen["default"] = box.defaultButton().text()
+        seen["text"] = box.text()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    assert offer.ask_download(None) is None
+    assert "Download the window (recommended)" in seen["buttons"]
+    assert seen["default"] == "Download the window (recommended)"
+    assert "Use my browser" in seen["buttons"]
+    text = seen["text"]
+    assert "one click" in text
+    assert text.index("one click") < text.index("browser")
+    assert "copy" in text and "paste" in text  # the extra steps of the browser way
+
+
+def test_the_card_shows_a_browser_answer_with_a_way_to_the_window(qapp, tmp_path, monkeypatch):
+    config = _config(tmp_path, "direct-mongil")
+    config.data[signin_helper.CHOICE_KEY] = "paste"
+    panel = DiskSpacePanel()
+    panel.load(config)
+    panel.refresh()
+    assert _wait(qapp, lambda: not panel.signin_label.isHidden())
+    assert "browser" in panel.signin_label.text()
+    assert not panel.signin_button.isHidden() and panel.signin_button.isEnabled()
+    monkeypatch.setattr(panel, "_ask", lambda title, text: True)
+    panel.signin_button.click()
+    assert _wait(qapp, lambda: config.data.get(signin_helper.CHOICE_KEY) == "download")
+    assert Config.load(config.path).data[signin_helper.CHOICE_KEY] == "download"  # saved
+    assert signin_helper.wanted(config.data)  # the next sign-in downloads the window
+    assert signin_helper.size_on_disk() == 0  # nothing is fetched from the Settings page
+
+
+def test_a_no_keeps_the_browser_answer(qapp, tmp_path, monkeypatch):
+    config = _config(tmp_path, "direct-mongil")
+    config.data[signin_helper.CHOICE_KEY] = "paste"
+    panel = DiskSpacePanel()
+    panel.load(config)
+    panel.refresh()
+    assert _wait(qapp, lambda: not panel.signin_label.isHidden())
+    monkeypatch.setattr(panel, "_ask", lambda title, text: False)
+    panel.signin_button.click()
+    qapp.processEvents()
+    assert config.data[signin_helper.CHOICE_KEY] == "paste"
+
+
+def test_the_card_hides_a_browser_answer_when_no_window_is_published(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        signin_helper, "PIN", signin_helper.Pin("", "", "", 0)
+    )
+    assert not signin_helper.PIN.published
+    config = _config(tmp_path, "direct-mongil")
+    config.data[signin_helper.CHOICE_KEY] = "paste"
+    panel = DiskSpacePanel()
+    panel.load(config)
+    panel.refresh()
+    assert _wait(qapp, lambda: panel.report is not None)
+    assert panel.signin_label.isHidden() and panel.signin_button.isHidden()

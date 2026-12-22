@@ -31,6 +31,11 @@ ENTRY_CONFIG_URL = (
 MAGIC = b"PatcherXML0\x00"
 EXE = "Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe"
 
+#: The voice packs, one optional tag each up to 1.5 (#2373). Every other optional tag is part
+#: of the game: 1.6 ships more paks, the voices and the story movies as ``ManageResTag`` and
+#: ``MoviesTag``, and a plan without them would remove what the install had (#2580).
+VOICE_TAGS = frozenset({"pakchunk101", "pakchunk102", "pakchunk103", "pakchunk104"})
+
 #: The entry config names the hosts that serve the same tree; a few is all a real one has.
 MAX_HOSTS = 4
 
@@ -112,10 +117,10 @@ def plan_from_xml(
     ``res_url`` is the CDN root of the branch (``.../clientRes/PC_140``). Top-level
     ``<Res>`` elements become whole files at ``Res/<md5[0]>/<md5>.<size>``; each
     ``<Package><Pak>`` becomes a ``("slices",)`` archive whose ``<Entry>`` records
-    are the members (``offset``/``size``/``md5``). ``<BaseVersion>`` (optional tags)
-    are included for ``tags="all"``, or those whose ``tag`` is in a collection of names (one
-    voice language each, #2373); ``"none"`` leaves them out. Always skip paths listed in
-    ``<Ignored>``. Raises
+    are the members (``offset``/``size``/``md5``). ``<BaseVersion>`` (optional tags): a
+    voice tag (:data:`VOICE_TAGS`) is included for ``tags="all"`` or when its name is in a
+    collection of names (#2373), and left out for ``"none"``; every other tag is always
+    included (#2580). Always skip paths listed in ``<Ignored>``. Raises
     :class:`directdl.DirectError` on malformed or hostile input.
 
     ``patches`` is the decoded ``lastdiff.bin`` that came in the same zip: its rows let an
@@ -134,7 +139,8 @@ def plan_from_xml(
     elements = list(root)
     wanted = None if tags == "all" else frozenset(() if tags == "none" else tags)
     for base in root.findall("BaseVersion"):
-        if wanted is None or base.get("tag") in wanted:
+        name = base.get("tag")
+        if wanted is None or name in wanted or name not in VOICE_TAGS:
             for tag in base.findall("ResList"):
                 elements.extend(tag)
 
@@ -220,6 +226,19 @@ def plan_from_xml(
         extra=extra,
         prune_files=True,  # #1825: the list is the whole install
     )
+
+
+def require_game(plan: directdl.Plan) -> directdl.Plan:
+    """``plan`` when it installs the game's program, loose or in a Pak; else refuse it.
+
+    The list is the whole install: an empty one, or one whose entries moved to an element this
+    reader does not know, would remove every file and still count as an update.
+    """
+    exe = EXE.casefold()
+    members = (m for archive in plan.archives for m in archive.members)
+    if not any(item.path.casefold() == exe for item in (*plan.files, *members)):
+        raise directdl.DirectError(f"the manifest does not install {EXE}")
+    return plan
 
 
 def _entry_config(data: bytes) -> tuple[tuple[str, ...], str, str]:
@@ -363,7 +382,9 @@ def _branch_plan(
                     )
                 except directdl.DirectError:
                     patches = None  # a damaged patch list only means whole objects (#1961)
-                return plan_from_xml(xml, root, version, patches=patches, tags=tags)
+                return require_game(
+                    plan_from_xml(xml, root, version, patches=patches, tags=tags)
+                )
             next_roots, next_app_id, next_branch = nxt
             if next_branch in seen:
                 raise directdl.DirectError(f"branch configs loop back to {next_branch}")

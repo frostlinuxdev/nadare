@@ -24,6 +24,8 @@ try:  # pragma: no cover - skipped only when PyQt6 is missing
 except Exception:  # noqa: BLE001
     pytest.skip("PyQt6 is not importable in this interpreter", allow_module_level=True)
 
+from _qt_leftovers import end_leftover_windows
+
 from nadare.core import backends as core_backends
 from nadare.core.storecatalog import game_of
 from nadare.gui import theme
@@ -61,6 +63,9 @@ def text_size_env(qapp):
         theme.apply_theme(qapp)
 
     yield apply
+    # First: a window deleted after the style sheet is emptied stays in Qt's restyle list and
+    # crashes the next restyle.
+    end_leftover_windows()
     qapp.setFont(saved_font)
     qapp.setStyleSheet(saved_sheet)
 

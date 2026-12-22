@@ -86,7 +86,7 @@ def _make_plan(extra_steps: int = 0) -> steamsetup.SetupPlan:
         ),
         steamsetup.SetupItem(
             key="runner",
-            label="dwproton-11.0-19-x86_64 runner",
+            label="dwproton-11.0-20-x86_64 runner",
             state=steamsetup.STATE_TODO,
             detail="Downloads and selects the tested Proton build for this game in Steam.",
             action="set_runner",
@@ -425,7 +425,7 @@ def _build_resizable_dialog(
     if name == "manage_runners":
         runners_dir = tmp_path / "runners"
         runners_dir.mkdir(parents=True, exist_ok=True)
-        for rname in ("dwproton-11.0-19-x86_64", "dwproton-11.0-13-x86_64"):
+        for rname in ("dwproton-11.0-20-x86_64", "dwproton-11.0-13-x86_64"):
             rdir = runners_dir / rname
             rdir.mkdir(parents=True, exist_ok=True)
             (rdir / "proton").write_text("#!/bin/sh\n", encoding="utf-8")

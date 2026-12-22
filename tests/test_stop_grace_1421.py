@@ -97,7 +97,7 @@ def test_default_grace_is_eight_and_a_profile_key_overrides_it(tmp_path):
 
 def test_stop_asks_waits_then_uses_the_existing_term_kill_path(tmp_path, monkeypatch):
     backend, events = _backend(tmp_path)
-    monkeypatch.setattr(launching.sandbox, "in_flatpak", lambda: True)
+    monkeypatch.setattr(launching.wine.sandbox, "in_flatpak", lambda: True)
     clock = [100.0]
     _fake_clock(monkeypatch, clock)
     alive = {7}

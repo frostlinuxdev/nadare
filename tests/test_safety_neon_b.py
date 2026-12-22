@@ -419,7 +419,7 @@ def test_closing_window_cancels_safety_task_and_does_not_show_dialog_after_close
     window = MainWindow(config)
     try:
         window.open_game("pgr")
-        window.game.safety.click()
+        window.game.safety.trigger()
         assert started.wait(5), "safety check task did not start"
         task = window._safety_task
         assert task is not None

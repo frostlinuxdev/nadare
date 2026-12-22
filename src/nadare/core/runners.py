@@ -32,7 +32,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import atomicfile, diskspace, download, ownerlease, paths, runner_failures
+from . import (
+    atomicfile,
+    diskspace,
+    download,
+    ownerlease,
+    paths,
+    runner_failures,
+    runneruse,
+)
 from .config import profile_value  # the one reader (#1455 R4-11)
 from .directkinds import CATALOG_KINDS
 from .events import Cancel, Cancelled, Emitter, Event, emitter
@@ -78,8 +86,8 @@ RUNNERS: dict[str, RunnerSpec] = {
         "DW-Proton",
         "dawn-winery/dwproton-mirror",
         r"dwproton-[A-Za-z0-9._-]+-x86_64\.tar\.xz",
-        ("dwproton-11.0-19", "e16aa7ce6e518751e1793191b73b48537584c6da2b267c130d23afbf5355e74b"),
-        ("dwproton-11.0-19-x86_64.tar.xz", 353136544),
+        ("dwproton-11.0-20", "166747a792e18030c7629d95f0637ee0f07e467e52290cafc858d713d6e5d934"),
+        ("dwproton-11.0-20-x86_64.tar.xz", 353132780),
     ),
     "ge": RunnerSpec(
         "ge",
@@ -1053,11 +1061,12 @@ def installed_family(family: str) -> Path | None:
 
 def fallback_build(family: str) -> Path | None:
     """The build that stands in when ``family``'s pin cannot be downloaded (offline, GitHub
-    down): Nadare's newest own build of the family, never a Steam one (#2242).
+    down): Nadare's newest whole build of the family, never a Steam one (#2242).
 
     The caller says so with the untested notice naming the folder.
     """
-    return installed_family(family)
+    whole = [p for p in nadare_runners() if runner_family(p) == family and _own_copy_intact(p)]
+    return max(whole, key=_runner_rank) if whole else None
 
 
 def ensure_pinned(
@@ -1599,7 +1608,9 @@ def runner_usage(profiles: Mapping[str, Mapping[str, Any]]) -> dict[str, list[st
         elif value in RUNNERS:
             # When the pin is not installed, CZN launches with the newest installed
             # build of that family instead: keep that fallback as well.
-            targets.append(installed_pinned(value) or installed_family(value))
+            targets.append(
+                installed_pinned(value) or fallback_build(value) or installed_family(value)
+            )
         elif value in ("latest", "auto"):
             try:
                 targets.append(resolve_runner(value))
@@ -1752,7 +1763,10 @@ def prefetch(
 
 
 def remove(runner_id_or_path: str | os.PathLike[str]) -> bool:
-    """Remove an Nadare-installed runner by id or path. Returns True if removed."""
+    """Remove an Nadare-installed runner by id or path. Returns True if removed.
+
+    One that a running game uses is kept, whatever the settings say.
+    """
     root = paths.runners_dir().resolve()
     candidate = Path(runner_id_or_path).expanduser()
     # A dot or dot-dot component names somewhere else (``..`` is the folder that holds the
@@ -1772,6 +1786,14 @@ def remove(runner_id_or_path: str | os.PathLike[str]) -> bool:
     if parent != root and root not in parent.parents:
         return False
     entry = parent / candidate.name
+    with runneruse.alone(entry) as free:
+        if not free:
+            log.info("kept the runner %s: a game or a tool is using it", entry.name)
+            return False
+        return _remove_entry(entry)
+
+
+def _remove_entry(entry: Path) -> bool:
     if entry.is_symlink():
         try:
             entry.unlink()

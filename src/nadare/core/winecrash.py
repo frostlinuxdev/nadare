@@ -5,6 +5,9 @@ Wine also aborts a process without a faulting instruction: a call to an export a
 have (``unimplemented function win32u.NtUser…, aborting``) or a DLL that fails to load
 (``loader_init "user32.dll" failed to initialize, aborting``). Those count as crashes too, so a
 launch that is still waiting can report them (#2161).
+
+An export of ``ntoskrnl.exe`` is only called by a driver in Wine's helper process. Its abort is not
+the game's: some games log one at every start and run on (#2778).
 """
 
 from __future__ import annotations
@@ -33,6 +36,12 @@ _LOADER_ABORT = re.compile(
 #: missing export, not by itself an abort.
 _DELAY_LOAD = re.compile(
     r"\bfailed to delay load\s+([A-Za-z0-9_\-]+?)(?:\.dll)?\.([A-Za-z0-9_@?$]+)", re.IGNORECASE
+)
+
+#: Wine's Vulkan and DXVK when the graphics driver does not answer (#2778).
+_NO_DRIVER = re.compile(
+    r"\binit_physical_devices Failed to enumerate physical devices\b"
+    r"|\bFailed to create Vulkan instance\b"
 )
 
 #: DLLs every Wine/Proton runner builds itself. A missing export in one of these means the DLLs
@@ -67,16 +76,22 @@ class WineCrash:
         self._address: int | None = None
         self._aborted = ""  # the DLL named by an abort without a faulting instruction
         self._missing: tuple[str, str] | None = None
+        #: The launch printed that Vulkan found no graphics driver; not a crash by itself.
+        self.no_graphics_driver = False
         self._modules: deque[tuple[int, int, str]] = deque(maxlen=self.MAX_MODULES)
 
     def feed(self, line: str) -> None:
         if len(line) > self.MAX_LINE:
             return
+        if _NO_DRIVER.search(line):
+            self.no_graphics_driver = True
+        export = _UNIMPLEMENTED.search(line)
+        if export and export[1].lower() == "ntoskrnl":
+            return
         if _CRASH.match(line):
             address = _ADDRESS.search(line)
             if address:
                 self._address = int(address[1] or address[2], 16)
-        export = _UNIMPLEMENTED.search(line)
         if export and (_CRASH.match(line) or _UNIMPLEMENTED_ABORT.match(line)):
             self._missing = (export[1].lower() + ".dll", export[2])
             self._aborted = self._aborted or self._missing[0]

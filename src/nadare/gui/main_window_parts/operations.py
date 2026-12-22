@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from typing import Any
 
 from PyQt6.QtWidgets import (
@@ -85,6 +86,9 @@ def _status_error_text(kind: str, message: str) -> str:
 
 #: Failures after which the install state may have changed: probe it again.
 REPROBE_OPERATIONS = operation_policy.operations_with("reprobe")
+
+#: Operations that leave a partly changed game folder when they are cancelled.
+_FILE_OPERATIONS = operation_policy.operations_with("capped")
 
 #: Side-status wording for operations whose name reads badly as-is.
 #: What each operation's result is (#1458); an operation not listed has no result.
@@ -238,12 +242,15 @@ class OperationsMixin:
             or self.controller.waiting_operation(profile)
             or self.controller.running_operation(profile)
         )
+        if operation == "install" and profile in self._remove_after_cancel:
+            return  # already stopping; the Remove question opens when the job has ended
         if operation in ("install", "update"):
             choice = self._ask_cancel_choice(self._game_title(profile), operation == "install")
             if choice == "continue":
                 return
             if choice == "remove":
                 self._remove_after_cancel.add(profile)
+            self._set_side_status(f"Stopping · {self._game_title(profile)}")
         self.controller.cancel(profile)
 
     def _ask_cancel_choice(self, title: str, first_install: bool) -> str:
@@ -294,7 +301,12 @@ class OperationsMixin:
 
     def _on_resume(self) -> None:
         if self._current_profile:
-            self.controller.resume(self._current_profile)
+            self._resume_by_hand(self._current_profile)
+
+    def _resume_by_hand(self, profile: str) -> None:
+        """The player pressed Resume: a later pause is theirs, not the one made for a game."""
+        if self.controller.resume(profile):
+            self._auto_paused().discard(profile)
 
     def _on_paused(self, profile: str, operation: str) -> None:
         if operation == "update":
@@ -465,6 +477,9 @@ class OperationsMixin:
             return
         if operation == "check_update":
             self._update_checked[profile] = result
+            if profile in self._full_check_running:
+                self._full_check_running.discard(profile)
+                self._full_checked[profile] = result
             self._update_retry.pop(profile, None)
             return
         if operation == "remove_qualities":
@@ -514,6 +529,7 @@ class OperationsMixin:
                 self._status_errors.pop(profile, None)
             self.library.set_state(profile, result)
             self.sidebar_games.set_status(profile, result)
+            self._refresh_downloads()
             self._notify_game_update(profile, result)
             self._maybe_offer_spare_copies(profile, result)
             if profile == self._current_profile:
@@ -568,6 +584,7 @@ class OperationsMixin:
         snap["status_at"] = time.monotonic()
         self.library.set_state(profile, status)
         self.sidebar_games.set_status(profile, status)
+        self._refresh_downloads()
         if profile == self._current_profile:
             self.game.set_status(status)
             self._set_side_status(f"File check failed · {self._game_title(profile)}")
@@ -601,8 +618,12 @@ class OperationsMixin:
                     snap["launch_previous_played"] = (had, data.get("last_played"))
                     snap["launch_running_at"] = time.monotonic()
             if self.config.mark_played(profile):
-                with self.config.locked():
-                    self.config.save()
+                try:
+                    with self.config.locked():
+                        self.config.save()
+                except OSError:
+                    # The caller still has to record that the game runs.
+                    log.warning("could not save when the game was played", exc_info=True)
                 self._refresh_library_cards()
 
     def _launch_exit_failed(self, profile: str, exit_code: int) -> bool:
@@ -685,6 +706,7 @@ class OperationsMixin:
         if operation == "media":
             return
         if operation == "check_update":
+            self._full_check_running.discard(profile)
             # The cached published version may now differ: refresh the badge. Until it lands
             # the page offers no Play, which would start an install the check just found
             # outdated (Strinova, 2026-11-27).
@@ -693,6 +715,16 @@ class OperationsMixin:
             return
         if operation == "update":
             self._auto_update_ended(profile)
+            # Retire this offer before the asynchronous status refresh catches up.
+            status = self._snapshots.get(profile, {}).get("status")
+            if exit_code == 0 and gamefacts.update_available(status):
+                cleared = replace(status, data={**status.data, "update_available": False})
+                self._snapshot(profile)["status"] = cleared
+                self.library.set_state(profile, cleared)
+                self.sidebar_games.set_status(profile, cleared)
+                self._refresh_downloads()
+                if profile == self._current_profile:
+                    self.game.set_status(cleared)
         if operation in ("repair", "install", "update"):
             # Fresh files supersede the failed check (Repair, or an install/update rewrote them).
             self._verify_failures.pop(profile, None)
@@ -743,6 +775,7 @@ class OperationsMixin:
         snap["status_at"] = time.monotonic()
         self.library.set_state(profile, status)
         self.sidebar_games.set_status(profile, status)
+        self._refresh_downloads()
         if profile == self._current_profile:
             self.game.set_status(status)
             self._set_side_status(f"Error · {self._game_title(profile)}")
@@ -908,6 +941,9 @@ class OperationsMixin:
             self._finish_launch_sheet(profile)
         if self._closing or self._stale_worker_result(profile, operation):
             return
+        if operation == "check_update":
+            self._clear_version_check(profile)
+            return
         self._operations.complete(profile, operation, "cancelled")
         if operation == "update":
             self._auto_update_ended(profile, ok=False)
@@ -934,6 +970,16 @@ class OperationsMixin:
                 if profile == self._current_profile:
                     self.game.set_busy("remove")
                 return
-        if operation in SILENT_OPERATIONS or profile != self._current_profile:
+        if operation in SILENT_OPERATIONS:
             return
-        self.game.cancelled()
+        current = profile == self._current_profile
+        if current:
+            self.game.cancelled()
+        if (
+            operation in _FILE_OPERATIONS
+            and profile in self.config.profiles
+            and self._start(profile, "status", silent=True)
+            and current
+        ):
+            # Some files may be new and some old: no Play until the new status says so.
+            self.game.await_status()

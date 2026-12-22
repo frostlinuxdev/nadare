@@ -188,12 +188,31 @@ class FakeBackend:
         pass
 
 
+def _drain_startup_probes() -> None:
+    """Let the status probes the window starts on creation land before the page is seeded.
+
+    On a slow CI run a late probe overwrote the seeded "installed" status (hiding the Language
+    row) and asked for game art through the stubbed ``_start`` (#2585). The workers have no Qt
+    parent (#2389), so they are found among live QThreads; see test_auto_update_2375.
+    """
+    import gc
+
+    from PyQt6.QtCore import QThread, QThreadPool
+
+    QThreadPool.globalInstance().waitForDone(5000)
+    for obj in gc.get_objects():
+        if isinstance(obj, QThread) and obj.isRunning():
+            obj.wait(5000)
+    QApplication.processEvents()
+
+
 def _window(tmp_path, monkeypatch, states: dict[str, str] | None = None):
     config = Config.load(tmp_path / "config.json")
     root = tmp_path / "g"
     root.mkdir(exist_ok=True)
     config.profiles["azur"] = {**AZUR, "install_dir": str(root)}
     window = MainWindow(config)
+    _drain_startup_probes()
     window._current_profile = "azur"
     window.game.set_profile("azur", config.profiles["azur"])
     window.game.set_status(Status(state="installed"))
@@ -204,8 +223,23 @@ def _window(tmp_path, monkeypatch, states: dict[str, str] | None = None):
         externalops, "status", lambda backend, tool_id: (states or {}).get(tool_id, "none")
     )
     started = []
-    monkeypatch.setattr(window, "_start", lambda *args: started.append(args) or True)
+
+    def fake_start(*args, silent=False, **_kwargs):
+        # Background starts (status, art) can run while the wait below processes events, and
+        # on a machine without cached art the page asks for it (#2585 CI): only starts a user
+        # action makes are recorded.
+        if not silent:
+            started.append(args)
+        return True
+
+    monkeypatch.setattr(window, "_start", fake_start)
     window._sync_external("azur")
+    # Wait for the asynchronous installed-file check and its queued row update (#2585).
+    from PyQt6.QtCore import QThreadPool
+
+    for _ in range(2):
+        assert QThreadPool.globalInstance().waitForDone(5000)
+        QApplication.processEvents()
     return window, started
 
 

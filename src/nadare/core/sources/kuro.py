@@ -354,6 +354,9 @@ def _bundle_files(
         resources = manifest.get("resource")
         if not isinstance(resources, list):
             raise directdl.DirectError(f"pack {name!r} is missing its resource list")
+        if not resources:
+            # Its files would count as dropped, or as current without being fetched.
+            raise directdl.DirectError(f"pack {name!r} lists no files")
         for item in resources:
             if not isinstance(item, dict):
                 raise directdl.DirectError("indexFile resource entry is not an object")

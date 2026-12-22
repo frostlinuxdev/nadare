@@ -85,7 +85,7 @@ Nadare is profile-based. There is no profile editor in the CLI yet, so create
 `~/.config/nadare/config.json` by hand once:
 
 **Chaos Zero Nightmare** (installs under Nadare's own data directory; the
-`dwproton` runner, the tested DW-Proton 11.0-19 release, is downloaded and
+`dwproton` runner, the tested DW-Proton 11.0-20 release, is downloaded and
 checksum-verified on first install; `"cachyos"` and `"ge"` are alternatives):
 ```json
 {

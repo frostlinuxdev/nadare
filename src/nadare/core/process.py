@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import atomicfile, launchenv, location, paths
+from . import atomicfile, launchenv, location, paths, runneruse
 from .config import profile_value
 from .events import Cancel, Emitter, Event, emitter, mask
 
@@ -704,6 +704,36 @@ def run(
     grace to save), then the child's process group is told to stop and
     ``Cancelled`` is raised.
     """
+    with runneruse.hold(args, env):
+        return _run(
+            args,
+            env=env,
+            cwd=cwd,
+            emit=emit,
+            cancel=cancel,
+            capture=capture,
+            check=check,
+            stream=stream,
+            forward_stderr=forward_stderr,
+            before_stop=before_stop,
+            **popen_kwargs,
+        )
+
+
+def _run(
+    args: Sequence[str | os.PathLike[str]],
+    *,
+    env: Mapping[str, str] | None,
+    cwd: str | os.PathLike[str] | None,
+    emit: Emitter | None,
+    cancel: Cancel | None,
+    capture: bool,
+    check: bool,
+    stream: bool,
+    forward_stderr: bool,
+    before_stop: Callable[[], object] | None,
+    **popen_kwargs: Any,
+) -> subprocess.CompletedProcess[str]:
     say = emitter(emit)
     say(Event("status", mask(f"$ {' '.join(str(a) for a in args)}"), data={"stage": "spawn"}))
 

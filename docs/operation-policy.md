@@ -20,6 +20,9 @@ launch and capability tests cover the adapter-specific pieces.
   backend decides. Qt's foreground worker slot also refuses another foreground job
   while its launch worker is active; Stop queues after cancelling that worker.
   Background probes do not queue behind it. Predownload has its own GUI controller.
+  One central rule comes on top (#2589): a mutating operation that holds O is refused while
+  another Nadare window holds the game's run lock, and Play looks for O again right before the
+  game starts. Each side takes its own lock before it looks at the other's.
 - Cancellation describes the GUI offer/cooperative worker token, not a guarantee that
   every backend step can be interrupted. CLI SIGINT retains exit 130. The GUI offers Cancel for
   Verify and Quick Verify when `verify_cancellable` is true. Quality cleanup has no Cancel button. Resume for install/update/repair requires the

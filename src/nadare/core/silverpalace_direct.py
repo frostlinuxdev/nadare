@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import process, silverpalace_launcher
+from . import atomicfile, process, silverpalace_launcher
 from .download import sha256_file as _sha256
 from .sources import silverpalace
 from .strinova_launcher import version_key
@@ -304,14 +304,15 @@ def stage_shim(prefix: Path, data_dir: Path, *, build: bool = True) -> Path:
     dest = prefix / "drive_c" / "Games" / ".nadare" / "sp-shim" / SHIM_NAME
     if _plain_file(dest) and SHIM_PREBUILT_SHA256 and _sha256(dest) == SHIM_PREBUILT_SHA256:
         return dest
+    try:
+        atomicfile.refuse_links(dest, prefix)
+    except OSError as exc:
+        raise HandoffError(f"cannot put the launch helper in the prefix: {exc}") from exc
     dest.parent.mkdir(parents=True, exist_ok=True)
     built = _usable_prebuilt() or (_build_shim(data_dir) if build else None)
     if built is None:
         raise HandoffError("the launch helper is missing and mingw-w64 is not installed")
-    staged = dest.with_name(dest.name + ".nadare-tmp")
-    shutil.copyfile(built, staged)
-    os.chmod(staged, 0o755)
-    os.replace(staged, dest)
+    atomicfile.write(dest, Path(built).read_bytes(), mode=0o755)
     return dest
 
 
@@ -358,6 +359,7 @@ def _build_shim(data_dir: Path) -> Path | None:
         [compiler, "-O2", "-Wall", "-Wextra", "-mwindows", "-o", str(out), str(SHIM_SOURCE)],
         capture_output=True,
         text=True,
+        errors="replace",
         check=False,
         env=process.child_environ(),
     )

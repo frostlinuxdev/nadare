@@ -14,7 +14,7 @@ import pytest
 from nadare.core import runners
 from nadare.core.events import Cancelled
 
-TAG = "dwproton-11.0-19"
+TAG = "dwproton-11.0-20"
 
 
 def _setup(tmp_path, monkeypatch, extract):

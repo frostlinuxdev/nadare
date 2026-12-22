@@ -18,6 +18,11 @@ from ..core.backends import Option, Status
 from .wine import profile_setting
 
 OPTION_KEY = "nte_voice_packs"
+#: Set in the version record by a sync that planned every non-voice tag (#2580). An install an
+#: older Nadare updated to 1.6 or later lacks it, and lacks the files of those tags.
+FULL_GAME_KEY = "nte_full_game"
+#: The first version whose file list has non-voice optional tags.
+FULL_GAME_SINCE = (1, 6)
 DEFAULT = "en+ja"
 
 #: value -> (label, tag in the file list, bytes). The file list names no language: the tags
@@ -78,6 +83,14 @@ def install_sizes(game_bytes: int) -> dict[str, int]:
     return {value: game_bytes + pack_bytes(value) for _label, value in VOICE_OPTION.choices}
 
 
+def _version_tuple(version: object) -> tuple[int, ...]:
+    """``"1.6.2"`` as ``(1, 6, 2)``; anything else as ``()``, which is older than any version."""
+    try:
+        return tuple(int(part) for part in str(version).split("."))
+    except ValueError:
+        return ()
+
+
 def _missing(recorded: object, chosen: str) -> frozenset[str]:
     """The chosen languages the recorded sync did not fetch."""
     return languages_of(chosen) - languages_of(recorded)
@@ -105,6 +118,7 @@ class NteVoicesMixin:
     def _version_record_extra(self, manifest: Any) -> dict[str, Any]:
         extra = dict(super()._version_record_extra(manifest))  # type: ignore[misc]
         extra[OPTION_KEY] = self._voice_packs()
+        extra[FULL_GAME_KEY] = True
         return extra
 
     def _direct_status_parts(
@@ -116,6 +130,11 @@ class NteVoicesMixin:
         record = self._read_version_file() or {}  # type: ignore[attr-defined]
         chosen = self._voice_packs()
         # A record without the key is from before #2373: those installs have no voice pack.
+        if not record.get(FULL_GAME_KEY) and _version_tuple(version) >= FULL_GAME_SINCE:
+            additions["update_available"] = True
+            additions["pending_game_files"] = True
+            additions["latest_version"] = f"files missing from {version}"
+            return additions, version, early
         missing = _missing(record.get(OPTION_KEY), chosen)
         if missing:
             size = diskspace.human_size(sum(LANGUAGES[lang][2] for lang in missing))
@@ -126,4 +145,12 @@ class NteVoicesMixin:
         return additions, version, early
 
 
-__all__ = ["BUNDLES", "DEFAULT", "LANGUAGES", "OPTION_KEY", "VOICE_OPTION", "NteVoicesMixin"]
+__all__ = [
+    "BUNDLES",
+    "DEFAULT",
+    "FULL_GAME_KEY",
+    "LANGUAGES",
+    "OPTION_KEY",
+    "VOICE_OPTION",
+    "NteVoicesMixin",
+]

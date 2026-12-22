@@ -474,8 +474,11 @@ def diagnostic_bundle(
     report_text: str | None = None,
     config: Mapping[str, object] | None = None,
     config_path: Path | None = None,
+    app_only: bool = False,
 ) -> int:
     """Write the unified diagnostic zip (README, report, timeline, and raw logs).
+
+    ``app_only`` holds Nadare's own logs and nothing written by or for a game.
 
     Enforces ``max_zip_bytes`` (default 8 MiB compressed) by dropping the oldest raw runs first
     while never dropping ``README.txt``, ``report.txt``, ``timeline.txt``, ``raw/nadare.log``
@@ -497,15 +500,21 @@ def diagnostic_bundle(
     profile_list = list(profiles)
     if profile and profile not in profile_list:
         profile_list.append(profile)
-
-    tl = timeline.build_timeline(
-        profile_list,
-        base,
-        profile=profile,
-        game_folders=game_folders,
-        include_app_log=True,
-        include_system=True,
-    )
+    if app_only:
+        profile, profile_list, game_folders = None, [], None
+        tl = timeline.GameTimeline(
+            profile=None, runs=(), orphan_events=tuple(timeline.parse_app_log(base))
+        )
+    else:
+        tl = timeline.build_timeline(
+            profile_list,
+            base,
+            profile=profile,
+            game_folders=game_folders,
+            include_app_log=True,
+            include_system=True,
+        )
+    scope = profile or ("Nadare only" if app_only else "all")
     timeline_txt = timeline.render_timeline_text(
         tl, redact=redact, detailed=True, include_game_logs=False
     )
@@ -523,7 +532,7 @@ def diagnostic_bundle(
         rep_txt = (
             f"# Nadare diagnostic report\n"
             f"Version: {__version__} ({runlog.build_kind()})\n"
-            f"Profile: {profile or 'all'}\n"
+            f"Profile: {scope}\n"
             f"Created (UTC): {datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')}\n"
         )
         if redact:
@@ -563,7 +572,9 @@ def diagnostic_bundle(
 
     # Game run logs (newest first; newest run is essential, older runs are droppable oldest-first).
     game_logs_found = [
-        lf for lf in list_logs(profile_list, base, profile=profile) if lf.operation != "app"
+        lf
+        for lf in ([] if app_only else list_logs(profile_list, base, profile=profile))
+        if lf.operation != "app"
     ]
     newest_run_path = game_logs_found[0].path if game_logs_found else None
     droppable: list[tuple[float, str, str]] = []
@@ -645,14 +656,15 @@ def diagnostic_bundle(
             dropped_note += f"{omitted} oldest game log(s) omitted.\n"
         if shortened:
             dropped_note += "Files shortened to newest text: " + ", ".join(sorted(shortened)) + "\n"
-        shown_prof = (report.redact_for_share(profile) if redact else profile) if profile else "all"
+        shown_scope = report.redact_for_share(scope) if redact and profile else scope
+        game_part = "" if app_only else ", this game's run logs and game logs"
         readme = (
             f"Nadare diagnostic bundle\n"
             f"Created (UTC): {datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')}\n"
             f"Nadare version: {__version__} ({runlog.build_kind()})\n"
-            f"Scope: {shown_prof}\n"
-            f"Included: report.txt, timeline.txt, raw/nadare.log, system/stack logs, "
-            f"this game's run logs and game logs.\n"
+            f"Scope: {shown_scope}\n"
+            f"Included: report.txt, timeline.txt, raw/nadare.log, system/stack logs"
+            f"{game_part}.\n"
             f"{hidden_note}\n"
             f"{dropped_note}"
         )

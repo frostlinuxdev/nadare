@@ -84,7 +84,7 @@ def test_the_page_has_a_manual_safety_check_action(view):
     seen: list[str] = []
     view.safety_check_requested.connect(seen.append)
     assert view.safety.text() == "Safety check"
-    view.safety.click()
+    view.safety.trigger()
     assert seen == ["pgr"]
 
 
@@ -234,7 +234,7 @@ def test_the_manual_action_runs_off_the_gui_thread_and_shows_the_result(
     window = MainWindow(config)
     try:
         window.open_game("pgr")
-        window.game.safety.click()
+        window.game.safety.trigger()
         assert _wait(qapp, lambda: window.game.safety_status.text().startswith("Exposed"))
         assert threads and threads[0] is not threading.main_thread()
         assert not window.game.safety.isEnabled() or window.game.safety.text() == "Safety check"

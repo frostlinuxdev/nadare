@@ -490,3 +490,29 @@ def test_repair_preserves_future_or_unknown_cache(tmp_path, monkeypatch, calls, 
     assert (root / future).is_dir()
     assert backend._read_predownload_state()["version"] == future
     assert not (root / "3.9").exists()
+
+
+def test_library_then_page_plan_cache_age(tmp_path, monkeypatch, calls):
+    """A version-only check skips the plan, and page checks reuse it for six hours (#2583)."""
+    import time
+
+    backend = _zzz(tmp_path, monkeypatch)
+    asked = []
+    monkeypatch.setattr(
+        direct.ZenlessBackend,
+        "predownload_factory",
+        staticmethod(lambda fetch=None, **_: asked.append(True) or _plan("3.4.0")),
+    )
+    backend.ctx.game_page = backend.ctx.version_only = True
+    backend.check_update()
+    assert not asked
+    backend.ctx.version_only = False
+    backend.check_update()
+    assert len(asked) == 1
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now + 6 * 3600 - 10)
+    backend.check_update()
+    assert len(asked) == 1
+    monkeypatch.setattr(time, "time", lambda: now + 6 * 3600 + 10)
+    backend.check_update()
+    assert len(asked) == 2

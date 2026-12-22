@@ -189,6 +189,7 @@ def prepare(
                 env=tool_env,
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=_TIMEOUT,
                 check=False,
             )
@@ -209,6 +210,9 @@ def prepare(
         work = folder
         log.info("pv-locales: kept %s", folder)
         return _kept(folder) or {}
+    except OSError as exc:  # a full or read-only cache must not stop the game
+        log.info("pv-locales: could not keep the locales (%s)", exc)
+        return {}
     finally:
         if work != folder:
             shutil.rmtree(work, ignore_errors=True)

@@ -27,10 +27,8 @@ from ..core import (
     paths,
     prefixguard,
     prefixmove,
-    runlock,
     runners,
     runtimewatch,
-    sandbox,
     steamowned,
     storage,
     umunoise,
@@ -63,6 +61,7 @@ from .wine import (
     environ_of,  # noqa: F401 - re-exported: tests and callers reach it through this module
     path_option,
     profile_setting,
+    running_elsewhere,
     scan_pids,
     stream,
 )
@@ -289,7 +288,7 @@ class WineGameBackend(
 
     def _running_elsewhere(self) -> bool:
         """Another Flatpak instance launched this prefix's game."""
-        return sandbox.in_flatpak() and runlock.running(self.prefix())
+        return running_elsewhere(self.ctx, self.prefix())
 
     def _game_running(self) -> bool:
         """The game's processes run here, or another Flatpak window started it (#1455 R4-4)."""
@@ -760,7 +759,8 @@ class WineGameBackend(
     def remake_prefix(self) -> None:
         """Move the corrupted prefix aside and rebuild it, keeping the game files."""
         self._require_storage()
-        if scan_pids(self._patterns()) or self._running_elsewhere():
+        # The launcher counts here too: it uses the prefix that moves aside.
+        if scan_pids(self._patterns()) or self._game_running() or self._running_elsewhere():
             raise BackendError("Stop the game before rebuilding its Wine prefix", 8)
         # Moving another user's prefix aside would put its files back still theirs (#2328).
         prefixguard.require_owned(self.prefix())

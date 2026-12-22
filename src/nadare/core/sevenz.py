@@ -915,10 +915,10 @@ def _extract_archive(
         while current <= last_stream and folder.stream_sizes[current] == 0:
             record = stream_map.get(current)
             if record is not None:
-                out = _write_empty(dest_dir, record.path)
+                # Checked first: a bad archive must not cost the file already there (#2594).
                 if record.digest is not None and record.digest != 0:
-                    out.unlink(missing_ok=True)
                     raise SevenZipError(f"CRC mismatch for {record.path}")
+                _write_empty(dest_dir, record.path)
                 add_count(1)
             current += 1
         # Keep the position inside a stream that is still being written.

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core import (
+    atomicfile,
     graphics,
     mangohud,
     monitors,
@@ -61,7 +62,7 @@ def _stage_quiet_helper(folder: Path) -> Path | None:
         if hashlib.sha256(data).hexdigest() != QUIET_PREBUILT_SHA256:
             return None
         target = folder / QUIET_NAME
-        target.write_bytes(data)
+        atomicfile.write(target, data)
     except OSError:
         return None
     return target
@@ -187,6 +188,8 @@ def _find_inner_loader(folder: Path) -> Path:
 
 def _wine_user_dir(prefix: Path) -> Path:
     users = prefix / "drive_c" / "users"
+    if users.is_symlink():
+        return prefix / "drive_c" / "nadare"  # never install outside the prefix
     proton = users / "steamuser"
     if proton.is_dir() and not proton.is_symlink():
         return proton

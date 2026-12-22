@@ -82,8 +82,9 @@ PLAY_CHECK_MS = 3000
 class ConfirmMixin:
     """Mixin for :class:`MainWindow`; see the module text."""
 
-    def _on_game_action(self, operation: str) -> None:
-        profile = self._current_profile
+    def _on_game_action(self, operation: str, profile: str | None = None) -> None:
+        if profile is None:
+            profile = self._current_profile
         if not profile:
             return
         if operation in {
@@ -164,6 +165,8 @@ class ConfirmMixin:
         stamp, status = answer.result()
         if profile not in self.config.profiles or self._auto_exiting():
             return None
+        # Play only checks the published version, even on the game page (#2583).
+        self._full_check_running.discard(profile)
         self._on_result(profile, "check_update", stamp)
         self._on_result(profile, "status", status)
         return status.data.get("latest_version", "") if gamefacts.update_available(status) else ""
@@ -276,7 +279,14 @@ class ConfirmMixin:
         """Confirm from Settings, return to the game page and rebuild the prefix."""
         if profile not in self.config.profiles:
             return
+        if self.predownloads.is_busy(profile):
+            self._show_predownload_error(
+                profile, "Wait for the predownload to finish, or stop it first."
+            )
+            return
         if not self._confirm_remake_prefix(profile):
+            return
+        if not self._confirm_action(profile, "remake_prefix"):
             return
         self.open_game(profile)
         self._start(profile, "remake_prefix")

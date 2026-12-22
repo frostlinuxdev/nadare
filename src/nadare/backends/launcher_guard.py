@@ -79,6 +79,10 @@ class LauncherVersionGuard(PublisherLauncherGuard):
             or self._running_elsewhere()
         )
 
+    def _adopted_record_extra(self) -> dict[str, object]:
+        """Fields the version record keeps for a version the launcher installed (default none)."""
+        return {}
+
     def _adopt_launcher_version(self, *, own_operation: bool = False) -> str | None:
         """Record the version the launcher updated the game to; ``None`` when nothing changed.
 
@@ -94,7 +98,7 @@ class LauncherVersionGuard(PublisherLauncherGuard):
                 if self._launcher_version_ahead() != newer or busy:
                     return None
                 # The published launch arguments belonged to the older version.
-                self._write_version_file(newer, self.game_tag)
+                self._write_version_file(newer, self.game_tag, self._adopted_record_extra())
                 try:
                     self._move_latest_forward(newer)
                 except OSError as exc:

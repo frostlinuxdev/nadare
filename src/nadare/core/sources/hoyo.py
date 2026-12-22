@@ -155,10 +155,11 @@ def resolve_predownload(
     voices = _voices(biz, language, languages)
     active_fetch = fetch or default_fetch
     branches = _branches(biz, active_fetch)
-    if not branches or not isinstance(branches[0], Mapping):
+    if not branches:
         return None
-    main = branches[0].get("main")
-    pre = branches[0].get("pre_download")
+    row = _branch_row(biz, branches)
+    main = row.get("main")
+    pre = row.get("pre_download")
     if not isinstance(pre, Mapping):
         return None
     if isinstance(main, Mapping) and pre.get("tag") == main.get("tag"):
@@ -205,7 +206,7 @@ def _sophon_plan(
         branches = _branches(biz, active_fetch)
     if not branches:
         raise directdl.DirectError(f"no hoyo branch for {biz}")
-    selected = branches[0].get(branch_key) if isinstance(branches[0], Mapping) else None
+    selected = _branch_row(biz, branches).get(branch_key)
     if not isinstance(selected, Mapping):
         if branch_key == "main":
             raise directdl.DirectError(f"hoyo branch for {biz} has no main build")
@@ -395,6 +396,25 @@ def _dropped_voices(game_tag: str, languages: tuple[str, ...]) -> str:
 def _branches(biz: str, fetch: Fetch) -> list[Mapping[str, Any]]:
     branch = _load_from(_BRANCHES_URL + _SOPHON_GAME_IDS[biz], fetch, "hoyo branches")
     return _items(branch.get("game_branches"), "game_branches")
+
+
+def _branch_row(biz: str, branches: list[Mapping[str, Any]]) -> Mapping[str, Any]:
+    """The one row of ``branches`` that is ``biz``.
+
+    A reply can hold several games. A row without a game is taken only when it is the sole one.
+    """
+    wanted = _SOPHON_GAME_IDS[biz]
+    unnamed = []
+    for row in branches:
+        game = row.get("game")
+        found = game.get("id") if isinstance(game, Mapping) else None
+        if found == wanted:
+            return row
+        if found is None:
+            unnamed.append(row)
+    if len(branches) == 1 and unnamed:
+        return unnamed[0]
+    raise directdl.DirectError(f"the hoyo branch list does not name {biz}")
 
 
 # ------------------------------------------------- the player's deleted in-game content

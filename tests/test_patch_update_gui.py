@@ -28,8 +28,11 @@ from nadare.gui.main_window import MainWindow
 def _kibotl_not_retired(monkeypatch):
     """These tests use KiboTL's id for the generic overlay switch; KiboTL itself is retired
     (12-01, #2054), so lift that here."""
-    from nadare.core import patchspecs
+    from nadare.core import externalops, patchspecs
 
+    # Only the overlay index uses the fake pool here. External tools queue their own
+    # installed-file worker, covered in test_external_state_2585 (#2585).
+    monkeypatch.setattr(externalops, "offered", lambda backend: ())
     monkeypatch.setattr(patchspecs, "RETIRED", {})
 
 

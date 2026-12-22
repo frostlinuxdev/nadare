@@ -4,8 +4,9 @@
 
 Before the first sign-in of a game that needs it Nadare asks once whether to download the window
 or to keep signing in through the browser. When the last game that needs it is removed,
-Nadare offers to remove the window too. Either way, the answer can be changed later: removing
-the window (here or on the Disk space card) makes the next sign-in ask again.
+Nadare offers to remove the window too. Either way, the answer can be changed later on the Disk
+space card: removing the window makes the next sign-in ask again, and a browser answer can be
+switched to the window there (#2573).
 """
 
 from __future__ import annotations
@@ -24,9 +25,11 @@ log = logging.getLogger(__name__)
 TITLE = "Sign-in window"
 QUESTION = (
     "This game signs in on its publisher's page. Nadare can download a sign-in window once "
-    "(about {size}) that shows that page, so signing in takes one click.\n\n"
-    "Or sign in through your browser instead and paste the address it ends on. That needs "
-    "no download, and you can still download the window later."
+    "(about {size}) that shows that page, so signing in takes one click. This is the "
+    "recommended way.\n\n"
+    "Or sign in through your browser: you copy the address the page ends on and paste it "
+    "into Nadare. That needs no download, so it suits a slow or metered connection. You can "
+    "switch to the window later under Settings, Disk space."
 )
 
 
@@ -47,7 +50,9 @@ def ask_download(parent: QWidget | None) -> str | None:
     box.setWindowTitle(i18n.tr(TITLE))
     box.setIcon(QMessageBox.Icon.Question)
     box.setText(question())
-    download = box.addButton(i18n.tr("Download the window"), QMessageBox.ButtonRole.AcceptRole)
+    download = box.addButton(
+        i18n.tr("Download the window (recommended)"), QMessageBox.ButtonRole.AcceptRole
+    )
     paste = box.addButton(i18n.tr("Use my browser"), QMessageBox.ButtonRole.ActionRole)
     box.addButton(QMessageBox.StandardButton.Cancel)
     box.setDefaultButton(download)

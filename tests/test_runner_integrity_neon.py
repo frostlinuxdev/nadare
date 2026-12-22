@@ -39,7 +39,7 @@ def signed_feed(monkeypatch):
 
 
 def _large_doc(padding):
-    return {"epoch": 10, "runners": {"dwproton": _row("dwproton-11.0-20"), **padding}}
+    return {"epoch": 10, "runners": {"dwproton": _row("dwproton-11.0-21"), **padding}}
 
 
 @pytest.mark.parametrize("padding", [
@@ -58,7 +58,7 @@ def test_large_signed_state_keeps_pin_after_outage(signed_feed, padding):
     # Older versions wrote ASCII escapes; those accepted watermarks must recover too.
     runnerindex.cache_path().write_text(json.dumps(state), encoding="utf-8")
     assert runnerindex._read() == state
-    assert runners.pinned_tag("dwproton") == "dwproton-11.0-20"
+    assert runners.pinned_tag("dwproton") == "dwproton-11.0-21"
     # Exercise the failure write as well as the successful write.
     signed_feed["clock"].now += runnerindex.REFRESH_SECONDS + 1
     signed_feed["error"] = OSError("offline")
@@ -67,7 +67,7 @@ def test_large_signed_state_keeps_pin_after_outage(signed_feed, padding):
     for character in ("é", "😀"):
         if character in state["accepted"]["body"]:
             assert character.encode() in runnerindex.cache_path().read_bytes()
-    assert runners.pinned_tag("dwproton") == "dwproton-11.0-20"
+    assert runners.pinned_tag("dwproton") == "dwproton-11.0-21"
 
 
 def test_large_signed_state_rejects_replay_after_failed_refresh(signed_feed):
@@ -79,17 +79,17 @@ def test_large_signed_state_rejects_replay_after_failed_refresh(signed_feed):
     signed_feed["clock"].now += runnerindex.REFRESH_SECONDS + 1
     signed_feed["error"] = None
     # A newer tag at an older epoch proves the epoch guard, independently of rollback checks.
-    signed_feed["doc"] = {"epoch": 1, "runners": {"dwproton": _row("dwproton-11.0-21")}}
+    signed_feed["doc"] = {"epoch": 1, "runners": {"dwproton": _row("dwproton-11.0-22")}}
     assert runnerindex.refresh() == []
-    assert runners.pinned_tag("dwproton") == "dwproton-11.0-20"
+    assert runners.pinned_tag("dwproton") == "dwproton-11.0-21"
     assert runnerindex._read()["error"] == "replayed epoch"
 
 
 def test_archive_name_rejects_nul(signed_feed):
     with pytest.raises(ValueError):
-        runnerindex.plain_file_name("dwproton-11.0-21\0.tar.xz")
+        runnerindex.plain_file_name("dwproton-11.0-22\0.tar.xz")
     signed_feed["doc"] = {"epoch": 1, "runners": {
-        "dwproton": _row("dwproton-11.0-21", file="dwproton-11.0-21\0.tar.xz"),
+        "dwproton": _row("dwproton-11.0-22", file="dwproton-11.0-22\0.tar.xz"),
     }}
     assert runnerindex.refresh() == []
     assert runners.pinned_tag("dwproton") == runners.RUNNERS["dwproton"].tested[0]
@@ -97,14 +97,14 @@ def test_archive_name_rejects_nul(signed_feed):
 
 @pytest.mark.parametrize("suffix", ["rc1", "rc2", "alpha1", "beta2", "pre1", "preview1"])
 def test_final_release_follows_prerelease(signed_feed, suffix):
-    tag = "dwproton-11.0-21-" + suffix
+    tag = "dwproton-11.0-22-" + suffix
     signed_feed["doc"] = {"epoch": 1, "runners": {"dwproton": _row(tag)}}
     assert runnerindex.refresh()
     signed_feed["clock"].now += runnerindex.REFRESH_SECONDS + 1
-    signed_feed["doc"] = {"epoch": 2, "runners": {"dwproton": _row("dwproton-11.0-21")}}
+    signed_feed["doc"] = {"epoch": 2, "runners": {"dwproton": _row("dwproton-11.0-22")}}
     change, = runnerindex.refresh()
     assert change.previous_tag == tag
-    assert change.tag == "dwproton-11.0-21"
+    assert change.tag == "dwproton-11.0-22"
     assert runners.pinned_tag("dwproton") == change.tag
     # Going back to the prerelease still requires explicit rollback authorization.
     signed_feed["clock"].now += runnerindex.REFRESH_SECONDS + 1

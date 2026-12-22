@@ -432,6 +432,15 @@ class _DirOutput:
             self._handle = None
 
 
+def old_files(patch: str | os.PathLike[str]) -> tuple[str, ...]:
+    """The installed files a directory diff builds its new files from."""
+    try:
+        with hpatch._open_plain(Path(patch)) as f:
+            return read_dir_head(f, allow_old=True, vanilla=True).old_ref_paths
+    except (krdiff.KrDiffError, hpatch.HPatchError) as exc:
+        raise HDiffError(str(exc)) from exc
+
+
 def apply_dir(
     patch: str | os.PathLike[str],
     old_root: str | os.PathLike[str],

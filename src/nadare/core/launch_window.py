@@ -157,7 +157,9 @@ class WindowEvidence:
                 if not entry.name.isdigit():
                     continue
                 try:
-                    stat = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+                    # The kernel cuts a name at 15 bytes, maybe inside a letter: never strict.
+                    text = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+                    stat = text.rsplit(")", 1)[1].split()
                     parents[int(entry.name)] = int(stat[1])
                 except (OSError, ValueError, IndexError):
                     continue
@@ -179,7 +181,9 @@ class WindowEvidence:
         inner: set[int] = set()
         for pid in owned:
             try:
-                status = (self.proc_root / str(pid) / "status").read_text()
+                status = (self.proc_root / str(pid) / "status").read_text(
+                    encoding="utf-8", errors="replace"
+                )
             except OSError:
                 continue
             for line in status.splitlines():

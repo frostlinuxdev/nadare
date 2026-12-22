@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 
 
 class SafetyCheckSignals(QObject):
-    """Owned by the window, never by the task: a finished runnable dies on a pool thread."""
+    """One per window, without a parent: see :class:`nadare.gui.images._TaskSignals`."""
 
     finished = pyqtSignal(str, object, object)  # profile name, SafetyResult, generation
 

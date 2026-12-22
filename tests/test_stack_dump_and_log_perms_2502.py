@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from nadare.core import gamesandbox, movelog, paths, steamrt, userns
 from nadare.core import logging as nadare_logging
-from nadare.core import movelog, paths, steamrt, userns
 from nadare.core.config import Config
 
 
@@ -198,6 +198,9 @@ def test_steamrt_writes_private_0600_file_and_masks_secrets(
     tool.write_text("#!/bin/sh\n", encoding="utf-8")
     tool.chmod(0o755)
     monkeypatch.setattr(userns, "srt_bwrap_paths", lambda: [str(bwrap)])
+    monkeypatch.setattr(  # a container has no working bubblewrap
+        gamesandbox, "locate", lambda *, record: SimpleNamespace(binary="/usr/bin/bwrap")
+    )
 
     logs = tmp_path / "logs"
     logs.mkdir()

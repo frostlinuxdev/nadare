@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from nadare.core import fsr4, winebus
+from nadare.core import fsr4, sandbox, winebus
 
 # ---------------------------------------------------------------- gamepad detection (sysfs)
 
@@ -409,7 +409,7 @@ def backend(tmp_path, monkeypatch):
     monkeypatch.setattr(protoncmd.umu, "resolve", lambda *a, **k: "/usr/bin/umu-run")
     monkeypatch.setattr(launching, "_refuse_if_userns_blocked", lambda: None)
     monkeypatch.setattr(protoncmd.umu, "note_first_runtime", lambda emit: None)
-    monkeypatch.setattr(launching.sandbox, "in_flatpak", lambda: False)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
     monkeypatch.setattr(protoncmd.pvlocales, "prepare", lambda env, cache, **kw: {})
     monkeypatch.setattr(protoncmd.fsr4, "gpu_kinds", lambda *a, **k: {"nvidia"})
     monkeypatch.setattr(protoncmd.winebus, "gamepad_connected", lambda *a, **k: False)

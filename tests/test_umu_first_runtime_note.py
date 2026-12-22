@@ -17,7 +17,7 @@ from test_backends_arknights import _backend, _install_launcher
 
 from nadare.backends import wine as generic_wine
 from nadare.backends import winegame as wg
-from nadare.core import umu, userns
+from nadare.core import sandbox, umu, userns
 from nadare.core.events import Event
 
 
@@ -43,7 +43,7 @@ def _winegame(tmp_path, monkeypatch):
     (proton / "proton").write_text("")
     monkeypatch.setattr(wg.runners, "resolve_runner", lambda value: proton)
     monkeypatch.setattr(wg.shutil, "which", lambda name, *_a, **_k: None)
-    monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: False)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
     monkeypatch.setattr(userns, "restricted", lambda: False)
     monkeypatch.setattr(umu, "resolve", lambda *a, **k: "/usr/bin/umu-run")
     backend = _backend(tmp_path, {"prefix": str(prefix), "runner": "MyProton"})

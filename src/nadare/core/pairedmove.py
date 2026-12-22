@@ -33,7 +33,7 @@ from . import (
     flatpakfs,
     folderproof,
     fstype,
-    gamefacts,
+    inuse,
     libraries,
     location,
     pairedstorage,
@@ -310,7 +310,9 @@ def plan(
     if _overlaps(final_install, final_prefix):
         raise relink.RelinkError("Game folder and Wine prefix destinations cannot overlap.")
 
-    if any(_overlaps(step.destination, step.source) for step in steps):
+    # Every destination against every source: a new game folder inside the prefix being moved
+    # would be moved, or deleted, along with it (#2596).
+    if any(_overlaps(a.destination, b.source) for a in steps for b in steps):
         raise relink.RelinkError("Destination cannot overlap the source folder.")
     if not defer_space_check:
         _check_space(tuple(steps))
@@ -378,32 +380,17 @@ def _check_space(steps: tuple[MoveStep, ...]) -> None:
             )
 
 def _check_not_running(config: Any, name: str) -> None:
-    """Refuse to move if the game or its launcher is running, or status cannot be probed (#2517)."""
+    """Refuse to move while anything uses the game's files, or when that cannot be told (#2517)."""
     try:
-        backend = backends.create(name, config)
+        holder = inuse.holder(backends.create(name, config))
     except Exception as exc:  # noqa: BLE001 - unknown means do not move
         raise relocate.RelocateError(
             f"Could not check whether the game is running ({exc})."
         ) from None
-    try:
-        st = backend.status()
-    except Exception as exc:  # noqa: BLE001
-        raise relocate.RelocateError(
-            f"Could not check whether the game is running ({exc})."
-        ) from None
-    if gamefacts.is_running(st):
+    if holder == "launcher":
+        raise relocate.RelocateError("The game launcher is running. Close it first.")
+    if holder is not None:
         raise relocate.RelocateError("The game is running. Close it first.")
-    launcher_running = getattr(backend, "_launcher_running", None)
-    if callable(launcher_running):
-        try:
-            if launcher_running():
-                raise relocate.RelocateError("The game launcher is running. Close it first.")
-        except relocate.RelocateError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise relocate.RelocateError(
-                f"Could not check whether the game launcher is running ({exc})."
-            ) from None
 
 
 def _stamp_for_journal(path: Path, role: str) -> dict[str, Any]:
@@ -701,14 +688,14 @@ def _disk_profile(config: Any, name: str) -> dict[str, Any] | None:
 
 
 def remove_pending_original(
-    config: Any, name: str, old: Path, new: Path
+    config: Any, name: str, old: Path, new: Path, *, recheck: bool = False
 ) -> relocate.OriginalRemoval:
     """A queued cleanup can outlive the drive or another window's Move (#2517)."""
     try:
         with process.OperationLock(name):
             saved = _disk_profile(config, name)
             if saved is not None:
-                return relocate.remove_paired_original(saved, old, new)
+                return relocate.remove_paired_original(saved, old, new, recheck=recheck)
     except process.ProfileLockError:
         pass
     return relocate.OriginalRemoval(False)

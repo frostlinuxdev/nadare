@@ -310,6 +310,8 @@ class SecretStore:
                     return value
             return None
         if not self._allow_fallback:
+            if _keyring_unreachable():
+                raise SecretStoreError("the keyring cannot be reached; a login may be saved there")
             return None
         self._warn_fallback()
         with self._lock:
@@ -391,7 +393,7 @@ class SecretStore:
 
     def profiles(self) -> list[str]:
         """Profile names that currently have a stored token (fallback only)."""
-        if self.secure:
+        if self.secure or not self._allow_fallback:
             return []
         prefixes = (f"{self._kind}:", f"{LEGACY_KIND}:")
         with self._lock:

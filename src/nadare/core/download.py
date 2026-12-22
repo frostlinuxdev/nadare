@@ -1503,7 +1503,8 @@ def _download_once(
         part.unlink(missing_ok=True)
         offset = 0
         req_headers.pop("Range", None)
-        resp_cm = open_url()
+        with _watch_connect(cancel):
+            resp_cm = open_url()
 
     with resp_cm as resp:
         if isinstance(resp, transfer.Response):
@@ -1536,12 +1537,17 @@ def _download_once(
             if digests_out is not None and not resumed
             else None
         )
-        with _open_part(part, mode) as fh:
+        with _open_part(part, mode) as fh, _stop_shuts_the_socket(_response_socket(resp), cancel):
             while True:
                 if cancel is not None and cancel.cancelled:
                     raise _cancelled()
                 try:
                     block = resp.read(chunk)
+                except (OSError, ValueError):
+                    # The Stop watcher shut the socket (TLS may say ValueError).
+                    if cancel is not None and cancel.cancelled:
+                        raise _cancelled() from None
+                    raise
                 except http.client.IncompleteRead as exc:
                     if cancel is not None and cancel.cancelled:
                         raise _cancelled() from None
@@ -2869,9 +2875,11 @@ def stream_download(
     request_headers = dict(headers or {})
     if offset:
         request_headers["Range"] = f"bytes={offset}-"
-    response = pool.open(
-        url, headers=request_headers, timeout=timeout, redirect_allowed=redirect_allowed
-    )
+    _check_cancel(cancel)
+    with _watch_connect(cancel):
+        response = pool.open(
+            url, headers=request_headers, timeout=timeout, redirect_allowed=redirect_allowed
+        )
     if response.status == 416 and offset:
         # "Range not satisfiable": the part file is already as long as the
         # file (cancelled right after the last byte) or otherwise unusable.
@@ -2927,13 +2935,21 @@ def stream_download(
         limit = expected_size if expected_size is not None else MAX_DOWNLOAD_BYTES
         if total > limit:
             raise DownloadError(f"download larger than expected: {total} > {limit} bytes")
+        _check_cancel(cancel)  # opening for a restart empties the part a later run could resume
         part.parent.mkdir(parents=True, exist_ok=True)
-        with _open_part(part, mode) as fh:
+        with _open_part(part, mode) as fh, _stop_shuts_the_socket(
+            _response_socket(response), cancel
+        ):
             while True:
                 if cancel is not None and cancel.cancelled:
                     raise _cancelled()
                 try:
                     block = response.read(chunk)
+                except (OSError, ValueError):
+                    # The Stop watcher shut the socket (TLS may say ValueError).
+                    if cancel is not None and cancel.cancelled:
+                        raise _cancelled() from None
+                    raise
                 except http.client.IncompleteRead as exc:
                     if cancel is not None and cancel.cancelled:
                         raise _cancelled() from None
@@ -2947,6 +2963,8 @@ def stream_download(
                         f"incomplete download for {public_url(url)}: {exc}"
                     ) from scrub_exception(exc)
                 if not block:
+                    if cancel is not None and cancel.cancelled:
+                        raise _cancelled()
                     break
                 fh.write(block)
                 if hasher is not None:

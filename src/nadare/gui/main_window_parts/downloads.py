@@ -62,7 +62,7 @@ def _eta_text(remaining: float, rate: float | None) -> str:
 
 
 def _runner_title(runner_id: str, tag: str) -> str:
-    """``dwproton`` + ``dwproton-11.0-19`` -> ``DW-Proton 11.0-19``."""
+    """``dwproton`` + ``dwproton-11.0-20`` -> ``DW-Proton 11.0-20``."""
     spec = core_runners.RUNNERS.get(runner_id)
     name = spec.name if spec is not None else runner_id.capitalize()
     short = tag

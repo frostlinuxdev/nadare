@@ -36,6 +36,7 @@ from ...core import (
     shortcuts,
 )
 from ...core.config import Config
+from .. import clickguard
 from ..i18n import tr
 from ..workers import CallTask
 
@@ -201,6 +202,10 @@ class RemovalMixin:
             check.toggled.connect(name_the_action)
         name_the_action()  # ``preselect`` may already have ticked some
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if preselect:
+            # After a stop this opens when the job ends, not when a button is pressed: a click
+            # or key meant for the page must not answer it.
+            clickguard.hold_clicks(box)
         try:
             if box.exec() != QMessageBox.StandardButton.Yes:
                 return
@@ -315,6 +320,7 @@ class RemovalMixin:
             return
         removed_kind = str((self.config.profiles.get(profile) or {}).get("backend") or "")
         self.controller.forget(profile)
+        self._automatic.forget(profile)  # also when the entry stays because files did
         self._forget_found_copy(profile)
         self._snapshots.pop(profile, None)
         self._status_errors.pop(profile, None)

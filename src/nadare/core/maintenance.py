@@ -167,8 +167,8 @@ def phrase(window: Maintenance, now_ms: int) -> str:
 # ---------------------------------------------------------------------------
 # parsing helpers
 # ---------------------------------------------------------------------------
-_ZONE = r"\(?\s*(?P<zone>UTC(?:\s*[+-]\s*\d{1,2}(?::?\d{2})?)?)\s*\)?"
-_ZONE_RE = re.compile(r"UTC(?:\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?)?")
+_ZONE = r"\(?\s*(?P<zone>UTC(?:\s*[+\-\u2212]\s*\d{1,2}(?::?\d{2})?)?)\s*\)?"
+_ZONE_RE = re.compile(r"UTC(?:\s*([+\-\u2212])\s*(\d{1,2})(?::?(\d{2}))?)?")
 
 
 def _zone(text: str) -> timezone | None:
@@ -180,7 +180,7 @@ def _zone(text: str) -> timezone | None:
     minutes = int(m.group(2)) * 60 + int(m.group(3) or 0)
     if minutes > 14 * 60:
         return None
-    return timezone(timedelta(minutes=-minutes if m.group(1) == "-" else minutes))
+    return timezone(timedelta(minutes=minutes if m.group(1) == "+" else -minutes))
 
 
 def _ms(year: int, month: int, day: int, hhmm: str, zone: timezone) -> int | None:

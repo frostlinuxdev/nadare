@@ -24,6 +24,7 @@ from _czn_test_helpers import (  # noqa: F401  # noqa: F401 - pytest fixtures, f
     make_backend_context,
 )
 from _parts_patch import patch_everywhere
+from runner_layout import make_runner
 
 from nadare.backends.czn import backend as czn_backend
 from nadare.backends.czn.backend import (
@@ -490,9 +491,7 @@ class TestResolveRunner:
 
     def test_runner_id_found_in_runners_dir(self, make_backend_context, tmp_path, monkeypatch):
         root = tmp_path / "runners"
-        found = root / "Proton-CachyOS-cachyos-11.0"
-        found.mkdir(parents=True)
-        (found / "proton").write_text("#!/bin/sh\n")
+        found = make_runner(root / "Proton-CachyOS-cachyos-11.0")
         monkeypatch.setattr(czn_backend.paths, "runners_dir", lambda: root)
 
         backend = _make_backend(make_backend_context, tmp_path / "prefix")
@@ -514,10 +513,7 @@ class TestResolveRunner:
         monkeypatch.setattr(core_runners, "steam_runners", lambda: [])
 
     def _runner_dir(self, root, name):
-        d = root / name
-        d.mkdir(parents=True)
-        (d / "proton").write_text("#!/bin/sh\n")
-        return d
+        return make_runner(root / name)
 
     def test_tested_runner_auto_downloads_the_pinned_release(
         self, make_backend_context, tmp_path, monkeypatch
@@ -539,7 +535,7 @@ class TestResolveRunner:
         backend = _make_backend(make_backend_context, tmp_path / "prefix")
         backend.ctx.profile["runner"] = "dwproton"
         monkeypatch.setattr(czn_backend.paths, "runners_dir", lambda: tmp_path / "runners")
-        found = tmp_path / "dl/dwproton-11.0-19-x86_64"
+        found = tmp_path / "dl/dwproton-11.0-20-x86_64"
         calls: list[tuple[str, bool]] = []
         monkeypatch.setattr(
             backend, "_download_runner", lambda rid, latest: calls.append((rid, latest)) or found
@@ -554,7 +550,7 @@ class TestResolveRunner:
         backend.ctx.profile.pop("runner", None)
         root = tmp_path / "runners"
         monkeypatch.setattr(czn_backend.paths, "runners_dir", lambda: root)
-        pinned = self._runner_dir(root, "dwproton-11.0-19-x86_64")
+        pinned = self._runner_dir(root, "dwproton-11.0-20-x86_64")
         monkeypatch.setattr(backend, "_download_runner", lambda *a, **k: pytest.fail("downloaded"))
         assert backend.resolve_runner() == (str(pinned), "proton")
 
@@ -565,7 +561,7 @@ class TestResolveRunner:
         backend.ctx.profile["runner"] = "dwproton"
         root = tmp_path / "runners"
         monkeypatch.setattr(czn_backend.paths, "runners_dir", lambda: root)
-        pinned = self._runner_dir(root, "dwproton-11.0-19-x86_64")
+        pinned = self._runner_dir(root, "dwproton-11.0-20-x86_64")
         monkeypatch.setattr(backend, "_download_runner", lambda *a, **k: pytest.fail("downloaded"))
         for _ in range(3):
             assert backend.resolve_runner() == (str(pinned), "proton")
@@ -578,8 +574,8 @@ class TestResolveRunner:
         root = tmp_path / "runners"
         monkeypatch.setattr(czn_backend.paths, "runners_dir", lambda: root)
         self._runner_dir(root, "dwproton-11.0-13-x86_64")
-        pinned = self._runner_dir(root, "dwproton-11.0-19-x86_64")
-        self._runner_dir(root, "dwproton-11.0-20-x86_64")
+        pinned = self._runner_dir(root, "dwproton-11.0-20-x86_64")
+        self._runner_dir(root, "dwproton-11.0-21-x86_64")
         monkeypatch.setattr(backend, "_download_runner", lambda *a, **k: pytest.fail("downloaded"))
         assert backend.resolve_runner() == (str(pinned), "proton")
 
@@ -590,8 +586,8 @@ class TestResolveRunner:
         backend.ctx.profile["runner"] = "dwproton"
         root = tmp_path / "runners"
         monkeypatch.setattr(czn_backend.paths, "runners_dir", lambda: root)
-        self._runner_dir(root, "dwproton-11.0-20-x86_64")
-        got = tmp_path / "dl/dwproton-11.0-19-x86_64"
+        self._runner_dir(root, "dwproton-11.0-21-x86_64")
+        got = tmp_path / "dl/dwproton-11.0-20-x86_64"
         calls: list[tuple[str, bool]] = []
         monkeypatch.setattr(
             backend, "_download_runner", lambda rid, latest: calls.append((rid, latest)) or got
@@ -606,7 +602,7 @@ class TestResolveRunner:
         backend.ctx.profile["runner"] = "dwproton"
         root = tmp_path / "runners"
         monkeypatch.setattr(czn_backend.paths, "runners_dir", lambda: root)
-        other = self._runner_dir(root, "dwproton-11.0-20-x86_64")
+        other = self._runner_dir(root, "dwproton-11.0-21-x86_64")
 
         def offline(*_a, **_k):
             raise BackendError("offline")
@@ -638,5 +634,5 @@ class TestResolveRunner:
         backend.ctx.profile["runner"] = "dwproton"
         root = tmp_path / "runners"
         monkeypatch.setattr(czn_backend.paths, "runners_dir", lambda: root)
-        found = self._runner_dir(root, "dwproton-11.0-19-x86_64")
+        found = self._runner_dir(root, "dwproton-11.0-20-x86_64")
         assert backend.resolve_runner() == (str(found), "proton")

@@ -28,7 +28,7 @@ from nadare.backends.launcher import NikkeBackend
 from nadare.backends.script import ScriptBackend
 from nadare.backends.wine import WineBackend
 from nadare.backends.winegame_parts import launching
-from nadare.core import gamesandbox, launch_window, process
+from nadare.core import gamesandbox, launch_window, process, runlock, sandbox
 from nadare.core.backends import BackendError
 from nadare.core.config import Config
 from nadare.core.events import Cancel
@@ -514,8 +514,8 @@ def test_direct_games_keep_the_b29_running_rule(
     assert backend.game_process_names == ()
     assert backend.first_frame_process_names == (client,)
 
-    monkeypatch.setattr(winegame.sandbox, "in_flatpak", lambda: True)
-    monkeypatch.setattr(winegame.runlock, "running", lambda prefix: True)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: True)
+    monkeypatch.setattr(runlock, "running", lambda prefix: True)
     monkeypatch.setattr(winegame, "scan_pids", lambda query: [])
     monkeypatch.setattr(winegame.graphics, "vulkan_note", lambda: "")
     assert backend._game_running() is True

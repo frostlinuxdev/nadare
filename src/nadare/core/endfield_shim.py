@@ -255,7 +255,14 @@ def build_shim(
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".tmp")
     argv = [resolved, "-O2", "-s", "-municode", "-mwindows", "-o", str(tmp), str(src)]
-    result = run(argv, env=process.child_environ(), capture_output=True, text=True, check=False)
+    result = run(
+        argv,
+        env=process.child_environ(),
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
+    )
     if result.returncode != 0:
         tmp.unlink(missing_ok=True)
         raise ShimError(
@@ -321,6 +328,7 @@ def extract_games_exe(
             env=process.child_environ(),
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
         )
         if result.returncode != 0:
@@ -418,6 +426,8 @@ def _obtain_games(
         extract_games_exe(installer, cache, which=which, run=extract_run)
     finally:
         installer.unlink(missing_ok=True)
+        # Its name is new each time, so no later download could resume it.
+        installer.with_name(installer.name + ".part").unlink(missing_ok=True)
     return cache
 
 

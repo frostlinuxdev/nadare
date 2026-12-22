@@ -253,8 +253,8 @@ class SelfUpdateMixin:
         self._quit_app()
 
     def _close_window_for_update(self) -> bool:
-        self.close()
-        return not self.isVisible()
+        # Hiding in the tray is not closing: the questions and the clean stop would be skipped.
+        return self._close_for_good()
 
     def _quit_app(self) -> None:
         app = QApplication.instance()

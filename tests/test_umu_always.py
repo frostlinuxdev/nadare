@@ -19,7 +19,7 @@ import pytest
 from test_backends_arknights import _backend, _install_launcher
 
 from nadare.backends import winegame as wg
-from nadare.core import umu, userns
+from nadare.core import sandbox, umu, userns
 from nadare.core.backends import BackendError
 
 
@@ -31,7 +31,7 @@ def _proton(tmp_path, monkeypatch, *, flatpak=False):
     (proton / "proton").write_text("")
     monkeypatch.setattr(wg.runners, "resolve_runner", lambda value: proton)
     monkeypatch.setattr(wg.shutil, "which", lambda name, *_a, **_k: None)
-    monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: flatpak)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: flatpak)
     monkeypatch.setattr(wg.hostlibs, "missing_32bit", lambda: [])
     monkeypatch.setattr(userns, "restricted", lambda: False)
     return _backend(tmp_path, {"prefix": str(prefix), "runner": "MyProton"}), proton

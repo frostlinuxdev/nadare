@@ -18,7 +18,7 @@ from nadare.core import runners
 from nadare.core.backends import get
 from nadare.gui.settings_parts import extras
 
-PIN = "dwproton-11.0-19"
+PIN = "dwproton-11.0-20"
 
 
 @pytest.fixture
@@ -86,6 +86,14 @@ def test_the_fallback_never_uses_a_steam_build(dirs):
 def test_the_fallback_still_uses_an_own_older_build(dirs):
     own, _tools, _common = dirs
     older = make_runner(own / "dwproton-11.0-13-x86_64")
+    assert runners.fallback_build("dwproton") == older
+
+
+def test_the_fallback_passes_over_a_damaged_build(dirs):
+    own, _tools, _common = dirs
+    older = make_runner(own / "dwproton-11.0-13-x86_64")
+    damaged = make_runner(own / "dwproton-11.0-21-x86_64")
+    (damaged / "files/lib/wine/x86_64-windows/ntdll.dll").unlink()
     assert runners.fallback_build("dwproton") == older
 
 

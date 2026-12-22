@@ -32,7 +32,8 @@ ROOT = Path(__file__).resolve().parent.parent
 # sha256 of the pre-split STYLESHEET with the absolute icon folder replaced by "<ICONS>"
 # (the urls embed the checkout path, which differs between machines).
 # Updated on purpose for the solid PLAYING state and the hero meta greys (#2427).
-STYLESHEET_SHA256 = "ebae94ba6502296a3dd88a52521a1610a0d8a4e9d82cef43aed0b7e68bcef9b7"
+# The predownload text action adds keyboard focus and hover styles (#2583).
+STYLESHEET_SHA256 = "af4828377c2282197f1806276fa89c3aa6b0c09b401a7ea937c3c18886e3a4eb"
 
 MOVED_TO_CARDS = (
     "FlowLayout",

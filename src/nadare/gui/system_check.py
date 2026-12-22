@@ -163,7 +163,7 @@ def _report_table(lines: list[ReportLine]) -> str:
 
 
 class _Signals(QObject):
-    """Owned by the dialog, never by the task: a finished runnable dies on a pool thread."""
+    """One per dialog, without a parent: see :class:`nadare.gui.images._TaskSignals`."""
 
     done = pyqtSignal(str)
 
@@ -191,7 +191,7 @@ class SystemCheckDialog(QDialog):
     def __init__(self, parent, config_data: dict) -> None:
         super().__init__(parent)
         self._config_data = config_data
-        self._signals = _Signals(self)
+        self._signals = _Signals()
         self._signals.done.connect(self._show_result)
         self.setWindowTitle("System check")
         self.resize(760, 540)
@@ -236,12 +236,14 @@ class SystemCheckDialog(QDialog):
         self.text.setPlainText("Checking your system…")
         self.safety_label.setText(safetycheck.system_check_line())
         self.again_button.setEnabled(False)
+        self.copy_button.setEnabled(False)  # nothing to copy until the answer is there
         QThreadPool.globalInstance().start(_CheckTask(self._config_data, self._signals))
 
     def _show_result(self, text: str) -> None:
         self._raw = text
         self.text.setHtml(report_html(text))
         self.again_button.setEnabled(True)
+        self.copy_button.setEnabled(True)
 
     def _copy(self) -> None:
         # The original text, so a bug report gets exactly what the command line prints.

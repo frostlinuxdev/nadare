@@ -20,7 +20,8 @@ from _backend_helpers import make_context
 from nadare.backends import wine as wine_mod
 from nadare.backends.czn import backend_parts
 from nadare.backends.czn.backend import CznBackend
-from nadare.core import runlock
+from nadare.core import runlock, sandbox
+from nadare.core.backends import BackendError
 
 
 # ------------------------------------------------------------ shared helper
@@ -38,7 +39,8 @@ def test_stop_elsewhere_says_when_the_game_did_not_stop(monkeypatch, tmp_path):
     monkeypatch.setattr(runlock, "request_stop", lambda p: None)
     monkeypatch.setattr(runlock, "running", lambda p: True)
     said = []
-    wine_mod.stop_elsewhere(tmp_path, said.append, timeout=0, poll=0)
+    with pytest.raises(BackendError, match="still running"):  # never reported as stopped (#2588)
+        wine_mod.stop_elsewhere(tmp_path, said.append, timeout=0, poll=0)
     assert any("did not stop" in s for s in said)
 
 
@@ -48,6 +50,8 @@ def _czn(tmp_path, monkeypatch):
     launching = backend_parts.launching
     killed = []
     monkeypatch.setattr(launching.os, "kill", lambda pid, sig: killed.append(pid))
+    # The pids below are made up: Stop signals only a pid whose start time it could read.
+    monkeypatch.setattr(wine_mod.process, "_pid_starttime", lambda pid, *a: "1")
     servers = []
     monkeypatch.setattr(
         launching, "stop_runner_wineserver", lambda **kw: servers.append(kw), raising=False
@@ -58,12 +62,12 @@ def _czn(tmp_path, monkeypatch):
 
 def test_czn_stop_also_stops_the_prefix_wineserver(tmp_path, monkeypatch):
     backend, killed, servers = _czn(tmp_path, monkeypatch)
-    pids = iter([[101, 102], [], []])
+    pids = iter([[4100101, 4100102], [], []])
     monkeypatch.setattr(backend, "_game_pids", lambda helpers=True: next(pids, []))
     monkeypatch.setattr(backend, "_game_running", lambda: False)
     monkeypatch.setattr(backend, "_running_elsewhere", lambda: False)
     backend.stop()
-    assert killed[:2] == [101, 102]
+    assert killed[:2] == [4100101, 4100102]
     assert servers and servers[0]["prefix"] == backend.prefix()
     assert servers[0]["proton"] == "/runners/dwproton"
 
@@ -106,7 +110,7 @@ def test_czn_stop_runner_lookup_never_downloads(tmp_path, monkeypatch):
 def test_czn_stop_request_from_another_window_ends_the_game(tmp_path, monkeypatch):
     backend, killed, _servers = _czn(tmp_path, monkeypatch)
     launching = backend_parts.launching
-    monkeypatch.setattr(launching.sandbox, "in_flatpak", lambda: True)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: True)
     seen = {}
 
     def guard(prefix, on_stop, *, cancel=None):
@@ -114,12 +118,12 @@ def test_czn_stop_request_from_another_window_ends_the_game(tmp_path, monkeypatc
         return contextlib.nullcontext()
 
     monkeypatch.setattr(launching.runlock, "guard", guard)
-    pids = iter([[7], []])
+    pids = iter([[4100007], []])
     monkeypatch.setattr(backend, "_game_pids", lambda helpers=True: next(pids, []))
     monkeypatch.setattr(backend, "_game_running", lambda: False)
     with backend._run_lock():
         seen["on_stop"]()
-    assert 7 in killed
+    assert 4100007 in killed
     assert backend.ctx.cancel.cancelled
 
 

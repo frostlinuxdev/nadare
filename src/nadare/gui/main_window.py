@@ -52,6 +52,7 @@ from ..core import (
     gamefacts,
     gamesandbox,
     pending,
+    process,
     runlog,
     safetycheck,
     selfupdate,
@@ -149,7 +150,7 @@ from .sidebar import SidebarGames
 from .store_flow import StoreFlow
 from .terms_dialog import TermsDialog
 from .theme import app_icon, apply_theme, brand_pixmap, repolish, scaled
-from .workers import PAUSABLE, BackendController
+from .workers import PAUSABLE, BackendController, InstallOverview
 
 PAGE_LIBRARY = 0
 PAGE_GAME = 1
@@ -260,7 +261,7 @@ class MainWindow(
         #: Set while the window is hidden with a game still running: a late safety result
         #: must not pop a window back up. Cleared by showEvent.
         self._safety_hidden = False
-        self._safety_signals = SafetyCheckSignals(self)
+        self._safety_signals = SafetyCheckSignals()
         self._safety_signals.finished.connect(self._on_safety_done)
         self._finish_timer = QTimer(self)
         self._finish_timer.setSingleShot(True)
@@ -269,6 +270,10 @@ class MainWindow(
         self._launch_sheet_profile = None
         #: Latest ``(fraction, detail, eta text)`` and the ETA estimator per install (#773).
         self._download_progress: dict[str, tuple[float | None, str, str]] = {}
+        self._download_covers: dict[str, tuple[str, ...]] = {}
+        self._download_elsewhere: set[str] = set()
+        self._reading_downloads = False
+        self._offered_updates: set[str] = set()
         self._download_eta: dict[str, EtaEstimator] = {}
         self._init_runner_downloads()
         #: Set when the window was closed while a game ran: Nadare stays alive,
@@ -315,6 +320,10 @@ class MainWindow(
         self._remember_notice: dict[str, str] = {}
         #: Monotonic time each profile last asked for its published version.
         self._update_checked: dict[str, float] = {}
+        #: When the last full (game page) check started or answered: only it finds a
+        #: predownload, so a library check must not hold it back (#2583).
+        self._full_checked: dict[str, float] = {}
+        self._full_check_running: set[str] = set()
         self._update_retry: dict[str, tuple[int, float]] = {}
         self._next_version_check = 0.0
         self._checking_play = False
@@ -439,6 +448,7 @@ class MainWindow(
             self._auto_update_tick()
         if self.stack.currentIndex() == PAGE_DOWNLOADS:
             # Another window or command may start or finish a download (C5).
+            self._read_download_files()
             self._refresh_downloads()
             return
         profile = self._current_profile
@@ -483,6 +493,8 @@ class MainWindow(
             self.config._snapshot.pop(name, None)
             self._snapshots.pop(name, None)
             self._operations.forget(name)
+            self._clear_version_check(name)
+            self._update_retry.pop(name, None)
             self._status_errors.pop(name, None)
             self._verify_failures.pop(name, None)
             dropped.append(name)
@@ -767,13 +779,17 @@ class MainWindow(
         # Cancelling a paused download emits only ``cancelled``: without this its row stayed.
         self.controller.cancelled.connect(lambda *_args: self._refresh_downloads())
         self.downloads.pause_requested.connect(lambda name: self.controller.pause(name))
-        self.downloads.resume_requested.connect(lambda name: self.controller.resume(name))
+        self.downloads.resume_requested.connect(self._resume_by_hand)
         self.downloads.cancel_requested.connect(self._cancel_download_row)
         self.downloads.next_requested.connect(lambda name: self.controller.move_to_front(name))
         self.downloads.now_requested.connect(
             lambda name: self.controller.start_now(name, self._can_pause_profile)
         )
         self.downloads.open_requested.connect(self.open_game)
+        self.downloads.predownload_requested.connect(self._predownload_action)
+        self.predownloads.paused.connect(self._on_predownload_paused)
+        self.downloads.update_requested.connect(self._update_from_downloads)
+        self.downloads.update_all_btn.clicked.connect(self._update_all)
         self.game.predownload_requested.connect(self._start_predownload)
         self.game.predownload_cancel_requested.connect(self._cancel_predownload)
         self.predownloads.busy.connect(self._on_predownload_busy)
@@ -800,6 +816,12 @@ class MainWindow(
         self.side_status.setToolTip(text)
         self._status_dot.setAccessibleName(text)
         self._status_dot.setToolTip(text)
+
+    def show_unexpected_error(self) -> None:
+        """An action raised an error nobody caught; the traceback is in the log."""
+        self._set_side_status(
+            i18n.tr("Something went wrong. Use Report a problem to send the details.")
+        )
 
     def _game_title(self, profile: str) -> str:
         """The human title for ``profile`` (falling back to its key)."""
@@ -829,6 +851,12 @@ class MainWindow(
         for name in self._known_profiles ^ current:
             self._generations[name] = self._profile_generation(name) + 1
             self._operations.forget(name)
+            self._automatic.forget(name)
+            self._clear_version_check(name)
+            if name not in current:
+                self.predownloads.forget(name)
+                self._clear_predownload_progress(name)
+            self._update_retry.pop(name, None)
         # Start-up calls this too. Do not immediately offer a game just removed with files kept.
         if not self._known_profiles - current:
             self.settings.libraries_panel.rescan(self.config)
@@ -845,10 +873,19 @@ class MainWindow(
 
     def _on_favourite_toggled(self, profile: str, favourite: bool) -> None:
         """Persist a library pin and update both copies of the cover."""
-        if self.config.set_favourite(profile, favourite):
-            with self.config.locked():
+        before = bool((self.config.profiles.get(profile) or {}).get("favourite", False))
+        if not self.config.set_favourite(profile, favourite):
+            return
+        error = ""
+        with self.config.locked():
+            try:
                 self.config.save()
-            self.refresh_library()
+            except OSError as exc:
+                self.config.set_favourite(profile, before)  # memory matches the disk
+                error = str(exc)
+        self.refresh_library()
+        if error:
+            self._set_side_status(i18n.tr("Could not save this choice: {error}", error=error))
 
     def _remember_active(self, name: str) -> None:
         """Reopen this game next start (the config's ``active_profile``)."""
@@ -879,6 +916,7 @@ class MainWindow(
         self.store.grid.focus_search()
 
     def show_downloads(self) -> None:
+        self._read_download_files()
         self._refresh_downloads(force=True)
         self.stack.setCurrentIndex(PAGE_DOWNLOADS)
         self._current_profile = ""
@@ -886,8 +924,88 @@ class MainWindow(
         self.sidebar_games.set_active("")
         self._set_side_status("Downloads")
 
-    def _download_rows(self) -> list[DownloadRow]:
-        overview = self.controller.install_overview()
+    def _read_download_files(self) -> None:
+        """Refresh local locks and cover paths off the GUI thread, once per poll."""
+        from .workers import CallTask
+
+        if self._reading_downloads or self._closing:
+            return
+        self._reading_downloads = True
+        names = list(self.config.profiles)
+        idle = [
+            name for name in names if name not in self._busy and not self.predownloads.is_busy(name)
+        ]
+
+        def read():
+            locks = {name for name in idle if process.operation_in_progress(name)}
+            return locks, {name: self._download_art(name) for name in names}
+
+        task = CallTask(read)
+        task.signals.done.connect(self._download_files_ready)
+        task.signals.failed.connect(self._download_files_ready)
+        QThreadPool.globalInstance().start(task)
+
+    def _download_files_ready(self, result: object) -> None:
+        self._reading_downloads = False
+        if isinstance(result, tuple) and not self._closing:
+            self._download_elsewhere, self._download_covers = result
+            self._refresh_downloads()
+
+    def _available_updates(self, overview: InstallOverview) -> dict[str, DownloadRow]:
+        listed = {name for name, _ in overview.running + overview.waiting + overview.paused}
+        updates = {}
+        for name in self.config.profiles:
+            if name in listed or name in self._download_elsewhere:
+                continue
+            status = self._snapshots.get(name, {}).get("status")
+            if status is None:
+                continue
+            facts = gamefacts.CommonStatus.from_status(status)
+            # An install or update that stopped part-way is still owed: listed with Resume,
+            # the game page's RESUME (an "install" that keeps what is on disk) (#2570).
+            interrupted = facts.state != "error" and facts.install.state() == "interrupted"
+            if not interrupted and not gamefacts.update_available(facts):
+                continue
+            blocked = ""
+            if facts.running or self._busy.get(name) == "launch":
+                blocked = i18n.tr("Close the game to update")
+            elif facts.extensions.get("launcher_open"):
+                blocked = i18n.tr("Close the launcher to update")
+            elif name in self._busy or self.predownloads.is_busy(name) or not facts.can_update:
+                blocked = i18n.tr("Update unavailable right now")
+            versions = " → ".join(filter(None, (facts.version, facts.latest_version)))
+            size = "" if interrupted else gamefacts.update_size_line(facts.extensions)
+            operation = "update"
+            if interrupted and facts.extensions.get("update_interrupted") is not True:
+                operation = "install"
+            updates[name] = DownloadRow(
+                name, self._game_title(name), operation,
+                "interrupted" if interrupted else "available",
+                detail=" · ".join(filter(None, (versions, size))), blocked=blocked,
+                art=self._download_covers.get(name, ()),
+            )
+        return updates
+
+    def _update_from_downloads(self, name: str) -> None:
+        row = self._available_updates(self.controller.install_overview()).get(name)
+        if row and not row.blocked:
+            self._on_game_action("install" if row.state == "interrupted" else "update", name)
+
+    def _update_all(self) -> None:
+        # Interrupted updates are updates; an interrupted first install is not queued by it.
+        for name, row in self._available_updates(self.controller.install_overview()).items():
+            if row.operation == "update":
+                self._update_from_downloads(name)
+
+    def _download_rows(
+        self,
+        overview: InstallOverview | None = None,
+        updates: dict[str, DownloadRow] | None = None,
+    ) -> list[DownloadRow]:
+        if overview is None:
+            overview = self.controller.install_overview()
+        if updates is None:
+            updates = self._available_updates(overview)
         rows: list[DownloadRow] = []
         for name, operation in overview.running:
             if name not in self.config.profiles:
@@ -903,7 +1021,7 @@ class MainWindow(
                     fraction=fraction,
                     eta=eta,
                     can_pause=operation in PAUSABLE and self._can_pause_profile(name),
-                    art=self._download_art(name),
+                    art=self._download_covers.get(name, ()),
                 )
             )
         for index, (name, operation) in enumerate(overview.waiting):
@@ -918,14 +1036,14 @@ class MainWindow(
                     ahead=index,
                     can_pause=operation in PAUSABLE and self._can_pause_profile(name),
                     can_now=self.controller.can_start_now(name, self._can_pause_profile),
-                    art=self._download_art(name),
+                    art=self._download_covers.get(name, ()),
                 )
             )
         for name, operation in overview.paused:
             if name in self.config.profiles:
                 # Paused here, but another window or command took the game over: Resume
                 # would only be refused by the lock (C5, r3b05 F2).
-                elsewhere = self._busy_elsewhere(name)
+                elsewhere = name in self._download_elsewhere
                 if elsewhere:
                     state = "elsewhere"
                 elif self.controller.is_offline_paused(name):
@@ -938,21 +1056,31 @@ class MainWindow(
                         self._game_title(name),
                         operation,
                         state,
-                        art=self._download_art(name),
+                        art=self._download_covers.get(name, ()),
                     )
                 )
         listed = {row.profile for row in rows}
         for name in self.config.profiles:
-            if name not in listed and self._busy_elsewhere(name):
+            if name not in listed and name in self._download_elsewhere:
                 rows.append(
                     DownloadRow(
                         name,
                         self._game_title(name),
                         "elsewhere",
                         "elsewhere",
-                        art=self._download_art(name),
+                        art=self._download_covers.get(name, ()),
                     )
                 )
+        # Keep an offered update in its slot through queueing and progress.
+        self._offered_updates.intersection_update(
+            row.profile for row in rows if row.operation == "update"
+        )
+        self._offered_updates.update(updates)
+        slots = {row.profile: row for row in rows if row.profile in self._offered_updates}
+        slots.update(updates)
+        rows = [row for row in rows if row.profile not in slots]
+        rows.extend(slots[name] for name in self.config.profiles if name in slots)
+        rows.extend(self._predownload_rows())
         return self._group_runner_rows(rows)
 
     def _download_art(self, name: str) -> tuple[str, ...]:
@@ -968,11 +1096,17 @@ class MainWindow(
         active = (
             len(overview.running) + len(overview.waiting) + self._runner_active_count()
         )
-        text, tip = downloads_label(active, len(overview.paused))
+        updates = self._available_updates(overview)
+        early = [row.state for row in self._predownload_rows()]
+        active += early.count("running")
+        paused = len(overview.paused) + early.count("paused")
+        text, tip = downloads_label(
+            active, paused, len(updates) + early.count("offered"), early.count("failed")
+        )
         self.downloads_button.setText(text)
         self.downloads_button.setToolTip(tip)
         if force or self.stack.currentIndex() == PAGE_DOWNLOADS:
-            self.downloads.set_rows(self._download_rows())
+            self.downloads.set_rows(self._download_rows(overview, updates))
 
     def _track_download_progress(self, profile: str, event: Event) -> None:
         """Remember the latest progress of an install for the Downloads page."""
@@ -1025,7 +1159,7 @@ class MainWindow(
         self.game.set_safety_running(
             self._safety_task is not None and self._safety_task.profile == profile
         )
-        self.game.set_predownload_progress(self.predownloads.is_busy(profile))
+        self._sync_predownload_line(profile)
         self.game.set_account_controls(
             supports_login(str(self.config.profiles[profile].get("backend") or ""))
         )
@@ -1164,12 +1298,50 @@ class MainWindow(
             self.game.set_external(())
             return
         tools = externalops.offered(backend)
-        states: dict[str, str] = {}
-        for tool in tools:
-            try:
-                states[tool.id] = externalops.status(backend, tool.id)
-            except core_backends.BackendError:
-                states[tool.id] = "none"
+        self._external_tools = tools
+        if not tools:
+            self.game.set_external(())
+            return
+
+        from .workers import CallTask
+
+        snap = self._snapshot(profile)
+        disabled = externalpatch.switched_off()
+        self._show_external_states(tools, snap.get("external_states", {}), disabled)
+        if snap.get("external_reading"):
+            snap["external_again"] = True
+            return
+        snap["external_reading"] = True
+        generation = self._profile_generation(profile)
+
+        def read():
+            states = {}
+            for tool in tools:
+                try:
+                    states[tool.id] = externalops.status(backend, tool.id)
+                except core_backends.BackendError:
+                    states[tool.id] = "none"
+            return states
+
+        def done(result):
+            snap.pop("external_reading", None)
+            if self._closing or generation != self._profile_generation(profile):
+                return
+            if isinstance(result, dict):
+                snap["external_states"] = result
+            again = snap.pop("external_again", False)
+            if profile == self._current_profile:
+                if again:
+                    self._sync_external(profile)
+                elif isinstance(result, dict):
+                    self._show_external_states(tools, result, disabled)
+
+        task = CallTask(read)
+        task.signals.done.connect(done)
+        task.signals.failed.connect(done)
+        QThreadPool.globalInstance().start(task)
+
+    def _show_external_states(self, tools, states, disabled) -> None:
         # One tool's edits at a time: the one in place, else one the game undid, else none.
         active, state = "", "none"
         for wanted in (("applied", "partial"), ("undone",)):
@@ -1177,9 +1349,6 @@ class MainWindow(
             if found:
                 active, state = found, states[found]
                 break
-        self._external_tools = tools
-        # Tools the index turned off (#2060), from the cached notices feed.
-        disabled = externalpatch.switched_off()
         self.game.set_external(tools, state, active=active, disabled=disabled)
 
     def _confirm_external(self, tool, hint: str = "") -> bool:
@@ -1677,7 +1846,7 @@ class MainWindow(
             from .settings_parts.move import remove_original_quietly
 
             for name, old, new in core_relocate.pending_originals(self.config):
-                remove_original_quietly(self.config, name, old, new)
+                remove_original_quietly(self.config, name, old, new, recheck=True)
         except Exception:  # noqa: BLE001 - never fatal at start
             log.warning("could not finish an earlier move", exc_info=True)
 
@@ -1763,25 +1932,35 @@ class MainWindow(
     def _maybe_start_check_update(self, profile: str) -> bool:
         """Wall time includes suspend and matches the published cache's timestamps."""
         now = time.time()
-        if (not self._version_due(profile, now) or self._auto_exiting()
+        # Opted-in games still need the predownload discovery done by the full check.
+        full = profile == self._current_profile or autoupdate.enabled(
+            self.config.profiles.get(profile, {})
+        )
+        if (not self._version_due(profile, now, full=full) or self._auto_exiting()
                 or self._auto_playing() or self._checking_play
                 or self.controller.is_busy(profile) or self.controller.paused_operation(profile)
                 or self.predownloads.is_busy(profile)):
             return False
-        # Opted-in games still need the predownload discovery done by the full check.
-        full = profile == self._current_profile or autoupdate.enabled(self.config.profiles[profile])
         mode = "game_page" if full else "library"
         if not self._start(profile, "check_update", payload=mode, silent=True):
             return False
         self._update_checked[profile] = now
+        if full:
+            self._full_checked[profile] = now
+            self._full_check_running.add(profile)
+        else:
+            # A previous worker may have ended without delivering its result (#2583).
+            self._full_check_running.discard(profile)
         self._next_version_check = now + 2
         return True
 
-    def _version_due(self, profile: str, now: float) -> bool:
+    def _version_due(self, profile: str, now: float, full: bool = False) -> bool:
+        """Whether a check is due; ``full`` asks for the page check, which a library check
+        does not satisfy (#2583). A full check satisfies both."""
         status = self._snapshots.get(profile, {}).get("status")
         if status and (status.data or {}).get("steam_managed"):
             return False
-        last = self._update_checked.get(profile)
+        last = (self._full_checked if full else self._update_checked).get(profile)
         return bool(
             self.config.data.get("check_updates", True)
             and (last is None or not 0 <= now - last < PAGE_UPDATE_CHECK_INTERVAL)
@@ -1789,8 +1968,13 @@ class MainWindow(
             and self._has_direct_manifest(profile)
         )
 
-    def _version_failed(self, profile: str) -> None:
+    def _clear_version_check(self, profile: str) -> None:
         self._update_checked.pop(profile, None)
+        self._full_checked.pop(profile, None)
+        self._full_check_running.discard(profile)
+
+    def _version_failed(self, profile: str) -> None:
+        self._clear_version_check(profile)
         attempts = min(6, self._update_retry.get(profile, (0, 0))[0] + 1)
         delay = min(PAGE_UPDATE_CHECK_INTERVAL, 30 * 2 ** (attempts - 1))
         self._update_retry[profile] = (attempts, time.time() + delay)
@@ -1861,6 +2045,7 @@ class MainWindow(
         self._tray_quitting = False
         if not self._closing:
             self.controller.reopen()
+            self.predownloads.reopen()
         QApplication.setQuitOnLastWindowClosed(True)
         self._status_timer.start()
         self._poll_versions()
@@ -1890,7 +2075,7 @@ class MainWindow(
             self._cancel_safety_task()
             self._safety_hidden = True
             self.controller.shutdown(keep_launches=True)
-            self.predownloads.shutdown()
+            self.predownloads.shutdown(keep_launches=True)
             self._quit_after_games = True
             # A hidden last window would otherwise end the event loop (and the
             # game's worker with it).
@@ -1908,6 +2093,9 @@ class MainWindow(
         self.predownloads.shutdown()
         self._drop_tray()
         super().closeEvent(event)
+        if not QApplication.quitOnLastWindowClosed():
+            # The window was already hidden (tray), so Qt will not end the program for it.
+            self._quit_app()
 
     def _notify_still_running(self) -> None:
         """The window is gone but Nadare is not: say so once (#114, no tray icon)."""

@@ -286,6 +286,13 @@ class TestResolveLatest:
         assert czn_update.resolve_latest(10) == (11, "index")
 
 
+def _one_file(game_dir) -> dict:
+    """A manifest with one folder and one file, which ``game_dir`` already has."""
+    data = b"client"
+    md5 = _write_matching(game_dir / "a.bin", data)
+    return _manifest_files("0|D|/adir", f"0|F|/a.bin|3|c0|g|{len(data)}|9|{md5}|{'d' * 32}|x")
+
+
 class TestUpdateMain:
     def test_check_without_game_dir_is_offline(self, monkeypatch, tmp_path, capsys):
         monkeypatch.setattr(czn_update, "GAME_DIR", tmp_path / "missing")
@@ -299,7 +306,7 @@ class TestUpdateMain:
         game_dir.mkdir()
         monkeypatch.setattr(czn_update, "GAME_DIR", game_dir)
         monkeypatch.setattr(czn_update, "resolve_latest", lambda installed: (10, "probe"))
-        monkeypatch.setattr(czn_update, "fetch_manifest", lambda v: _manifest_files("0|D|/adir"))
+        monkeypatch.setattr(czn_update, "fetch_manifest", lambda v: _one_file(game_dir))
         code = czn_update.main(["check"])
         out = capsys.readouterr().out
         assert code == 0
@@ -313,7 +320,7 @@ class TestUpdateMain:
         monkeypatch.setattr(czn_update, "GAME_DIR", game_dir)
         monkeypatch.setattr(czn_update, "UPF", upf)
         monkeypatch.setattr(czn_update, "resolve_latest", lambda installed: (56, "index"))
-        manifest = _manifest_files("0|D|/adir")
+        manifest = _one_file(game_dir)
         manifest["version_no"] = 56
         monkeypatch.setattr(czn_update, "fetch_manifest", lambda v: manifest)
         assert czn_update.main(["check"]) == 0
@@ -326,7 +333,7 @@ class TestUpdateMain:
         game_dir.mkdir()
         monkeypatch.setattr(czn_update, "GAME_DIR", game_dir)
         monkeypatch.setattr(czn_update, "resolve_latest", lambda installed: (10, "probe"))
-        monkeypatch.setattr(czn_update, "fetch_manifest", lambda v: _manifest_files("0|D|/adir"))
+        monkeypatch.setattr(czn_update, "fetch_manifest", lambda v: _one_file(game_dir))
         monkeypatch.setattr(
             czn_update,
             "plan",

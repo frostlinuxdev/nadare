@@ -7,6 +7,7 @@ Split out of :mod:`nadare.backends.czn.backend`; the code is unchanged.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -175,6 +176,13 @@ class PrereqsMixin:
             # would take for a finished prefix.
             if created:
                 shutil.rmtree(prefix, ignore_errors=True)
+            elif ours:  # the player's own folder, empty until now: it stays, wineboot's files go
+                with contextlib.suppress(OSError):
+                    for child in prefix.iterdir():
+                        if child.is_dir() and not child.is_symlink():
+                            shutil.rmtree(child, ignore_errors=True)
+                        else:
+                            child.unlink(missing_ok=True)
             raise
         self._write_prefix_markers(prefix, self.runner_name(), created=ours)
 
@@ -466,10 +474,7 @@ class PrereqsMixin:
             return False
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_name(dest.name + ".part")
-            tmp.write_bytes(data)
-            tmp.chmod(0o755)
-            tmp.replace(dest)
+            atomicfile.write(dest, data, mode=0o755)
         except OSError:
             return False
         return True

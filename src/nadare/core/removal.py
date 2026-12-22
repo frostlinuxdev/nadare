@@ -28,10 +28,11 @@ from . import (
     backends,
     folderproof,
     fstype,
-    gamefacts,
+    inuse,
     libraries,
     location,
     paths,
+    prefixmove,
     process,
     runlock,
     runlog,
@@ -47,6 +48,7 @@ _BACKUP_KEY = "prefix_backup"
 #: The names ``prefixmove.backup_path`` makes: ``<prefix name>.broken-<stamp>``, plus ``-2``...
 _BACKUP_NAME = re.compile(r"^.+\.broken-\d{8}-\d{6}(?:-\d+)?$")
 _BACKUP_NOT_NAMED = "is not named like an old prefix backup, so it is kept"
+_BACKUP_UNSETTLED = "holds the old prefix of a rebuild that did not finish, so it is kept"
 _BACKUP_IS_LIVE = "is, holds or lies inside this game's current files, so it is kept"
 
 
@@ -748,6 +750,9 @@ def _backup_reason(profile, path: Path) -> str:
         return "is not a folder"
     if not _BACKUP_NAME.match(path.name):
         return _BACKUP_NOT_NAMED
+    record = profile.get(prefixmove.REBUILD_KEY)
+    if isinstance(record, Mapping) and Path(str(record.get("backup"))).name == path.name:
+        return _BACKUP_UNSETTLED  # maybe the only copy of the game
     try:
         real = path.resolve()
     except (OSError, RuntimeError):
@@ -1202,19 +1207,13 @@ def _running_problem(config, name: str) -> str | None:
 
 def _running_problem_for(backend: Any) -> str | None:
     try:
-        status = backend.status()
+        holder = inuse.holder(backend)
     except Exception as exc:  # noqa: BLE001 - unknown means do not delete
         return f"could not check whether the game is running ({exc}); nothing was deleted"
-    if gamefacts.is_running(status):
+    if holder == "game":
         return "the game is running (stop it first); nothing was deleted"
-    # A publisher launcher open in the prefix patches it too (#1979).
-    launcher_running = getattr(backend, "_launcher_running", None)
-    if callable(launcher_running):
-        try:
-            if launcher_running():
-                return "the game's launcher is open (close it first); nothing was deleted"
-        except Exception as exc:  # noqa: BLE001 - unknown means do not delete
-            return f"could not check whether the launcher is open ({exc}); nothing was deleted"
+    if holder == "launcher":
+        return "the game's launcher is open (close it first); nothing was deleted"
     return None
 
 
@@ -1410,7 +1409,10 @@ def _remove_locked(
     # failed, leave these alone too: they still belong to it.
     if not keep_profile:
         result.shortcuts_removed = shortcuts.remove_desktop_entries(
-            name, applications_dir=applications_dir, desktop_dir=desktop_dir
+            name,
+            applications_dir=applications_dir,
+            desktop_dir=desktop_dir,
+            warnings=result.warnings,
         )
 
         steam_files, steam_warnings = shortcuts.remove_steam_shortcuts(name)

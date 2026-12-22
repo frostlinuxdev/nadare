@@ -30,10 +30,8 @@ from ...core import (
     prefixowner,
     process,
     protoncmd,
-    runlock,
     runners,
     runtimewatch,
-    sandbox,
     sandboxjoin,
     stopstate,
     storage,
@@ -225,6 +223,7 @@ class LaunchingMixin:
                 return
             if scan_pids(query):
                 missing_since = None
+                patching_since = None  # a later patch gets its whole time
                 if not seen:
                     seen = True
                     self.ctx.emit(Event("game_running", f"{self.display_name} is running"))
@@ -773,11 +772,9 @@ class LaunchingMixin:
 
     def _run_lock(self) -> contextlib.AbstractContextManager[None]:
         """Inside the Flatpak, let other Nadare instances see this launch and ask it to stop."""
-        if not sandbox.in_flatpak():
-            return contextlib.nullcontext()
-        return runlock.guard(self.prefix(), self._stop_from_elsewhere, cancel=self.ctx.cancel)
+        return wine.run_lock(self.ctx, self.prefix(), self._stop_from_elsewhere)
 
-    def _stop_from_elsewhere(self) -> None:
+    def _stop_from_elsewhere(self) -> bool:
         """Another Nadare instance asked to stop this game: end its processes, then the wait.
 
         Cancelling alone ends only ``flatpak-spawn``: a Sandboxed game shares Nadare's process
@@ -788,30 +785,14 @@ class LaunchingMixin:
             self.info(f"stopping {len(pids)} process(es) for another Nadare window: {pids}")
             self._stop_game_processes(pids)
         self.ctx.cancel.cancel()
+        return bool(pids)
 
     def _stop_game_processes(self, pids: list[int]) -> None:
-        """Stop ``pids``; inside the Flatpak, look again until no process of the game is left.
-
-        The game is first asked to close (``taskkill`` without ``/F``) and given a short grace
-        to save (#1421 ask 3). A Sandboxed game's Wine helpers can outlive the first sweep
-        (measured: a winedevice.exe that ignored SIGTERM and kept the launching Flatpak instance
-        alive), and the app's ``wineserver -k`` cannot reach the Sandbox's wineserver.
-        """
+        """Ask the game to close (``taskkill`` without ``/F``), give it a short grace to save
+        (#1421 ask 3), then end what is left."""
         pids = self._ask_game_to_close(pids)
-        if not pids:
-            return
-        stop_pids(pids)
-        if not sandbox.in_flatpak():
-            return
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            time.sleep(0.5)
-            pids = scan_pids(self._patterns())
-            if not pids:
-                return
-            # Still there after SIGTERM: winedevice.exe ignores it (measured), and the app's
-            # wineserver -k cannot reach the Sandbox's wineserver.
-            stop_pids(pids, signal.SIGKILL)
+        if pids:
+            wine.sweep_pids(pids, lambda: scan_pids(self._patterns()), stop_pids)
 
     def _stop_grace_seconds(self) -> float:
         """How long Stop asks the game to close first; ``0`` skips the polite step."""
@@ -1233,7 +1214,7 @@ class LaunchingMixin:
             self.ctx.emit(Event("status", message))
         return code
 
-    def stop(self) -> None:
+    def stop(self) -> bool | None:
         # This operation itself is the first Stop. Any cancellation, including one
         # delivered before process scanning, is a request to escalate immediately.
         self._stop_cancel_count = 0
@@ -1243,8 +1224,7 @@ class LaunchingMixin:
                 self.info(f"stopping {len(pids)} process(es): {pids}")
                 self._stop_game_processes(pids)
             elif self._running_elsewhere():
-                stop_elsewhere(self.prefix(), self.info)
-                return
+                return stop_elsewhere(self.prefix(), self.info)
             proton: str | None = None
             try:
                 resolved, kind = self.resolve_runner()

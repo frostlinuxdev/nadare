@@ -376,6 +376,16 @@ QPushButton#GhostButton:hover {{
     border-color: {BORDER_HI};
 }}
 QPushButton#GhostButton:disabled {{ color: {DISABLED_TEXT}; border-color: {LINE_SOFT}; }}
+QPushButton#PredownloadLink {{
+    background: transparent;
+    border: 1px solid transparent;
+    padding: 2px;
+    color: {ACCENT_HI};
+    font-weight: 600;
+}}
+QPushButton#PredownloadLink:hover {{ color: {TEXT}; text-decoration: underline; }}
+QPushButton#PredownloadLink:focus {{ border-color: {ACCENT}; }}
+QPushButton#PredownloadLink:disabled {{ color: {BUTTON_TEXT}; }}
 QPushButton#Primary {{
     background: {ACCENT};
     color: {ACCENT_INK};

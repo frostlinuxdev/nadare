@@ -20,11 +20,11 @@ from pathlib import Path
 from ....core import (
     graphics,
     launchwait,
+    operation_policy,
     prefixguard,
     process,
     protoncmd,
     runlock,
-    sandbox,
 )
 from ....core import runners as core_runners
 from ....core.backends import (
@@ -33,7 +33,14 @@ from ....core.backends import (
 )
 from ....core.events import Event
 from ... import wine
-from ...wine import ProcessQuery, scan_pids, stop_elsewhere, stop_runner_wineserver
+from ...wine import (
+    ProcessQuery,
+    remember_start,
+    scan_pids,
+    stop_elsewhere,
+    stop_pids,
+    stop_runner_wineserver,
+)
 from .shared import (
     UPDATE_MODULE,
     _profile_setting,
@@ -144,11 +151,7 @@ def running_elsewhere(prefix: Path) -> bool:
 
     The pre-launch updater runs under its own launch's lock: that one is not another
     instance (#2102)."""
-    return (
-        sandbox.in_flatpak()
-        and not runlock.held_by_parent(prefix)
-        and runlock.running(prefix)
-    )
+    return wine.running_elsewhere(None, prefix)
 
 
 def game_running(prefix: Path, game_dir: Path) -> bool:
@@ -193,7 +196,7 @@ class LaunchingMixin:
 
     def _running_elsewhere(self) -> bool:
         """Another Flatpak instance launched this prefix's game."""
-        return running_elsewhere(self.prefix())
+        return wine.running_elsewhere(self.ctx, self.prefix())
 
     def _running(self) -> bool:
         return self._game_running() or self._running_elsewhere()
@@ -376,17 +379,17 @@ class LaunchingMixin:
 
     def _run_lock(self) -> contextlib.AbstractContextManager[None]:
         """Inside the Flatpak, let other Nadare instances see this launch and ask it to stop."""
-        if not sandbox.in_flatpak():
-            return contextlib.nullcontext()
-        return runlock.guard(self.prefix(), self._stop_from_elsewhere, cancel=self.ctx.cancel)
+        return wine.run_lock(self.ctx, self.prefix(), self._stop_from_elsewhere)
 
-    def _stop_from_elsewhere(self) -> None:
+    def _stop_from_elsewhere(self) -> bool:
         """Another window asked to stop the game: end its processes, then the wait.
 
         Cancelling alone ends only the launch wrapper; a Sandboxed game keeps running (the same
         finding as WineGame's, #1455 R4-2)."""
-        self._kill_game()
+        pids = self._stop_game_pids()
+        self._kill_game(pids)
         self.ctx.cancel.cancel()
+        return bool(pids)
 
     def _no_login_possible(self) -> bool:
         """True when this launch certainly has no login: none in memory, and none saved.
@@ -523,6 +526,8 @@ class LaunchingMixin:
             self._stop_link_relay()
             raise
         try:
+            # The update and setup above can take long; look again right before the game starts.
+            operation_policy.refuse_launch_during_operation(self.ctx.name)
             with self._activity_label("Starting the game"):
                 code = self._stream(
                     full,
@@ -569,14 +574,15 @@ class LaunchingMixin:
         except OSError:
             return None
 
-    def stop(self) -> None:
+    def stop(self) -> bool | None:
         pids = self._stop_game_pids()
-        if not pids and self._running_elsewhere():
-            stop_elsewhere(self.prefix(), self.info)
-            return
+        # A crash handler left behind here must not hide the game in the other window.
+        if not self._game_running() and self._running_elsewhere():
+            return stop_elsewhere(self.prefix(), self.info)
         self._kill_game(pids)
         # Like every Wine game: the prefix's helpers go too (#1455 R4-2; CZN never did this).
         stop_runner_wineserver(prefix=self.prefix(), proton=self._runner_for_stop())
+        return None
 
     def _stop_game_pids(self) -> list[int]:
         pids = self._game_pids()
@@ -584,7 +590,8 @@ class LaunchingMixin:
             # WebView2 and Wine services live outside the game's bin folder. The host's
             # wineserver -k cannot reach their server in the Sandbox's private /tmp.
             pids = sorted(set(pids).union(scan_pids(ProcessQuery(prefix=str(self.prefix())))))
-        return pids
+        # The start times let ``stop_pids`` leave a number alone that another program has by then.
+        return remember_start(pids)
 
     def _runner_for_stop(self) -> str | None:
         """This profile's Proton, only if already installed: Stop never downloads one."""
@@ -604,16 +611,8 @@ class LaunchingMixin:
         """SIGTERM the game's processes, wait up to 10 s, then SIGKILL what is left."""
         if pids is None:
             pids = self._stop_game_pids()
-        for pid in pids:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except (ProcessLookupError, PermissionError):
-                pass
+        stop_pids(pids)
         deadline = time.time() + 10
         while time.time() < deadline and self._game_running():
             time.sleep(0.25)
-        for pid in self._stop_game_pids():
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+        stop_pids(self._stop_game_pids(), signal.SIGKILL)

@@ -14,6 +14,7 @@ import pytest
 from test_backends_arknights import _backend, _install_launcher
 
 from nadare.backends import winegame as wg
+from nadare.core import sandbox
 
 
 def test_whitespace_wine_binary_still_means_the_default_proton(tmp_path, monkeypatch):
@@ -28,7 +29,7 @@ def test_whitespace_wine_binary_still_means_the_default_proton(tmp_path, monkeyp
     )
     monkeypatch.setattr(wg.runners, "ensure_pinned", lambda *a, **k: pinned)
     monkeypatch.setattr(wg.shutil, "which", lambda name, *_a, **_k: None)
-    monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: False)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
     monkeypatch.setattr(wg.umu, "system", lambda *a, **k: None)
     monkeypatch.setattr(wg.umu, "managed", lambda: None)
     monkeypatch.setattr(wg.umu, "resolve", lambda *a, **k: "/usr/bin/umu-run")

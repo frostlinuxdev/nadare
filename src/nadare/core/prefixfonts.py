@@ -156,6 +156,7 @@ def ensure_cjk_fonts(
     if (busy or _default_busy)(prefix):
         log.info("prefix fonts: %s is running, fonts are added at the next launch", prefix)
         return []
+    atomicfile.refuse_links(fonts / _FONT_FILE, prefix)
     have = _installed(prefix)
     done: list[str] = []
     if "sourcehansans" not in have:

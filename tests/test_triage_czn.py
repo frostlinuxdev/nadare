@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from _backend_helpers import make_context
+from runner_layout import make_runner
 
 from nadare.backends.czn import auth as czn_auth
 from nadare.backends.czn import backend as czn_backend
@@ -75,6 +76,9 @@ def test_login_qr_tolerates_a_non_object_status_value(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 # #52 — a directory entry colliding with an existing file is a clean error
 # ---------------------------------------------------------------------------
+ROW = "0|F|/f.bin|1|c0|g|1|9|" + "a" * 32 + "|" + "b" * 32 + "|x"
+
+
 def test_update_apply_reports_a_directory_conflict(monkeypatch, tmp_path, capsys):
     game = tmp_path / "game"
     game.mkdir()
@@ -83,7 +87,7 @@ def test_update_apply_reports_a_directory_conflict(monkeypatch, tmp_path, capsys
     monkeypatch.setattr(czn_update, "diskspace", None)
     monkeypatch.setattr(czn_update, "local_version", lambda: 1)
     monkeypatch.setattr(czn_update, "resolve_latest", lambda installed: (2, "test"))
-    manifest = {"version_no": 2, "files": ["f"]}
+    manifest = {"version_no": 2, "files": [ROW]}
     monkeypatch.setattr(czn_update, "fetch_manifest", lambda version: manifest)
     monkeypatch.setattr(czn_update, "game_running", lambda: False)
     monkeypatch.setattr(
@@ -161,15 +165,10 @@ def test_resolve_runner_resolves_an_installed_ge_name(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 def test_installed_runner_skips_hidden_leftovers(monkeypatch, tmp_path):
     root = tmp_path / "runners"
-    real = root / "GE-Proton11-7"
-    real.mkdir(parents=True)
-    (real / "proton").write_text("#!/bin/sh\n", encoding="utf-8")
-    leftover = root / ".GE-Proton11-7.old-dead1234"
-    leftover.mkdir(parents=True)
-    (leftover / "proton").write_text("#!/bin/sh\n", encoding="utf-8")
+    real = make_runner(root / "GE-Proton11-7")
+    make_runner(root / ".GE-Proton11-7.old-dead1234")
     monkeypatch.setattr(czn_backend.paths, "runners_dir", lambda: root)
-    backend = _czn_backend(tmp_path, {"prefix": str(tmp_path / "p")})
-    assert backend._installed_runner("ge") == real
+    assert core_runners.fallback_build("ge") == real
 
 
 # ---------------------------------------------------------------------------

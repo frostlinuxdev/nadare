@@ -235,7 +235,7 @@ class TestFullVerificationIgnoresStatCache:
         monkeypatch.setattr(czn_update, "resolve_latest", lambda _inst: (5, "test"))
         monkeypatch.setattr(czn_update, "fetch_manifest", lambda _target: manifest)
         monkeypatch.setattr(czn_update, "_cache_manifest", lambda _manifest: None)
-        monkeypatch.setattr(czn_update, "_write_local_version", lambda *_a: None)
+        monkeypatch.setattr(czn_update, "_write_local_version", lambda *_a: True)
         assert czn_update.main(["update", "--apply", *flag]) == 0
         assert seen == [expected]
 

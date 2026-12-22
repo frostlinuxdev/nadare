@@ -54,7 +54,7 @@ class TrayMixin:
 
     _tray = None
     _tray_menu = None
-    #: Set by the tray's Quit: this close really quits, whatever the keep setting says.
+    #: Set by the tray's Quit and a restart: this close really quits, whatever the setting says.
     _tray_quitting = False
 
     def _init_tray(self) -> None:
@@ -202,11 +202,18 @@ class TrayMixin:
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
+        self._close_for_good()
+
+    def _close_for_good(self) -> bool:
+        """Close even when closing normally hides Nadare in the tray; ``True`` when it quits now.
+
+        ``False``: a question was cancelled, or a running game keeps Nadare until it ends.
+        """
         self._tray_quitting = True
         self.close()  # a hidden window still gets its close event
-        if self._closing or self._quit_after_games:
-            return
-        self._tray_quitting = False  # the close was cancelled (a download question)
+        if not self._closing and not self._quit_after_games:
+            self._tray_quitting = False  # the close was cancelled (a download question)
+        return self._closing
 
     def _drop_tray(self) -> None:
         """Nadare is really closing: take the icon away now."""

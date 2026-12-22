@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core import runners
+from ..core import runners, runneruse
 from ..core.events import Cancel, Cancelled
 from . import i18n
 
@@ -438,7 +438,12 @@ class ManageRunnersDialog(QDialog):
     def _on_deleted(self, key: str, ok: bool) -> None:
         self._sizes.pop(key, None)
         if not ok:
-            QMessageBox.warning(self, "Delete runner", f"Could not delete {Path(key).name}.")
+            why = (
+                " A game or a tool is using it. Close it first."
+                if runneruse.in_use(Path(key))
+                else ""
+            )
+            QMessageBox.warning(self, "Delete runner", f"Could not delete {Path(key).name}.{why}")
         self.reload()
 
 

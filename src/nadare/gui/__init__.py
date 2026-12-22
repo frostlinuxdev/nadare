@@ -18,6 +18,7 @@ import os
 import signal
 import sys
 import threading
+from collections.abc import Callable
 from typing import Any
 
 from ..core import sandbox
@@ -197,6 +198,31 @@ def _restore_signal_handlers(previous: dict[int, Any]) -> None:
             pass
 
 
+def _install_error_hook(report: Callable[[], None]) -> Callable[..., Any]:
+    """Log an error a window action raised and keep running; returns the hook it replaced.
+
+    PyQt6 aborts the process when a slot raises while ``sys.excepthook`` is Python's own, which
+    also ended running downloads and the worker that watches a game. ``report`` tells the user;
+    it touches widgets, so it is called on the main thread only.
+    """
+    previous = sys.excepthook
+
+    def hook(kind: type[BaseException], error: BaseException, trace: Any) -> None:
+        if not issubclass(kind, Exception):  # Ctrl+C and exits keep their meaning
+            previous(kind, error, trace)
+            return
+        log.error("an action in the window failed", exc_info=(kind, error, trace))
+        previous(kind, error, trace)
+        if threading.current_thread() is threading.main_thread():
+            try:
+                report()
+            except Exception:  # noqa: BLE001 - the window may be gone; the log has the error
+                log.debug("could not show the error in the window", exc_info=True)
+
+    sys.excepthook = hook
+    return previous
+
+
 def _activate(window: Any) -> None:
     """Raise, unminimise and focus the existing window."""
     from PyQt6.QtCore import Qt
@@ -330,9 +356,17 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
             return code
 
     moved_notes.extend(_startup_notes(cfg))  # after the lock: only one window writes
+    window: Any = None
+
+    def report_error() -> None:
+        if window is not None:
+            window.show_unexpected_error()
+
+    previous_hook = _install_error_hook(report_error)
     try:
         window = open_window(cfg, profile=profile, app=application)
     except OSError as exc:
+        sys.excepthook = previous_hook
         return _fatal(
             "Nadare cannot start",
             f"{exc}\n\nNadare could not create its data folders. Check that your home folder "
@@ -360,6 +394,7 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
         code = application.exec()
     finally:
         _restore_signal_handlers(previous_handlers)
+        sys.excepthook = previous_hook
     controller = getattr(window, "controller", None)
     window.deleteLater()
     from ..core import imagecodec

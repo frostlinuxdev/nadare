@@ -977,6 +977,7 @@ class LogsDialog(QDialog):
                 profile=self._profile,
                 redact=self.redact_box.isChecked(),
                 game_folders=self._game_folders,
+                app_only=self._scope == _SCOPE_APP,
             )
         except OSError as exc:
             QMessageBox.warning(self, "Save logs as zip", f"Could not save the zip: {exc}")

@@ -98,7 +98,7 @@ from .direct_progress import (
 from .download import DownloadError, download, remote_size
 from .events import Cancel, Cancelled, Emitter, Event, emitter, patch_finished, patch_step
 from .gameversion import versions_equal
-from .rangefile import BlockMismatch, RangeError, RangePart, RangeReader
+from .rangefile import BlockMismatch, RangeError, RangePart, RangeReader, RangeUnavailable
 from .runlog import ContextThreadPoolExecutor as ThreadPoolExecutor
 
 if TYPE_CHECKING:
@@ -219,8 +219,11 @@ def _archive_at_fault(exc: BaseException) -> bool:
 
     Not when a local write failed (a full disk, see :func:`_caused_by_oserror`) and not when
     the install folder blocked a member (:class:`InstallPathError`): the archive was verified
-    and fetching it again would fail the same way (#2011).
+    and fetching it again would fail the same way (#2011). Not when the download itself never
+    finished either: nothing was unpacked, and the partial file resumes (#2591).
     """
+    if _transfer_failure(exc) is not None:
+        return False
     seen: set[int] = set()
     cause: BaseException | None = exc
     while cause is not None and id(cause) not in seen:
@@ -229,6 +232,47 @@ def _archive_at_fault(exc: BaseException) -> bool:
         seen.add(id(cause))
         cause = cause.__cause__
     return True
+
+
+def _transfer_failure(exc: BaseException) -> DownloadError | RangeUnavailable | None:
+    """The download error ``exc`` comes from when no complete file arrived, or None.
+
+    A server that is down, a dropped connection and a full disk say nothing about the bytes
+    already here, so they are kept for the retry (#2591). An ``IntegrityError`` is the other
+    case: everything arrived and is wrong.
+    """
+    seen: set[int] = set()
+    cause: BaseException | None = exc
+    found: DownloadError | RangeUnavailable | None = None
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, download_module.IntegrityError):
+            return None
+        if isinstance(cause, DownloadError | RangeUnavailable):
+            found = cause  # the innermost one carries the HTTP status
+        seen.add(id(cause))
+        cause = cause.__cause__
+    return found
+
+
+def transfer_failed(exc: BaseException) -> bool:
+    """Whether ``exc`` is the network's or the server's failure, by type and not by its text:
+    "timed out" and "connection reset" share no word (#2597)."""
+    return _transfer_failure(exc) is not None
+
+
+def may_work_later(exc: BaseException) -> bool:
+    """Whether the same plan may work on the next try, so no larger download replaces it (#2587).
+
+    A delta that is gone, refused (4xx) or damaged never will. A server error, a lost connection
+    or a full disk passes, and the whole package would meet the same problem.
+    """
+    if _out_of_space(exc):
+        return True
+    failure = _transfer_failure(exc)
+    if failure is None or isinstance(failure, download_module.RedirectRefused):
+        return False
+    status = getattr(failure, "status", None)
+    return status is None or download_module.transient_status(status)
 
 
 def _cache_root_of(path: Path) -> Path | None:
@@ -1768,6 +1812,44 @@ def _extract_hdiff_into_dest(
         shutil.rmtree(staging, ignore_errors=True)
 
 
+def _refuse_changed_old_files(source: Path, dest: Path, cancel: Cancel | None) -> None:
+    """Raise when a file the patch builds on is not the one Nadare installed.
+
+    The publisher's patches carry a checksum type :mod:`hdiffsf` cannot compute (fadler64), so a
+    changed old file of the right size would be patched into a broken new one and recorded as
+    good. The CRC-32 recorded at install time tells them apart. A file without a record (an
+    install another launcher made) is not checked.
+    """
+    recorded = _recorded_crcs(dest)
+    for rel in hdiffsf.old_files(source):
+        expected = recorded.get(rel)
+        if expected is None:
+            continue
+        if cancel is not None:
+            cancel.raise_if_cancelled()
+        if _crc32_file(dest / safe_relative_path(rel)) != expected:
+            raise DirectError(f"{rel} was changed after it was installed")
+
+
+def _recorded_crcs(root: Path) -> dict[str, str]:
+    """``{path: CRC-32}`` from every archive receipt; the last one applied wins."""
+    records = []
+    for record_path in (root / STATE_DIR).rglob("*.done"):
+        record = _read_done(record_path)
+        if record is not None:
+            records.append((_record_order(record_path, record), record))
+    found: dict[str, str] = {}
+    for _, record in sorted(records, key=lambda item: item[0]):
+        crcs = record.get("member_crc32")
+        if not isinstance(crcs, dict):
+            continue
+        for member, value in crcs.items():
+            crc = _known_crc(value)
+            if crc is not None:
+                found[member] = crc
+    return found
+
+
 def _extract_hdiff_delta_into_dest(
     source: Path | _JoinedFile,
     dest: Path,
@@ -1782,6 +1864,7 @@ def _extract_hdiff_delta_into_dest(
         raise DirectError("an incremental diff in parts is not supported")
     staging = Path(tempfile.mkdtemp(prefix="extract-", dir=dl_dir))
     try:
+        _refuse_changed_old_files(source, dest, cancel)
         members = hdiffsf.apply_dir(source, dest, staging, cancel=cancel)
         _merge_tree(staging, dest, changed, keep=keep)
         return members
@@ -1904,6 +1987,10 @@ def _write_done(
     name = safe_relative_path(archive.name)
     _check_work_dirs(dest)
     record_path = dest / STATE_DIR / f"{name}.done"
+    try:
+        atomicfile.refuse_links(record_path, dest)
+    except OSError as exc:
+        raise DirectError(f"cannot record {archive.name}: {exc}") from exc
     record = _done_record(
         plan,
         archive,
@@ -3611,7 +3698,7 @@ def _sync_archives(
                 state_cond.notify_all()
         except BaseException as exc:
             if isinstance(exc, DirectError | zipfile.BadZipFile | ValueError):
-                if not _caused_by_oserror(exc):
+                if not _caused_by_oserror(exc) and _transfer_failure(exc) is None:
                     for path in slot.cache_paths:
                         _remove_cache_file(path)
             record_dl_error(slot, exc)
@@ -3960,6 +4047,34 @@ def _check_cache_path_clash(first: str, second: str) -> None:
                 )
 
 
+def _path_cuts(path: str) -> list[str]:
+    """Every shorter path that ``path`` continues with a ``.`` or a ``/``."""
+    return [path[:index] for index, char in enumerate(path) if char in "./" and index]
+
+
+class _CachePaths:
+    """The cache paths a plan declared so far, checked for clashes without comparing every pair.
+
+    Two paths can only clash when one is the other plus a ``.`` or ``/`` ending, so only those
+    pairs reach :func:`_check_cache_path_clash`. A game with thousands of packs otherwise spends
+    many seconds here, before the first point where Cancel can take effect.
+    """
+
+    def __init__(self) -> None:
+        self._order: dict[str, int] = {}
+        self._continued: dict[str, list[str]] = {}
+
+    def add(self, path: str) -> None:
+        cuts = _path_cuts(path)
+        related = [cut for cut in cuts if cut in self._order]
+        related += self._continued.get(path, ())
+        for other in sorted(related, key=self._order.__getitem__):
+            _check_cache_path_clash(path, other)
+        self._order[path] = len(self._order)
+        for cut in cuts:
+            self._continued.setdefault(cut, []).append(path)
+
+
 def _validate_plan(plan: Plan) -> None:
     seen: set[str] = set()
     for rf in plan.files:
@@ -3970,7 +4085,7 @@ def _validate_plan(plan: Plan) -> None:
         if rf.packed is not None and rf.packed.codec not in PACKED_CODECS:
             raise DirectError(f"unsupported packing for {rf.path}: {rf.packed.codec!r}")
     seen_archive_paths: set[str] = set()
-    declared_cache_paths: list[str] = []
+    cache_paths = _CachePaths()
     #: An archive's receipt is ``<name>.done``: two archives with one name would each find
     #: the other's record and be fetched again on every sync (#2015, audit 11-30 P02 F9).
     #: Exact match: names that differ only in case install apart on a case-sensitive folder.
@@ -4005,8 +4120,7 @@ def _validate_plan(plan: Plan) -> None:
             normalised = safe_relative_path(item.path)
             if normalised in seen_archive_paths:
                 raise DirectError(f"duplicate archive cache path in plan: {normalised!r}")
-            for other in declared_cache_paths:
-                _check_cache_path_clash(normalised, other)
+            cache_paths.add(normalised)
             first = normalised.split("/", 1)[0]
             if first == "stream" or first.startswith(_STAGING_PREFIXES):
                 raise DirectError(
@@ -4014,7 +4128,6 @@ def _validate_plan(plan: Plan) -> None:
                     "downloads"
                 )
             seen_archive_paths.add(normalised)
-            declared_cache_paths.append(normalised)
         if archive.unwrap == ("slices",):
             if not archive.members:
                 raise DirectError(f"slices archive {archive.name!r} has no members")
@@ -4352,9 +4465,15 @@ def _take_cached_file(cached: Path, target: Path) -> None:
     try:
         os.replace(cached, target)
     except OSError:
-        temporary = target.with_name(target.name + ".nadare-cache")
+        # A private new file: a fixed name could already be the player's file, or a link (#2594).
+        fd, name = tempfile.mkstemp(dir=target.parent, prefix=".nadare-cache-")
+        temporary = Path(name)
         try:
-            shutil.copyfile(cached, temporary)
+            with os.fdopen(fd, "wb") as out, open(cached, "rb") as source:
+                shutil.copyfileobj(source, out, _STREAM_CHUNK)
+                out.flush()
+                os.fsync(out.fileno())
+            os.chmod(temporary, stat.S_IMODE(cached.stat().st_mode))
             os.replace(temporary, target)
         finally:
             try:
@@ -4779,6 +4898,23 @@ def _dropped_loose_files(
     return {p: e for p, e in before.items() if p.lower() not in current}
 
 
+def _refuse_list_without_game(plan: Plan, dropped: Iterable[str]) -> None:
+    """Stop when this list would remove the game's own program.
+
+    A list says what the whole install is, so one that is empty or cut off reads as "these
+    files were dropped". A new version never ships without the program it starts. An archive
+    that does not list its files may hold it, so such a plan is let through.
+    """
+    exe = str(plan.exe or "").replace("\\", "/").lower()
+    if not exe or exe not in {path.lower() for path in dropped}:
+        return
+    if any(not a.members or exe in {m.path.lower() for m in a.members} for a in plan.archives):
+        return
+    raise DirectError(
+        f"the file list for {plan.version} does not include {plan.exe}, so it is not complete"
+    )
+
+
 def prune_dropped_files(
     plan: Plan,
     root: Path | str,
@@ -4794,6 +4930,7 @@ def prune_dropped_files(
     never remove. The same guards as a full sync apply. Returns how many files were removed.
     """
     root = Path(root)
+    _check_work_dirs(root)
     plan = replace(plan, prune_files=True)
     removed = _prune_dropped_members(plan, root, _dropped_loose_files(plan, root, keep, seed))
     _write_file_ledger(plan, root)
@@ -5016,12 +5153,12 @@ def sync(
         try:
             _validate_plan(plan)
             return run(plan)
-        except DirectError:
+        except DirectError as exc:
             # A delta's own failure is not the update's (Mongil, #1970): the publisher's
             # whole package is the fallback. Cancellation is not a DirectError and never
             # reaches this.
             fallback = plan.fallback
-            if fallback is None:
+            if fallback is None or may_work_later(exc):
                 raise
             emitter(emit)(
                 Event(
@@ -5085,14 +5222,17 @@ def _sync(
     say = emitter(emit)
     if cancel is not None:
         cancel.raise_if_cancelled()
+    _check_work_dirs(root)  # a plan of loose files alone writes its records there too
     _sweep_stale_staging(root)
     superseded = _superseded_records(plan, root)
+    dropped = _dropped_loose_files(plan, root)
+    _refuse_list_without_game(plan, dropped)
     # Loose ledger first: an archive record that also lists a path has the final say. What a
     # stopped earlier sync saw comes first of all: since then a finished archive's record may
     # already be the new version's (#1829).
     owned_before = {
         **_read_pending_prune(plan, root),
-        **_dropped_loose_files(plan, root),
+        **dropped,
         **_recorded_members(plan, root),
     }
     _write_pending_prune(plan, root, owned_before)

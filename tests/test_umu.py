@@ -21,7 +21,7 @@ from nadare.backends import winegame as wg
 from nadare.backends.czn.backend import CznBackend
 from nadare.backends.wine import WineBackend
 from nadare.core import download as dl
-from nadare.core import hosting, umu
+from nadare.core import hosting, sandbox, umu
 from nadare.core.backends import BackendError
 
 URL = (
@@ -360,7 +360,7 @@ def _ak_backend(tmp_path, monkeypatch, missing):
     proton.mkdir()
     (proton / "proton").write_text("")
     monkeypatch.setattr(wg.runners, "resolve_runner", lambda value: proton)
-    monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: False)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
     monkeypatch.setattr(wg.hostlibs, "missing_32bit", lambda: missing)
     backend = ak.ArknightsBackend(
         make_context(tmp_path, ak.KIND, {"prefix": str(prefix), "runner": "MyProton"})
@@ -438,7 +438,7 @@ def test_flatpak_runs_an_unsandboxed_game_through_the_managed_umu(tmp_path, monk
     """Inside the Flatpak, Proton runs in umu's Steam Runtime like in the AppImage (measured:
     on the bare Flatpak runtime a game's intro video fails). Arknights has no Sandbox."""
     backend, proton, exe = _ak_backend(tmp_path, monkeypatch, [])
-    monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: True)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: True)
     monkeypatch.setattr(wg.shutil, "which", lambda name, *a, **k: None)
     monkeypatch.setattr(umu, "system", lambda *_a, **_k: None)
     monkeypatch.setattr(umu, "resolve", lambda *_a, allow_download, **_k: "/managed/umu-run")
@@ -474,7 +474,7 @@ def test_wine_status_accepts_a_managed_copy_without_downloading(tmp_path, monkey
     backend = _wine_backend(tmp_path, proton)
     monkeypatch.setattr(backend, "_runner_path", lambda runner: proton)
     monkeypatch.setattr(wg.shutil, "which", lambda name, *a, **k: None)
-    monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: False)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
     monkeypatch.setattr(wg.hostlibs, "missing_32bit", lambda: ["libfreetype.so.6"])
     monkeypatch.setattr(umu, "ensure_managed", lambda **k: pytest.fail("downloaded"))
 
@@ -490,7 +490,7 @@ def test_wine_status_does_not_require_umu_when_managed_setup_is_possible(
     backend = _wine_backend(tmp_path, proton)
     monkeypatch.setattr(backend, "_runner_path", lambda runner: proton)
     monkeypatch.setattr(wg.shutil, "which", lambda name, *a, **k: None)
-    monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: False)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
     monkeypatch.setattr(wg.hostlibs, "missing_32bit", lambda: ["libfreetype.so.6"])
     monkeypatch.setattr(umu, "ensure_managed", lambda **k: pytest.fail("downloaded"))
 
@@ -515,7 +515,7 @@ def test_wine_launch_uses_a_downloaded_managed_umu(tmp_path, monkeypatch) -> Non
         return missing
 
     monkeypatch.setattr(wg.shutil, "which", lambda name, *a, **k: None)
-    monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: False)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
     monkeypatch.setattr(wg.hostlibs, "missing_32bit", lambda: ["libfreetype.so.6"])
     monkeypatch.setattr(umu, "ensure_managed", ensure)
 
@@ -541,7 +541,7 @@ def test_czn_launch_uses_a_downloaded_managed_umu(tmp_path, monkeypatch) -> None
         return missing
 
     monkeypatch.setattr(wg.shutil, "which", lambda name, *a, **k: None)
-    monkeypatch.setattr(wg.sandbox, "in_flatpak", lambda: False)
+    monkeypatch.setattr(sandbox, "in_flatpak", lambda: False)
     monkeypatch.setattr(wg.hostlibs, "missing_32bit", lambda: ["libfreetype.so.6"])
     monkeypatch.setattr(umu, "ensure_managed", ensure)
 

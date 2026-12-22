@@ -317,6 +317,22 @@ def check_manifest(manifest: object) -> None:
             int(version)
         except (TypeError, ValueError):
             raise ManifestError(f"the manifest's version is not a number: {version!r}") from None
+    # The list is the whole install: a row skipped here is a file removed later.
+    listed = 0
+    for row in files:
+        parts = [part.strip() for part in row.split("|")]
+        if len(parts) < 3 or (parts[1] == "F" and len(parts) < 10):
+            raise ManifestError(f"the manifest has an incomplete row: {row[:80]!r}")
+        listed += parts[1] == "F"
+    if not listed:
+        raise ManifestError("the manifest lists no files")
+
+
+def check_version(manifest: dict, target: int) -> None:
+    """Refuse an older manifest than the one asked for (a stale copy on the server)."""
+    version = manifest.get("version_no")
+    if version is not None and int(version) < target:
+        raise ManifestError(f"the server sent v{int(version)} for v{target}")
 
 
 def parse_files(manifest: dict):
@@ -664,8 +680,8 @@ def _verify_cached() -> int:
     return 0
 
 
-def _write_local_version(manifest: dict, target: int) -> None:
-    """Bump the local manifest version marker (the upf) to this manifest."""
+def _write_local_version(manifest: dict, target: int) -> bool:
+    """Bump the local version marker (the upf) to this manifest; whether it was saved."""
     try:
         upf = json.loads(UPF.read_text()) if UPF.exists() else {}
         upf["local_version"] = int(manifest.get("version_no", target))
@@ -675,6 +691,8 @@ def _write_local_version(manifest: dict, target: int) -> None:
         atomicfile.write(UPF, json.dumps(upf, indent=4), make_parent=True)
     except Exception as e:
         print(f"[!] could not update {UPF.name}: {e}")
+        return False
+    return True
 
 
 def main(argv=None) -> int:
@@ -749,6 +767,7 @@ def main(argv=None) -> int:
 
     try:
         check_manifest(manifest)
+        check_version(manifest, target)
         to_dl, dirs = plan(manifest, trust_stat_cache=not args.full)
     except ManifestError as e:
         print(f"[!] manifest rejected: {e}")
@@ -804,7 +823,8 @@ def _apply_unchanged(manifest: dict, target: int) -> int:
                 print("  [*] the game is running; files it no longer ships are left for now")
             else:
                 _remove_dropped(manifest, manifest.get("version_no", target))
-            _write_local_version(manifest, target)
+            if not _write_local_version(manifest, target):
+                return 1  # the next check would start from the old version again
     except directdl.InstallBusy as e:
         print(f"[!] {e}")
         return EXIT_BUSY
@@ -847,7 +867,8 @@ def _apply(manifest: dict, target: int, sync_plan, to_dl, dirs, total: int) -> i
         print(f"[!] {e}")
         return 1
     _remove_dropped(manifest, manifest.get("version_no", target))
-    _write_local_version(manifest, target)
+    if not _write_local_version(manifest, target):
+        return 1
     _cache_manifest(manifest)
     print(
         f"[+] updated to v{manifest.get('version_no')} — "

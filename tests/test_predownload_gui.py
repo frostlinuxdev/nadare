@@ -45,16 +45,15 @@ def view(qapp):
 def test_an_offered_predownload_shows_a_button(view):
     view.set_status(_status(predownload_version="3.4.0", predownload_ready=False))
     assert not view.predownload_btn.isHidden()
-    assert "Predownload 3.4.0" in view.predownload_btn.text()
+    assert "3.4.0 is available early · Download now" in view.predownload_btn.text()
     assert view.predownload_btn.isEnabled()
 
 
 def test_a_finished_predownload_says_so_and_cannot_be_clicked(view):
     view.set_status(_status(predownload_version="3.4.0", predownload_ready=True))
-    assert not view.predownload_btn.isHidden()
-    assert "3.4.0" in view.predownload_btn.text()
-    assert "predownloaded" in view.predownload_btn.text().lower()
-    assert not view.predownload_btn.isEnabled()
+    assert view.predownload_btn.isHidden()
+    assert not view.predownload_ready_label.isHidden()
+    assert "3.4.0 ready" in view.predownload_ready_label.text()
 
 
 def test_no_offer_hides_the_button(view):
@@ -95,7 +94,7 @@ def test_when_it_stops_the_button_follows_the_status_again(view):
     view.set_status(_status(predownload_version="3.4.0", predownload_ready=False))
     view.set_predownload_progress(True, 0.5)
     view.set_predownload_progress(False)
-    assert "Predownload 3.4.0" in view.predownload_btn.text()
+    assert "3.4.0 is available early · Download now" in view.predownload_btn.text()
     assert "%" not in view.predownload_btn.text()
 
 
@@ -287,7 +286,7 @@ def test_a_failure_is_shown_and_the_button_comes_back(window, qapp):
     window.predownloads.failed.emit("zzz", "predownload", "not enough free space")
     qapp.processEvents()
     assert window._test_errors == [("zzz", "not enough free space")]
-    assert "Predownload 3.4.0" in window.game.predownload_btn.text()
+    assert "3.4.0 is available early · Download now" in window.game.predownload_btn.text()
 
 
 def test_a_cancel_brings_the_button_back_without_an_error(window, qapp):
@@ -297,7 +296,7 @@ def test_a_cancel_brings_the_button_back_without_an_error(window, qapp):
     window.predownloads.cancelled.emit("zzz", "predownload")
     qapp.processEvents()
     assert window._test_errors == []
-    assert "Predownload 3.4.0" in window.game.predownload_btn.text()
+    assert "3.4.0 is available early · Download now" in window.game.predownload_btn.text()
 
 
 def test_closing_the_window_stops_the_predownload_controller(window, monkeypatch):

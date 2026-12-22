@@ -32,6 +32,7 @@ from nadare.core.sources import wuwa
         ("3.7.1+hd-3.7.2", "3.8.0"),
         ("1.0+client-9", "1.1+client-2"),
         ("v1.2", "1.3"),
+        ("1.2 (345)", "1.3 (400)"),  # a build number in brackets (#2622)
     ],
 )
 def test_an_older_version_is_recognised(candidate, installed):
@@ -49,7 +50,7 @@ def test_an_older_version_is_recognised(candidate, installed):
         ("3.8.0+hd-3.8.1", "3.8.0"),
         ("3.8.0", "3.8.0+hd-3.8.1"),
         # Anything not a plain dotted number is not compared: the old != rule still applies.
-        ("1.2 (345)", "1.3 (400)"),
+        ("1.2-345", "1.3-400"),
         ("20261101", "abc"),
         ("", "3.8.0"),
         ("3.7.1", ""),

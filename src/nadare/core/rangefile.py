@@ -39,6 +39,10 @@ class RangeError(RuntimeError):
         super().__init__(*args)
 
 
+class RangeUnavailable(RangeError):
+    """Every retry failed on a server or connection error: the same read may work later."""
+
+
 class BlockMismatch(RuntimeError):
     """A fetched block does not match the published sha256 list.
 
@@ -292,7 +296,7 @@ class RangeReader(io.RawIOBase):
             attempt += 1
             if attempt > self._retries:
                 cause = download.scrub_exception(error) if error is not None else None
-                raise RangeError(
+                raise RangeUnavailable(
                     f"failed to fetch bytes {start}-{end} of {self._parts[part_index].url}"
                 ) from cause
 

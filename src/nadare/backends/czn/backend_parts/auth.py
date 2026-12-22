@@ -204,7 +204,9 @@ class AuthMixin:
             except BaseException:
                 # A rotation already handed off must survive a cancel/crash.
                 data = self._read_handoff_credential()
-                if data:
+                member = (data or {}).get("member_no") or ""
+                # As after a normal end: another account's rotation is never kept as this one.
+                if data and not (self._member_no and member and member != self._member_no):
                     self._save_credential(data["refresh_token"], data.get("member_no"))
                 raise
             return code, self._read_handoff_credential()
@@ -218,7 +220,11 @@ class AuthMixin:
         """One refresh + game-token exchange; writes the ephemeral session."""
         with self._rotation_lock(wait=60):
             self._adopt_newer_credential()
-            code = self._mint_session_unlocked()
+            try:
+                code = self._mint_session_unlocked()
+            except BaseException:
+                _unlink_quietly(self._session())  # a cancel leaves no live game token either
+                raise
         if code != 0:
             # The worker may have written session.json before a later step failed; nothing
             # downstream registers it for cleanup yet, so a failed mint must not leave a live

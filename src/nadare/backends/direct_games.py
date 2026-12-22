@@ -19,7 +19,6 @@ from ..core import (
     hoyoconfig,
     launchargs,
     location,
-    nte_launcher,
     psoguard,
 )
 from ..core.backends import BackendError, Option
@@ -53,8 +52,10 @@ from .direct import GB, DirectBackend, game_subdir, publish_game_exports
 from .direct_patches import ObjectPatchMixin
 from .graphics_api import GraphicsApiMixin
 from .hoyo_voices import VOICE_OPTION, HoyoVoicesMixin, voice_plan, voice_predownload
-from .launcher_guard import PublisherLauncherGuard
 from .nmlogin import NetmarbleLoginMixin
+from .nte_updates import OPTION as NTE_UPDATES_OPTION
+from .nte_updates import NteUpdatesMixin
+from .nte_voices import DEFAULT as NTE_VOICE_DEFAULT
 from .nte_voices import VOICE_OPTION as NTE_VOICE_OPTION
 from .nte_voices import NteVoicesMixin
 from .nte_voices import install_sizes as nte_install_sizes
@@ -236,6 +237,9 @@ class DnaBackend(DirectBackend):
                 or loaded is None
                 or not isinstance(loaded.extra, dict)
                 or loaded.extra.get("incremental") is not True
+                # A lost connection or a full disk: the full download is far larger and would
+                # meet the same problem, while the patch resumes at the next try (#2815).
+                or directdl.may_work_later(exc)
             ):
                 raise
             self.info(
@@ -271,7 +275,7 @@ class DnaBackend(DirectBackend):
 
 
 #: The installed client (the Store's figure and what a fresh install fetches).
-SNOWBREAK_BYTES = int(54.0 * GB)
+SNOWBREAK_BYTES = int(56.2 * GB)
 
 
 class SnowbreakBackend(ObjectPatchMixin, DirectBackend):
@@ -380,7 +384,7 @@ class MongilBackend(NetmarbleLoginMixin, DirectBackend):
 
 
 #: Streamed from the server: no archive on disk, only the installed game.
-ENDFIELD_DOWNLOAD_BYTES = int(62 * GB)
+ENDFIELD_DOWNLOAD_BYTES = int(66.8 * GB)
 ENDFIELD_INSTALLED_BYTES = int(68.3 * GB)
 
 
@@ -516,12 +520,11 @@ class EndfieldBackend(GraphicsApiMixin, DirectBackend):
         )
 
 
-#: The game files, then the launcher's smaller packs.
-NTE_GAME_BYTES = int(85.9 * GB)
-NTE_PACKS_BYTES = int(2.3 * GB)
+#: The game files, without a voice pack (1.5.12, #2699).
+NTE_GAME_BYTES = int(86.3 * GB)
 
 
-class NteDirectBackend(NteVoicesMixin, PublisherLauncherGuard, ObjectPatchMixin, DirectBackend):
+class NteDirectBackend(NteUpdatesMixin, NteVoicesMixin, ObjectPatchMixin, DirectBackend):
     game_process_names = ("HTGame.exe",)
     #: Perfect World's launcher patches the game in place: no Update/Repair while it runs.
     #: NTEGlobalLauncher.exe only starts NTEGlobalGame.exe, the launcher window (not the game).
@@ -534,11 +537,12 @@ class NteDirectBackend(NteVoicesMixin, PublisherLauncherGuard, ObjectPatchMixin,
     install_subdir = game_subdir("NevernessToEverness")
     direct_exe = nte.EXE
     launcher_names = (direct_exe,)
-    install_size_hint = NTE_GAME_BYTES
     plan_factory = staticmethod(nte.resolve)
     # The voice language is asked in the install confirm, with each choice's size (#2373).
     install_choice_sizes = nte_install_sizes(NTE_GAME_BYTES)
-    options = DirectBackend.options + (NTE_VOICE_OPTION,)
+    #: With the voice packs a normal install downloads.
+    install_size_hint = install_choice_sizes[NTE_VOICE_DEFAULT]
+    options = DirectBackend.options + (NTE_VOICE_OPTION, NTE_UPDATES_OPTION)
     #: The launcher's embedded Chromium (login, news) and the game's login window draw blank
     #: under native Wayland on KDE; XWayland renders them. ``display: wayland`` still wins.
     default_display = "x11"
@@ -546,26 +550,16 @@ class NteDirectBackend(NteVoicesMixin, PublisherLauncherGuard, ObjectPatchMixin,
         "Perfect World's launcher opens first: press its Play once it has checked the files."
     )
     page_notice = (
-        "Installs straight from Perfect World's servers "
-        f"(about {human_size(NTE_GAME_BYTES)}), in two passes: the game files first, then 7 "
-        f"smaller packs (about {human_size(NTE_PACKS_BYTES)}). The game's Start and login only "
-        "work when Perfect World's launcher is running, so Nadare also fetches the launcher files "
-        "(7-Zip needed) and opens it: press its Play once it has checked the files. The game "
-        "only loads the voice packs after that check. On the very first start the launcher updates "
-        "itself once (a minute or two) and may show its Update button once, to register the "
-        "install.",
+        f"Installs from Perfect World's servers (about {human_size(install_size_hint)}), and Play "
+        "opens their launcher: press its Play once it has checked the files.",
         "https://nte.perfectworld.com/",
         "Official site",
     )
 
     def _direct_argv(self, target: Path) -> list[str]:
-        try:
-            launcher = nte_launcher.ensure_launcher(
-                self.install_dir(), data_dir=self._data_dir(),
-                emit=self.ctx.emit, cancel=self.ctx.cancel,
-            )
-        except nte_launcher.NteLauncherError as exc:
-            raise BackendError(f"cannot prepare the NTE launcher: {exc}") from exc
+        launcher = self._ensure_nte_launcher()
+        # Nadare updated the files past the launcher's record: let it check them all.
+        self._retire_stale_launcher_record()
         # Not /autoplay: it starts the game before the launcher's resource check, and without
         # that check the game mounts no voice pack (#2373). Play in the launcher runs it first.
         self.info("NTE: opening the publisher launcher (press its Play)")
@@ -580,7 +574,7 @@ class GenshinBackend(HoyoVoicesMixin, DirectBackend):
     install_subdir = game_subdir("GenshinImpact")
     direct_exe = "GenshinImpact.exe"
     launcher_names = (direct_exe,)
-    install_size_hint = int(154.7 * GB)
+    install_size_hint = int(162.3 * GB)
     fast_exit_artifacts = (
         fastexit.Artifact(
             "driverError.log",
@@ -712,8 +706,8 @@ class ZenlessBackend(ContentPacksMixin, HoyoVoicesMixin, GraphicsApiMixin, Direc
     #: Loads the runners' umu-zenlesszonezero fix; GE-Proton finds it only by this id, and
     #: without it 3.4.0 quit at start on GE (#1954). A profile ``extra_env`` wins.
     umu_id = "umu-zenlesszonezero"
-    #: 3.4.0: game + en-us voice 68.7 GB, story and video packages 22.05 GB (#2197).
-    install_size_hint = int(91.0 * GB)
+    #: 3.4.0 with the en-us voice and the story and video packages (#2197, #2699).
+    install_size_hint = int(93.7 * GB)
     news_source = staticmethod(hoyo_news.fetch_zzz_news)
     official_image_hosts = hoyo_news.IMAGE_HOSTS
     art_source = staticmethod(hoyo_art.fetch_zzz_art)

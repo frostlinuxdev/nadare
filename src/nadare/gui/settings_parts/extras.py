@@ -113,7 +113,11 @@ class ExtrasMixin:
             QMessageBox.warning(self, "Move to the Flatpak", str(exc))
             return
         QMessageBox.information(self, "Move to the Flatpak", "\n\n".join(notes))
-        QApplication.quit()
+        close = getattr(self.window(), "_close_for_good", None)
+        if close is not None:
+            close()  # a plain quit is refused by a window that closes to the tray
+        else:
+            QApplication.quit()
 
     def _uninstall_nadare(self) -> None:
         plan = app_uninstall.preview()

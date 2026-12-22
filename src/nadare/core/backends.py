@@ -77,6 +77,8 @@ class BackendContext:
     game_page: bool = False
     version_only: bool = False
     published_at: float | None = None
+    #: This launch holds the game's run lock itself: it is not another window's.
+    holds_run_lock: bool = False
 
     def published_version_fresh(self, checked_at: Any) -> bool:
         """Game page, library and timed Play checks use the shorter interval."""
@@ -408,8 +410,8 @@ class GameBackend(ABC):
         """Run the game. Return the process exit code."""
 
     @abstractmethod
-    def stop(self) -> None:
-        """Stop a running game for this profile."""
+    def stop(self) -> bool | None:
+        """Stop this game, returning the result from another window when available."""
 
     def game_pids(self) -> Callable[[], list[int]] | None:
         """A function returning the live pids Stop would treat as this game's (#1654).

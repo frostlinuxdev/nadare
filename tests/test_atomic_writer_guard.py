@@ -31,6 +31,9 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("nadare/core/directdl.py", "fetch_member"): (
         "streams a large archive member into a .part file before verifying and replacing it"
     ),
+    ("nadare/core/directdl.py", "_take_cached_file"): (
+        "copies a large downloaded game file from the cache on another drive"
+    ),
     ("nadare/core/endfield_shim.py", "_atomic_copy"): "copies a large packaged launcher binary",
     ("nadare/core/importmove.py", "_write_journal"): (
         "the first write claims the shared journal path with a hard link before replacing"

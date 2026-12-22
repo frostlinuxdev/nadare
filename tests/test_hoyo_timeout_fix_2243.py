@@ -50,7 +50,7 @@ def _env(tmp_path, kind, runner_name, extra_env=None):
     "kind", ["direct-genshin", "direct-hsr", "direct-zzz", "direct-hi3", "direct-petit-planet"]
 )
 def test_hoyo_games_on_dwproton_get_the_timeout_fix(tmp_path, kind):
-    env, lines = _env(tmp_path, kind, "dwproton-11.0-19")
+    env, lines = _env(tmp_path, kind, "dwproton-11.0-20")
     assert env["WINE_ENABLE_TIMEOUT_FIX"] == "1"
     assert any("WINE_ENABLE_TIMEOUT_FIX" in line for line in lines)
 
@@ -61,13 +61,13 @@ def test_other_runners_do_not_get_it(tmp_path):
 
 
 def test_other_games_do_not_get_it(tmp_path):
-    env, _lines = _env(tmp_path, "direct-wuwa", "dwproton-11.0-19")
+    env, _lines = _env(tmp_path, "direct-wuwa", "dwproton-11.0-20")
     assert "WINE_ENABLE_TIMEOUT_FIX" not in env
 
 
 def test_the_profiles_environment_wins(tmp_path):
     env, _lines = _env(
-        tmp_path, "direct-genshin", "dwproton-11.0-19", {"WINE_ENABLE_TIMEOUT_FIX": "0"}
+        tmp_path, "direct-genshin", "dwproton-11.0-20", {"WINE_ENABLE_TIMEOUT_FIX": "0"}
     )
     assert env["WINE_ENABLE_TIMEOUT_FIX"] == "0"
 

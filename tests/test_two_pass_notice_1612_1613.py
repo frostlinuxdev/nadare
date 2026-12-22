@@ -57,7 +57,9 @@ def test_packs_alone_do_not_claim_a_second_pass(server, tmp_path):  # noqa: F811
     assert not any("second pass" in s.lower() for s in steps), steps
 
 
-def test_nte_page_says_two_passes_and_the_launcher_self_update():
+def test_nte_page_text_is_one_sentence_with_the_size_and_the_launcher_play():
+    # #2580: the page text is one sentence; the install steps still announce the second pass.
     text = NteDirectBackend.page_notice[0]
-    assert "two passes" in text
-    assert "updates itself" in text
+    assert text.count(". ") == 0 and text.endswith(".")
+    assert "GiB" in text
+    assert "launcher" in text and "Play" in text

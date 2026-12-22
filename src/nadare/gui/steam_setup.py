@@ -189,7 +189,7 @@ class SteamSetupDialog(QDialog):
         #: A re-check keeps the last result line; the first look replaces "Checking Steam…".
         self._rechecking = False
         self.rows: dict[str, QFrame] = {}
-        self._signals = _Signals(self)
+        self._signals = _Signals()
         self._signals.done.connect(self._on_done)
         self._signals.planned.connect(self._on_planned)
         self._signals.progress.connect(self._on_progress)

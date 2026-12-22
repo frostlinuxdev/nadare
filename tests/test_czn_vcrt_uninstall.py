@@ -26,11 +26,13 @@ from _czn_test_helpers import (  # noqa: F401  # noqa: F401 - pytest fixtures, f
     make_backend_context,
 )
 from _parts_patch import patch_everywhere
+from runner_layout import make_runner
 
 from nadare.backends.czn import backend as czn_backend
 from nadare.backends.czn.backend import (
     CznBackend,
 )
+from nadare.core import paths, runners
 from nadare.core.backends import BackendError
 from nadare.core.events import Cancelled
 
@@ -366,16 +368,12 @@ class TestRound1AuditFixes:
         # dropped read (0/1) or a duplicated one (3+) fails here.
         assert len(calls) == 2
 
-    def test_installed_runner_prefers_numerically_newest(
-        self, make_backend_context, tmp_path, monkeypatch
-    ):
-        backend = _make_backend(make_backend_context, tmp_path / "prefix")
+    def test_stand_in_runner_is_the_numerically_newest(self, tmp_path, monkeypatch):
         root = tmp_path / "runners"
         for name in ("GE-Proton9-20", "GE-Proton11-7"):
-            (root / name).mkdir(parents=True)
-            (root / name / "proton").write_text("#!/bin/sh\n")
-        monkeypatch.setattr(backend, "_runners_dir", lambda: root)
-        assert backend._installed_runner("ge").name == "GE-Proton11-7"
+            make_runner(root / name)
+        monkeypatch.setattr(paths, "runners_dir", lambda: root)
+        assert runners.fallback_build("ge").name == "GE-Proton11-7"
 
     def test_cancelled_non_launch_stream_does_not_stop_game(
         self, make_backend_context, tmp_path, monkeypatch
@@ -696,9 +694,7 @@ class TestRunnerIntegrity:
         backend = _make_backend(make_backend_context, tmp_path / "prefix")
         backend.ctx.profile["runner"] = "dwproton"
         root = tmp_path / "runners"
-        other = root / "dwproton-11.0-99-x86_64"
-        other.mkdir(parents=True)
-        (other / "proton").write_text("#!/bin/sh\n")
+        other = make_runner(root / "dwproton-11.0-99-x86_64")
         monkeypatch.setattr(czn_backend.paths, "runners_dir", lambda: root)
         return backend, other
 
