@@ -24,6 +24,7 @@ Turn them off in *Settings → Nadare (all games)*: *Check for launcher and game
 | get a Proton, GE or DW runner, or let Nadare set up umu-run | GitHub Releases (`github.com` and its download hosts) | a pinned, checksummed build; also fetched in the background at start when the update check is on. |
 | launch with umu-run for the first time | Valve (`repo.steampowered.com`) | umu-run's download of the Steam Runtime. |
 | need cover art (first view, or `fetch-art`) | the project's curated list, then publisher pages, the Steam store and CDN (`store.steampowered.com`, `steamstatic.com`), SteamGridDB (`steamgriddb.com`, with your own API key) and AniList (`anilist.co`) | the game's title or Steam app id. |
+| start the Flatpak when a new release is out | `flatpak.nadare.app` | a request for one small file that names the newest Flatpak build. |
 | install a missing Flatpak graphics driver | Flathub (`flathub.org`) | the usual Flatpak install requests. |
 | apply an optional translation patch (Azur Promilia: CPDD or torikushiii) | the author's GitHub release page (`github.com`), and `api.nuget.org` for `d3dcompiler_47.dll` when the game has none in its files or cache | the tool, checked against the release's checksums; the DLL is about 2 MB, checked against a pinned size and SHA-256. |
 | run `nadare doctor --tls` | `we-have-a-problem.com` | two test connections a correct certificate store must reject. |

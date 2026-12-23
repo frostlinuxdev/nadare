@@ -330,6 +330,9 @@ class BackendWorker(QThread):
         if self._operation in ("update", "predownload") and self._payload == "automatic":
             with backend.automatic_download():
                 return self._run_operation(backend)
+        if self._operation == "update" and self._payload == "remove_old_files":
+            with backend.removing_old_files():
+                return self._run_operation(backend)
         return self._run_operation(backend)
 
     def _icon_source(self):

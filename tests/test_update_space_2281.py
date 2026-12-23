@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import hashlib
+import threading
+import time
 
 import pytest
 
@@ -70,3 +72,29 @@ def test_a_predownloaded_file_needs_no_new_space(tmp_path):
     root = tmp_path / "game"
     root.mkdir()
     assert dd._loose_space_needed([rf], root, cache, workers=4) == 0
+
+
+def test_a_tight_disk_downloads_fewer_files_at_once(tmp_path, monkeypatch):
+    """Each parallel replacement keeps an old copy: with little room, replace fewer at a time."""
+    files = tuple(_rf(f"f{i}", 10 * MB) for i in range(4))
+    (tmp_path / "data").mkdir()
+    for rf in files:
+        with open(tmp_path / rf.path, "wb") as out:
+            out.truncate(10 * MB - 1)
+    monkeypatch.setattr(dd.download_module, "join_room", lambda *_a: 0)
+    monkeypatch.setattr(diskspace, "free_bytes", lambda _path: 25 * MB)
+    guard, now, most, calls = threading.Lock(), [0], [0], []
+
+    def fake_download(rf, target, **_kwargs):
+        with guard:
+            calls.append(rf.path)
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        time.sleep(0.05)
+        with guard:
+            now[0] -= 1
+
+    monkeypatch.setattr(dd, "_download_remote", fake_download)
+    dd.sync(dd.Plan(game_tag="g", version="2", files=files), tmp_path, workers=4)
+    assert sorted(calls) == [rf.path for rf in files]
+    assert most[0] == 2

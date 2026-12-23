@@ -9,10 +9,13 @@ game file is moved or deleted.
 
 from __future__ import annotations
 
+import queue
 import threading
+import weakref
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -44,11 +47,21 @@ def copy_text(copy: Copy, size: int | None = None) -> str:
     return f"{copy.game_dir}\n{' · '.join(facts)}"
 
 
+def _measure(
+    folders: list[Path], measured: queue.SimpleQueue[tuple[int, int]], closed: threading.Event
+) -> None:
+    """Put ``(row, bytes)`` for each folder, until the dialog is ``closed`` (#1300)."""
+    for row, folder in enumerate(folders):
+        if closed.is_set():
+            return
+        try:
+            measured.put((row, diskspace.tree_bytes(folder)))
+        except OSError:
+            continue
+
+
 class FoundCopiesDialog(QDialog):
     """List the copies best first; the first row starts selected."""
-
-    #: (row, bytes) from the background measurement (#1300).
-    size_measured = pyqtSignal(int, object)  # bytes: a Qt int is 32-bit (5 GiB read as 1 GiB)
 
     def __init__(
         self, title: str, copies: list[Copy], parent: QWidget | None = None
@@ -84,11 +97,22 @@ class FoundCopiesDialog(QDialog):
             self.list.setCurrentRow(0)
         # Sizes are measured off the GUI thread once the dialog exists, never at start-up: a big
         # game is tens of thousands of files (#1300).
-        self.size_measured.connect(self._size_ready)
+        # The thread gets plain data only, never the dialog: emitting on it while it was being
+        # destroyed was a segfault. The dialog's own timer picks the sizes up and dies with it.
+        self._measured: queue.SimpleQueue[tuple[int, int]] = queue.SimpleQueue()
+        closed = threading.Event()
+        weakref.finalize(self, closed.set)
         self._sizes = threading.Thread(
-            target=self._measure, args=(list(self._copies),), name="copy-sizes", daemon=True
+            target=_measure,
+            args=([copy.game_dir for copy in self._copies], self._measured, closed),
+            name="copy-sizes",
+            daemon=True,
         )
+        self._size_timer = QTimer(self)
+        self._size_timer.setInterval(50)
+        self._size_timer.timeout.connect(self._collect_sizes)
         self._sizes.start()
+        self._size_timer.start()
 
         use = QPushButton("Use this folder")
         use.setObjectName("Primary")
@@ -125,16 +149,16 @@ class FoundCopiesDialog(QDialog):
     def _fit_height(self, *, keep_width: bool = False) -> None:
         fit_dialog(self, min_width=620, scroll=self._scroll, keep_width=keep_width)
 
-    def _measure(self, copies: list[Copy]) -> None:
-        for row, copy in enumerate(copies):
+    def _collect_sizes(self) -> None:
+        finished = not self._sizes.is_alive()  # asked first: a size put after this is kept
+        while True:
             try:
-                size = diskspace.tree_bytes(copy.game_dir)
-            except OSError:
-                continue
-            try:
-                self.size_measured.emit(row, size)
-            except RuntimeError:
-                return  # the dialog is gone
+                row, size = self._measured.get_nowait()
+            except queue.Empty:
+                break
+            self._size_ready(row, size)
+        if finished:
+            self._size_timer.stop()
 
     def _size_ready(self, row: int, size: int) -> None:
         if not 0 <= row < len(self._copies):
@@ -144,8 +168,9 @@ class FoundCopiesDialog(QDialog):
             item.setText(copy_text(self._copies[row], size))
 
     def wait_for_sizes(self, timeout: float | None = None) -> None:
-        """For tests: wait until every copy was measured."""
+        """For tests: wait until every copy was measured, and show the sizes."""
         self._sizes.join(timeout)
+        self._collect_sizes()
 
     def chosen(self) -> Copy | None:
         """The selected copy, or None when the list is empty."""

@@ -248,7 +248,7 @@ def reserve_install_space(
         path = Path(folder())
     except Exception:  # noqa: BLE001 - a failed size estimate must not block an install
         return None
-    needed = max(0, size - diskspace.tree_bytes(path))
+    needed = max(0, size - diskspace.written_bytes(backend, path))
     profile = getattr(getattr(backend, "ctx", None), "profile", None)
     prefix_fn = getattr(backend, "prefix", None)
     if isinstance(profile, dict) and pairedstorage.is_paired(profile) and callable(prefix_fn):

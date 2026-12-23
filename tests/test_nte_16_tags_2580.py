@@ -2,10 +2,11 @@
 """NTE 1.6 file lists: the non-voice optional tags are part of the game (#2580).
 
 Up to 1.5 the only optional tags were the four voice packs (``pakchunk101``..``104``), so
-Nadare planned the base list plus the chosen voice tags. 1.6 drops those tags and ships
-two new ones: ``ManageResTag`` (more game paks, and all four voice packs) and ``MoviesTag``
-(story movies). NTE plans list the whole install, so a tag left out of the plan is not
-only never installed: what an older version installed from it is removed.
+Nadare planned the base list plus the chosen voice tags. 1.6 drops those tags and ships two
+new ones: ``ManageResTag`` (more game paks, and all four voice packs) and ``MoviesTag``
+(story movies). The voice packs keep their file names, so the choice is made by name
+(#2857). NTE plans list the whole install, so a tag left out of the plan is not only never
+installed: what an older version installed from it is removed.
 """
 
 from __future__ import annotations
@@ -76,7 +77,53 @@ CHOICES = ["none", (), ("pakchunk103",), ("pakchunk103", "pakchunk102"), "all"]
 @pytest.mark.parametrize("tags", CHOICES)
 def test_the_16_tags_are_planned_whatever_voice_is_chosen(tags):
     planned = paths(nte.plan_from_xml(V16, RES, "1.6.2", tags=tags))
-    assert {BASE, CHUNK6, MOVIE, VOICE_EN, VOICE_ZH} <= planned
+    assert {BASE, CHUNK6, MOVIE} <= planned
+
+
+@pytest.mark.parametrize(
+    ("tags", "voices"),
+    [
+        ("none", set()),
+        ((), set()),
+        (("pakchunk103",), {VOICE_EN}),
+        (("pakchunk101",), {VOICE_ZH}),
+        (("pakchunk103", "pakchunk102"), {VOICE_EN}),
+        ("all", {VOICE_EN, VOICE_ZH}),
+    ],
+)
+def test_a_16_list_follows_the_voice_choice(tags, voices):
+    planned = paths(nte.plan_from_xml(V16, RES, "1.6.2", tags=tags))
+    assert planned & {VOICE_EN, VOICE_ZH} == voices
+
+
+PAKS = "Client/WindowsNoEditor/HT/Content/TagPatchPaks/"
+
+
+def test_every_file_of_a_voice_pack_follows_the_choice():
+    """1.6 splits a language over many files: pakchunk101-, pakchunk101140-, ..._0_P."""
+    english = {f"{PAKS}pakchunk103{n}" for n in ("-Windows.pak", "140-Windows_0_P.utoc")}
+    chinese = {f"{PAKS}pakchunk101{n}" for n in ("-Windows.sig", "145-Windows.ucas")}
+    other = {
+        f"{PAKS}pakchunk10-Windows.pak",
+        f"{PAKS}pakchunk1010-Windows.pak",
+        f"{PAKS}pakchunk105-Windows.pak",
+        "Client/WindowsNoEditor/HT/Content/Paks/pakchunk101-Windows.pak",
+    }
+    body = reslist((BASE,), tag("ManageResTag", *sorted(english | chinese | other)))
+    planned = paths(nte.plan_from_xml(body, RES, "1.6.2", tags=("pakchunk103",)))
+    assert planned == {nte.EXE, BASE} | english | other
+
+
+def test_voice_files_inside_a_package_follow_the_choice():
+    rows = "".join(
+        f'<Entry name="{p}" offset="{i * 100}" size="4" md5="{md5(content(p))}"/>'
+        for i, p in enumerate((CHUNK6, VOICE_EN, VOICE_ZH))
+    )
+    package = f'<Package><Pak filesize="300" md5="{md5(b"pak")}">{rows}</Pak></Package>'
+    body = V16.replace(tag("MoviesTag", MOVIE), package)
+    planned = nte.plan_from_xml(body, RES, "1.6.2", tags=("pakchunk103",))
+    members = {m.path for a in planned.archives for m in a.members}
+    assert members == {CHUNK6, VOICE_EN}
 
 
 def test_the_voice_tags_still_follow_the_choice():
@@ -99,13 +146,23 @@ def test_the_voice_tags_are_the_voice_menus():
     assert nte.VOICE_TAGS == {t for _label, t, _size in nte_voices.LANGUAGES.values()}
 
 
-@pytest.mark.parametrize("choice", ["en+ja", "en", "zh", "all", "none"])
-def test_every_voice_setting_gets_the_whole_16_game(tmp_path, choice):
+@pytest.mark.parametrize(
+    ("choice", "voices"),
+    [
+        ("en+ja", {VOICE_EN}),
+        ("en", {VOICE_EN}),
+        ("zh", {VOICE_ZH}),
+        ("all", {VOICE_EN, VOICE_ZH}),
+        ("none", set()),
+    ],
+)
+def test_every_voice_setting_gets_the_16_game_and_its_voices(tmp_path, choice, voices):
     from nadare.backends.direct import NteDirectBackend
 
     ctx = make_context(tmp_path, "direct-nte", {"nte_voice_packs": choice})
     kwargs = NteDirectBackend(ctx).plan_kwargs()
-    assert {CHUNK6, MOVIE, VOICE_EN} <= paths(nte.plan_from_xml(V16, RES, "1.6.2", **kwargs))
+    planned = paths(nte.plan_from_xml(V16, RES, "1.6.2", **kwargs))
+    assert planned == {nte.EXE, BASE, CHUNK6, MOVIE} | voices
 
 
 def _sync(body: str, version: str, dest, tags) -> None:
@@ -126,8 +183,20 @@ def test_updating_a_15_install_to_16_keeps_the_voices_and_adds_the_new_files(tmp
     _sync(V15, "1.5.12", dest, ("pakchunk103",))
     assert (dest / VOICE_EN).is_file() and not (dest / MOVIE).exists()
     _sync(V16, "1.6.2", dest, ("pakchunk103",))
-    for path in (BASE, VOICE_EN, VOICE_ZH, CHUNK6, MOVIE):
+    for path in (BASE, VOICE_EN, CHUNK6, MOVIE):
         assert (dest / path).read_bytes() == content(path), path
+    assert not (dest / VOICE_ZH).exists()
+
+
+def test_a_16_install_with_every_voice_keeps_the_chosen_ones(tmp_path):
+    """0.1.0b43 fetched all four languages: the next update leaves the chosen ones alone."""
+    dest = tmp_path / "game"
+    _sync(V16, "1.6.2", dest, "all")
+    assert (dest / VOICE_ZH).is_file()
+    _sync(V16, "1.6.3", dest, ("pakchunk103",))
+    for path in (nte.EXE, BASE, VOICE_EN, CHUNK6, MOVIE):
+        assert (dest / path).read_bytes() == content(path), path
+    assert not (dest / VOICE_ZH).exists()
 
 
 # --- an install a pre-fix Nadare updated to 1.6 is offered the missing files ------------------
@@ -191,3 +260,22 @@ def test_the_missing_files_never_block_a_launch(tmp_path, _own_cache, monkeypatc
     monkeypatch.setattr(backend, "check_update", lambda *a, **k: None)
     assert backend.status().data["update_available"] is True
     assert launchnotice._direct_update_needed(backend, "nte") is None
+
+
+def test_an_update_leaves_voices_the_player_never_deselected(tmp_path):
+    """The default keeps a pack that is there (#2857); one picked language removes it."""
+    from nadare.backends.direct import NteDirectBackend
+
+    dest = tmp_path / "nte"
+    _sync(V16, "1.6.2", dest, "all")
+    values = {"install_dir": str(dest), "nte_voice_packs": "en+ja"}
+    ctx = make_context(tmp_path, "direct-nte", values)
+    backend = NteDirectBackend(ctx)
+    backend._write_version_file("1.6.2", "nte")
+    _sync(V16, "1.6.4", dest, backend.plan_kwargs()["tags"])
+    assert (dest / VOICE_ZH).read_bytes() == content(VOICE_ZH)
+    assert (dest / VOICE_EN).is_file()
+    ctx.profile["nte_voice_packs"] = "en"
+    _sync(V16, "1.6.5", dest, backend.plan_kwargs()["tags"])
+    assert not (dest / VOICE_ZH).exists()
+    assert (dest / VOICE_EN).is_file()

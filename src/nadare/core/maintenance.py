@@ -240,7 +240,7 @@ def html_text(raw: Any) -> str:
 _CZN_DATE = r"(?P<{p}m>\d{{1,2}})/(?P<{p}d>\d{{1,2}})\s*(?:\([A-Za-z]{{3}}\))?\s*"
 _CZN_SPAN = re.compile(
     _CZN_DATE.format(p="a")
-    + r"(?P<start>\d{1,2}:\d{2})\s*~\s*(?:"
+    + r"(?P<start>\d{1,2}:\d{2})\s*[~\-\u2013\u2014]\s*(?:"
     + _CZN_DATE.format(p="b")
     + r")?(?P<end>\d{1,2}:\d{2})(?P<moved>(?:\s+\d{1,2}:\d{2})*)\s*"
     + _ZONE
@@ -252,6 +252,8 @@ def parse_czn(title: str, summary: str, posted_ms: int) -> Maintenance | None:
 
     The schedule line reads ``12/02 (Wed) 01:00 ~ 05:00 UTC``. An edited end is
     written after the struck one (``11:30 ~ 12:00 11:40 UTC``): the last time wins.
+    The times are joined by ``~`` or a dash. The notice is posted hours ahead, so one
+    without a readable start counts for nothing unless it is done (#2828).
     """
     if not title.lower().startswith("[maintenance]"):
         return None
@@ -270,6 +272,8 @@ def parse_czn(title: str, summary: str, posted_ms: int) -> Maintenance | None:
             _ms(year, month, day, m.group("start"), zone),
             _ms(end_year, end_month, end_day, end_hhmm, zone),
         )
+    if span is None and not done:
+        return None  # "live since the publish time" would hide a refused login
     return _window("czn", title, posted_ms, span, done)
 
 

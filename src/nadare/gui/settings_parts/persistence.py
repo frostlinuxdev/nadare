@@ -336,7 +336,7 @@ class PersistenceMixin:
         if self._refuse_broken_values(backend, runner_text, index):
             return
 
-        old_quality = self._option_value(data, "wuwa_quality")
+        old_tier = self._current_quality(config, self._profile)
         warnings: list[str] = []
         install_dir_option = any(
             option.key == "install_dir" for option in self._backend_options(backend)
@@ -377,7 +377,9 @@ class PersistenceMixin:
                             continue
                         if graphicsapi.removed_note(data["backend"], existing):
                             value = None
-                    if self._is_default_option_value(option, value, default) and not (
+                    if option.key in getattr(option_backend, "always_saved_options", ()):
+                        self._store(data, option.key, value)
+                    elif self._is_default_option_value(option, value, default) and not (
                         existing not in (None, "", {}, [])
                         and existing != default
                     ):
@@ -419,11 +421,9 @@ class PersistenceMixin:
         self._pending_art = {}
         i18n.set_language(config.data["language"])
         self.note.setText(f"Saved to {config.path}")
-        from ...core.sources import wuwa
-
-        new_quality = self._option_value(data, "wuwa_quality")
-        old_tier = wuwa.quality_of(old_quality)
-        new_tier = wuwa.quality_of(new_quality)
+        new_tier = self._current_quality(config, self._profile)
+        if not old_tier or not new_tier:
+            old_tier = new_tier  # not a game with a quality Nadare downloads
         quality_note = ""
         if old_tier != new_tier and self._tier_complete(config, self._profile, new_tier):
             # Back to a tier that is already installed (e.g. undoing #1332's stray SD): nothing
@@ -460,7 +460,7 @@ class PersistenceMixin:
             self.notice.emit(self._profile, quality_note)
 
     def _ask_download_now(self, tier: str) -> bool:
-        """Ask whether to download a newly chosen WuWa quality now; ``False`` is "Later"."""
+        """Ask whether to download a newly chosen quality now; ``False`` is "Later"."""
         answer = QMessageBox.question(
             self.window(),
             "Download the new quality?",
@@ -473,13 +473,24 @@ class PersistenceMixin:
         return answer == QMessageBox.StandardButton.Yes
 
     @staticmethod
+    def _current_quality(config: Any, profile: str) -> str:
+        """The quality or edition ``profile`` is set to; ``""`` for a game without one."""
+        try:
+            from ...core.backends import create as create_backend
+
+            current = getattr(create_backend(profile, config), "current_quality", None)
+            return str(current()) if callable(current) else ""
+        except Exception:  # noqa: BLE001 - a game that cannot be read has nothing to ask about
+            return ""
+
+    @staticmethod
     def _tier_complete(config: Any, profile: str, tier: str) -> bool:
-        """Whether WuWa's ``tier`` is already fully installed for ``profile`` (False if unsure)."""
+        """Whether ``tier`` is already fully installed for ``profile`` (False if unsure)."""
         try:
             from ...core.backends import create as create_backend
 
             backend = create_backend(profile, config)
-            complete = getattr(backend, "_complete_tiers", None)
-            return bool(callable(complete) and tier in complete())
+            complete = getattr(backend, "quality_complete", None)
+            return bool(callable(complete) and complete(tier))
         except Exception:  # noqa: BLE001 - when unsure, ask as before
             return False

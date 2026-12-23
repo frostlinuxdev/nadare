@@ -56,7 +56,7 @@ def test_an_install_from_before_the_packs_shows_an_update(tmp_path):
     status = backend.status()
     assert status.data["update_available"] is True
     assert status.data["pending_voice_packs"] is True
-    assert status.data["latest_version"] == "English and Japanese voice packs (about 3.7 GiB)"
+    assert status.data["latest_version"] == "English and Japanese voice packs (about 4.1 GiB)"
     assert primary_operation(status) == "update"
 
 
@@ -102,7 +102,7 @@ def test_an_english_install_is_offered_only_the_japanese_pack(tmp_path):
     _install(backend, recorded="en")
     status = backend.status()
     assert status.data["update_available"] is True
-    assert status.data["latest_version"] == "Japanese voice pack (about 1.8 GiB)"
+    assert status.data["latest_version"] == "Japanese voice pack (about 2 GiB)"
 
 
 @pytest.mark.parametrize("chosen", ["en", "ja", "none"])
@@ -112,15 +112,20 @@ def test_both_packs_cover_either_single_language(tmp_path, chosen):
     assert backend.status().data["update_available"] is False
 
 
-def test_the_install_dialog_asks_for_the_language():
-    from nadare.core import backends as core_backends
-
-    option, sizes = core_backends.install_choice("direct-nte")
-    assert option.key == "nte_voice_packs" and option.default == "en+ja"
+def test_the_settings_ask_for_the_language():
+    option = next(o for o in NteDirectBackend.options if o.key == "nte_voice_packs")
+    assert option.default == "en+ja"
     values = [value for _label, value in option.choices]
     assert values[0] == "en+ja" and {"en", "ja", "zh", "ko", "all", "none"} <= set(values)
     assert ("English and Japanese", "en+ja") in option.choices
-    assert sizes["none"] < sizes["en"] < sizes["en+ja"] < sizes["all"]
+
+
+def test_the_install_dialog_asks_for_the_edition():
+    from nadare.core import backends as core_backends
+
+    option, sizes = core_backends.install_choice("direct-nte")
+    assert option.key == "nte_edition" and option.default == "uhd"
+    assert 0 < sizes["hd"] < sizes["uhd"]
 
 
 def test_a_real_version_update_keeps_its_own_label(tmp_path):

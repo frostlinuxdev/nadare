@@ -1237,6 +1237,20 @@ def _retired_running_problem(profile: dict, name: str) -> str | None:
     return None
 
 
+def _goes_with_prefix(config, name: str, trees: list[RemovableTree]) -> bool:
+    """Whether the game has no folder of its own on record and sits in a prefix in ``trees``."""
+    if _setting(config.profiles.get(name, {}), "install_dir"):
+        return False
+    try:
+        install = backends.create(name, config).install_dir().resolve()
+    except Exception:  # noqa: BLE001 - no such folder, or it cannot be told: report it
+        return False
+    return any(
+        tree.key in ("prefix", "wineprefix") and install.is_relative_to(tree.path)
+        for tree in trees
+    )
+
+
 def _remove_locked(
     config,
     name: str,
@@ -1283,6 +1297,8 @@ def _remove_locked(
             if removed is not None:
                 done.append(removed)  # a killed Remove already deleted this owned tree
                 continue
+            if key == "install_dir" and _goes_with_prefix(config, name, trees):
+                continue  # the game's folder is inside a prefix that is deleted anyway
             missing.append(key)
         labels = {
             "install_dir": "install folder",

@@ -3,9 +3,10 @@
 """NTE's voice language (#2373).
 
 Kept out of :mod:`nadare.backends.direct_games` so that file stays under its size limit.
-Each voice language is one optional tag in the game's file list, about 2 GB. The packs belong
-to the same game version, so a finished sync records the choice in the version file; an
-install whose record lacks the chosen pack shows as an update.
+Each voice language is one numbered pack in the game's file list, about 2 GB: an optional tag up
+to 1.5, only the file names from 1.6 on (#2857). The packs belong to the same game version, so a
+finished sync records the choice in the version file; an install whose record lacks the chosen
+pack shows as an update.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from typing import Any
 
 from ..core import diskspace
 from ..core.backends import Option, Status
+from ..core.sources import nte
 from .wine import profile_setting
 
 OPTION_KEY = "nte_voice_packs"
@@ -25,13 +27,13 @@ FULL_GAME_KEY = "nte_full_game"
 FULL_GAME_SINCE = (1, 6)
 DEFAULT = "en+ja"
 
-#: value -> (label, tag in the file list, bytes). The file list names no language: the tags
+#: value -> (label, pack in the file list, bytes in 1.6). The list names no language: the packs
 #: follow the game's own voice menu order (Chinese, Japanese, English, Korean).
 LANGUAGES: dict[str, tuple[str, str, int]] = {
-    "en": ("English", "pakchunk103", 2_036_916_728),
-    "ja": ("Japanese", "pakchunk102", 1_911_860_029),
-    "zh": ("Chinese", "pakchunk101", 1_988_285_933),
-    "ko": ("Korean", "pakchunk104", 2_225_312_503),
+    "en": ("English", "pakchunk103", 2_291_996_758),
+    "ja": ("Japanese", "pakchunk102", 2_099_316_813),
+    "zh": ("Chinese", "pakchunk101", 2_231_273_115),
+    "ko": ("Korean", "pakchunk104", 2_507_132_116),
 }
 ALL_BYTES = sum(size for _label, _tag, size in LANGUAGES.values())
 #: Choices of more than one pack: value -> (label, languages). The default is the two most
@@ -45,7 +47,8 @@ VOICE_OPTION = Option(
     "Voice language",
     "choice",
     "The voice pack Nadare downloads, about 2 GB each. Pick the same language in the "
-    "game's settings. Another choice is downloaded at the next Update.",
+    "game's settings. Another choice is downloaded at the next Update. Choosing one language "
+    "removes the other packs; English and Japanese keeps packs you already had.",
     default=DEFAULT,
     choices=tuple((label, value) for value, (label, _langs) in BUNDLES.items())
     + tuple((label, value) for value, (label, _tag, _size) in LANGUAGES.items())
@@ -78,11 +81,6 @@ def _packs_name(langs: frozenset[str]) -> str:
     return f"{', '.join(names[:-1])} and {names[-1]} voice packs"
 
 
-def install_sizes(game_bytes: int) -> dict[str, int]:
-    """Each choice's whole download, for the install dialog."""
-    return {value: game_bytes + pack_bytes(value) for _label, value in VOICE_OPTION.choices}
-
-
 def _version_tuple(version: object) -> tuple[int, ...]:
     """``"1.6.2"`` as ``(1, 6, 2)``; anything else as ``()``, which is older than any version."""
     try:
@@ -99,20 +97,33 @@ def _missing(recorded: object, chosen: str) -> frozenset[str]:
 class NteVoicesMixin:
     """Passes the voice choice to the plan and offers a missing pack as an update."""
 
-    install_choice = OPTION_KEY
-
     def _voice_packs(self) -> str:
         saved = str(profile_setting(self.ctx.profile, OPTION_KEY, DEFAULT) or "")  # type: ignore[attr-defined]
         saved = saved.strip().lower()
         known = saved in LANGUAGES or saved in BUNDLES or saved in ("all", "none")
         return saved if known else DEFAULT
 
+    def _kept_packs(self) -> frozenset[str]:
+        """Languages on disk that the player never picked, so never chose to drop either.
+
+        1.6 first came with all four, and Settings saves the default with any other option: the
+        default in the config is no request to delete packs (#2857). A language the last sync
+        recorded as chosen is one the player has now deselected.
+        """
+        there = nte.voice_tags_in(self._edition_root())  # type: ignore[attr-defined]
+        record = self._read_version_file() or {}  # type: ignore[attr-defined]
+        on_disk = frozenset(lang for lang, (_l, tag, _s) in LANGUAGES.items() if tag in there)
+        return on_disk - languages_of(record.get(OPTION_KEY))
+
     def plan_kwargs(self) -> dict[str, Any]:
         chosen = self._voice_packs()
         if chosen in ("all", "none"):
             return {"tags": chosen}
         if chosen in BUNDLES:
-            return {"tags": tuple(LANGUAGES[lang][1] for lang in BUNDLES[chosen][1])}
+            langs = BUNDLES[chosen][1]
+            kept = self._kept_packs() if chosen == DEFAULT else frozenset()
+            langs += tuple(lang for lang in LANGUAGES if lang in kept and lang not in langs)
+            return {"tags": tuple(LANGUAGES[lang][1] for lang in langs)}
         return {"tags": (LANGUAGES[chosen][1],)}
 
     def _version_record_extra(self, manifest: Any) -> dict[str, Any]:

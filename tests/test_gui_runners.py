@@ -295,6 +295,7 @@ def test_download_quietly_deletes_unused_runner(downloaded_pin, tmp_path, qapp, 
 
     old, pin, data = downloaded_pin
     window = _window(tmp_path)
+    window.config.save()  # without its file the list of games counts as lost (#2832)
     asked = []
     monkeypatch.setattr(
         "nadare.gui.main_window.QMessageBox.question", lambda *a, **k: asked.append(True)

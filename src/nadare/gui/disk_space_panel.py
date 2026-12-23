@@ -371,12 +371,14 @@ class DiskSpacePanel(QWidget):
         roots = libraries.library_roots(config)
         threading.Thread(
             target=self._measure,
-            args=(self._generation, profiles, roots),
+            args=(self._generation, profiles, roots, config.path),
             name="disk-space-card",
             daemon=True,
         ).start()
 
-    def _measure(self, generation: int, profiles: dict, roots: list[Path]) -> None:
+    def _measure(
+        self, generation: int, profiles: dict, roots: list[Path], config_file: Path
+    ) -> None:
         try:
             pairs: object = [
                 (path, runners.runner_size(path)) for path in runners.unused_old_runners(profiles)
@@ -389,6 +391,12 @@ class DiskSpacePanel(QWidget):
         except Exception:  # noqa: BLE001
             log.debug("could not list the folders of removed games", exc_info=True)
             folders = None
+        # After lost settings the games are missing here, not removed (#2832). A first start has
+        # no settings file either: with nothing to offer there is nothing to explain.
+        lost = profilefolders.recovered_copy(config_file) if pairs or folders else None
+        if lost is not None:
+            text = self._lost_text(lost, config_file.name)
+            pairs, folders = (text if found else found for found in (pairs, folders))
         try:
             runtime_folders = umu.runtime_storage()
         except Exception:  # noqa: BLE001 - Settings must stay usable
@@ -409,6 +417,20 @@ class DiskSpacePanel(QWidget):
         except RuntimeError:
             pass  # the page closed meanwhile
 
+    @staticmethod
+    def _lost_text(file: str, settings: str) -> str:
+        """Why nothing is offered: ``file`` is what :func:`profilefolders.recovered_copy` named."""
+        if file == settings:
+            return (
+                f"not checked, because the settings file {file} is missing or cannot be read. "
+                "Nadare does not know which games you have."
+            )
+        return (
+            "not checked, because the settings were recovered. "
+            f"Your games may still be in {file}. Once they are back in Nadare, move that "
+            "file to another folder and start Nadare again."
+        )
+
     def _on_measured(
         self, generation: int, pairs: object, folders: object, report: object
     ) -> None:
@@ -423,6 +445,9 @@ class DiskSpacePanel(QWidget):
                 )
             else:
                 self.runners_label.setText("Unused runners · 0 B")
+        elif isinstance(pairs, str):
+            self.runners_found = []
+            self.runners_label.setText(f"Unused runners: {pairs}")
         else:
             self.runners_found = []
             self.runners_label.setText("Unused runners: could not check (see the log).")
@@ -436,6 +461,9 @@ class DiskSpacePanel(QWidget):
             else:
                 self.folders_label.setText("Folders of removed games · 0 B")
             self.review_button.setEnabled(bool(folders))
+        elif isinstance(folders, str):
+            self.folders_found = []
+            self.folders_label.setText(f"Folders of removed games: {folders}")
         else:
             self.folders_found = []
             self.folders_label.setText(
@@ -963,7 +991,10 @@ class ProfileFoldersDialog(QDialog):
         kept: list[Path] = []
         freed = 0
         for folder in items:
-            if profilefolders.remove(folder.path, profiles, roots):
+            # Checked again for each folder: the settings can get lost meanwhile.
+            if profilefolders.recovered_copy(self._config.path) is None and profilefolders.remove(
+                folder.path, profiles, roots
+            ):
                 deleted.append(folder.path)
                 freed += folder.size
             else:

@@ -411,7 +411,44 @@ def test_wuwa_sheet_download_is_the_chosen_quality_not_the_generic_hint(
     text = _text(dialogs[0])
     assert f"Download: about {human_size(chosen)}." in text
     assert "Keep about" not in text  # the chosen quality is both the download and the peak
+    assert dialogs[0].choice_value == "uhd"  # the saved quality, not the option's default
     assert starts == [("wuwa", "install")]
+
+
+def _kept(win, monkeypatch, kept: int) -> None:
+    status = SimpleNamespace(state="not_installed", data={"kept_bytes": kept})
+    monkeypatch.setattr(win, "_snapshot", lambda profile: {"status": status})
+
+
+def test_a_game_with_missing_files_asks_for_the_rest_not_the_whole_game(
+    sheet, monkeypatch, tmp_path
+):
+    """The page said 28 GiB is still here and the sheet still asked for all 80 (#2580)."""
+    win, cfg, dialogs, starts, _ = sheet
+    _kept(win, monkeypatch, 28 << 30)
+    monkeypatch.setattr(backends, "download_size_hint", lambda kind: 80 << 30)
+    monkeypatch.setattr(diskspace, "install_space", lambda backend: (80 << 30, tmp_path))
+    win._current_profile = "plain"
+    win._on_game_action("install")
+    text = _text(dialogs[0])
+    assert "Download: about 52 GiB; 28 GiB is already here." in text
+    assert "in Settings" not in text  # a game without a choice names none
+    assert "80 GiB" not in text
+    assert "Keep about" not in text
+    assert starts == [("plain", "install")]
+
+
+def test_kept_files_as_big_as_the_game_do_not_promise_a_size(sheet, monkeypatch, tmp_path):
+    """Kept files can be old or damaged, so nothing left to count is not "no download"."""
+    win, cfg, dialogs, starts, _ = sheet
+    _kept(win, monkeypatch, 90 << 30)
+    monkeypatch.setattr(backends, "download_size_hint", lambda kind: 80 << 30)
+    monkeypatch.setattr(diskspace, "install_space", lambda backend: (80 << 30, tmp_path))
+    win._current_profile = "plain"
+    win._on_game_action("install")
+    text = _text(dialogs[0])
+    assert "Download: only the missing or damaged files; 90 GiB is already here." in text
+    assert "Keep about" not in text
 
 
 _REAL_INSTALL_SPACE = diskspace.install_space
@@ -438,3 +475,114 @@ def test_the_keep_free_figure_is_the_one_the_space_check_needs(sheet, monkeypatc
     assert need and keep, text
     assert keep.group(1) == need.group(1)
     assert starts == []
+
+
+NTE_UHD, NTE_HD = 80 << 30, 66 << 30
+
+
+@pytest.fixture
+def nte_sheet(sheet, monkeypatch, tmp_path):
+    """The game page's install window for NTE; ``pick`` is chosen before it is answered."""
+    from nadare.backends.direct import NteDirectBackend
+
+    win, cfg, dialogs, starts, answer = sheet
+    monkeypatch.setattr(
+        NteDirectBackend, "install_choice_sizes", {"uhd": NTE_UHD, "hd": NTE_HD}
+    )
+    root = tmp_path / "nte"
+    cfg.add_profile("nte", backend="direct-nte", title="NTE", install_dir=str(root))
+    monkeypatch.setattr(diskspace, "install_space", _REAL_INSTALL_SPACE)
+    shown = []
+
+    def execute(dialog):
+        dialogs.append(dialog)
+        shown.append((_text(dialog), dialog.install_button.isEnabled()))
+        for value in run.picks:
+            dialog.choice_combo.setCurrentIndex(dialog.choice_combo.findData(value))
+            shown.append((_text(dialog), dialog.install_button.isEnabled()))
+        return QDialog.DialogCode.Accepted if answer[0] else QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(QuickInstallDialog, "exec", execute)
+
+    def run(*picks):
+        run.picks = picks
+        win._current_profile = "nte"
+        win._on_game_action("install")
+        return shown
+
+    run.root, run.cfg, run.starts, run.answer = root, cfg, starts, answer
+    run.dialogs, run.win = dialogs, win
+    return run
+
+
+def test_the_game_page_asks_for_the_edition(nte_sheet):
+    """#2829: UHD or HD is picked in the window itself, not in Settings first."""
+    shown = nte_sheet("hd")
+    combo = nte_sheet.dialogs[0].choice_combo
+    assert [combo.itemData(i) for i in range(combo.count())] == ["uhd", "hd"]
+    assert "Download: about 80 GiB." in shown[0][0]
+    assert "Download: about 66 GiB." in shown[1][0]
+    assert "change it in Settings" not in shown[0][0]
+    assert nte_sheet.cfg.profile("nte")["nte_edition"] == "hd"
+    assert nte_sheet.starts == [("nte", "install")]
+
+
+def test_the_picked_edition_is_on_disk_before_the_install_starts(nte_sheet):
+    nte_sheet("hd")
+    assert Config.load(nte_sheet.cfg.path).profile("nte")["nte_edition"] == "hd"
+
+
+def test_cancel_leaves_the_edition_alone(nte_sheet):
+    nte_sheet.answer[0] = False
+    nte_sheet("hd")
+    assert not nte_sheet.cfg.profile("nte").get("nte_edition")
+    assert nte_sheet.starts == []
+
+
+def test_the_window_starts_on_the_saved_edition(nte_sheet):
+    nte_sheet.cfg.profile("nte")["nte_edition"] = "HD"  # read as the backend reads it
+    shown = nte_sheet()
+    assert nte_sheet.dialogs[0].choice_value == "hd"
+    assert "Download: about 66 GiB." in shown[0][0]
+    assert nte_sheet.cfg.profile("nte")["nte_edition"] == "HD"  # nothing picked, nothing saved
+
+
+def test_files_already_here_count_for_their_own_edition_only(nte_sheet, monkeypatch):
+    """Files of a broken UHD install are no part of the HD download, nor of its space."""
+    client = nte_sheet.root / "Client"
+    client.mkdir(parents=True)
+    (client / "a.pak").write_bytes(b"x")
+    real = diskspace.tree_bytes
+
+    def tree(path, **kw):
+        found = real(path, **kw)
+        return found * (28 << 30) if found else 0
+
+    monkeypatch.setattr(diskspace, "tree_bytes", tree)
+    monkeypatch.setattr(diskspace, "free_bytes", lambda path: 60 << 30)
+    _kept(nte_sheet.win, monkeypatch, 28 << 30)
+    shown = nte_sheet("hd", "uhd")
+    assert "about 52 GiB; 28 GiB is already here." in shown[0][0] and shown[0][1]
+    assert "Download: about 66 GiB." in shown[1][0] and "already here" not in shown[1][0]
+    assert "60 GiB free" in shown[1][0] and not shown[1][1]  # 66 do not fit in 60
+    assert "about 52 GiB; 28 GiB is already here." in shown[2][0] and shown[2][1]
+    assert nte_sheet.starts == [("nte", "install")]
+
+
+def test_an_edition_that_cannot_be_saved_starts_nothing(nte_sheet, monkeypatch):
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+
+    def refuse(self):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(Config, "save", refuse)
+    nte_sheet("hd")
+    assert nte_sheet.starts == [] and len(warned) == 1
+    assert not nte_sheet.cfg.profile("nte").get("nte_edition")
+
+
+def test_the_edition_text_says_where_to_switch():
+    from nadare.backends.nte_edition import OPTION
+
+    assert "Switch between them in Nadare, not in the game's launcher" in OPTION.help

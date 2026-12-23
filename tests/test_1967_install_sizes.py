@@ -13,7 +13,7 @@ from pathlib import Path
 
 from _backend_helpers import make_context
 
-from nadare.backends import direct, direct_games, direct_tof, nte_voices
+from nadare.backends import direct, direct_games, direct_tof
 from nadare.core import directdl as dd
 from nadare.core import diskspace
 from nadare.core.sources import bd2, hoyo
@@ -111,12 +111,12 @@ def test_the_hints_are_the_publishers_current_numbers():
     assert direct.BrownDust2Backend.install_size_hint == int(0.86 * GB)
 
 
-def test_ntes_figure_counts_the_voices_a_normal_install_downloads():
-    """#2699: the store and the confirm window left the two default packs out."""
+def test_ntes_figure_is_the_default_editions_download():
+    """#2699, #2829: either edition is counted with the default voices."""
     nte = direct_games.NteDirectBackend
 
-    assert nte.install_size_hint == nte.install_choice_sizes[nte_voices.DEFAULT]
-    assert nte.install_choice_sizes["none"] == int(86.3 * GB)
+    assert nte.install_size_hint == nte.install_choice_sizes["uhd"] == int(81.3 * GB)
+    assert nte.install_choice_sizes["hd"] == int(69.1 * GB)
 
 
 def test_the_wuwa_quality_text_names_the_sizes_the_option_holds():

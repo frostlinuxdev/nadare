@@ -119,24 +119,29 @@ def test_news_load_stops_promptly_when_cancelled(monkeypatch):
 
 # ---- F-03: the whole news image pass shares one deadline --------------------
 def test_news_load_honours_the_overall_deadline(monkeypatch):
-    # Images take far longer than the deadline; the deadline leaves room for the (instant)
-    # article fetch to be scheduled on a loaded CI runner (0.15 s was not, CI 3.12 12-17).
+    # The images outlast every bound here. The deadline leaves a loaded CI runner time to
+    # schedule the (instant) article fetch: 0.15 s and 0.5 s were both too short there.
+    done = threading.Event()
+
     def slow_image(url, slug, kind, hosts, *, timeout=3, cancel=None):
-        time.sleep(1.5)
+        done.wait(30)
         return None
 
     monkeypatch.setattr(news, "_download_image", slow_image)
     before = time.monotonic()
-    result = news.load(
-        lambda: NewsResult(items=_items()),
-        key="deadline",
-        hosts=("cdn.example",),
-        slug="deadline",
-        ttl=0,
-        deadline=0.5,
-    )
-    elapsed = time.monotonic() - before
-    assert elapsed < 1.2, f"news load overran its deadline by {elapsed:.2f}s"
+    try:
+        result = news.load(
+            lambda: NewsResult(items=_items()),
+            key="deadline",
+            hosts=("cdn.example",),
+            slug="deadline",
+            ttl=0,
+            deadline=3,
+        )
+        elapsed = time.monotonic() - before
+    finally:
+        done.set()
+    assert elapsed < 15, f"news load overran its deadline by {elapsed - 3:.2f}s"
     assert result.available
 
 
@@ -227,6 +232,7 @@ def test_main_window_checks_runner_usage_off_the_gui_thread(tmp_path, qapp, monk
     _make_runner(paths_runners_dir(), "dwproton-11.0-15-x86_64")
     config = Config.load(tmp_path / "config.json")
     config.add_profile("czn", backend="stove-czn", title="CZN")
+    config.save()  # without its file the list of games counts as lost (#2832)
     monkeypatch.setattr(
         workers.BackendController, "start", lambda self, profile, operation, payload=None: True
     )

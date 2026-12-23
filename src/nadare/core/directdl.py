@@ -5261,6 +5261,11 @@ def _sync(
         # The whole update, not only each file: a large patch must not stop halfway on a full
         # disk (#2281). Packs are checked by their own phase (_pack_space_needed).
         needed = _loose_space_needed(missing_files, root, chunk_cache, workers=max_workers)
+        # Each parallel replacement keeps its old copy: with little room, do fewer at once.
+        free = diskspace.free_bytes(root)
+        while max_workers > 1 and free < diskspace.free_needed(needed):
+            max_workers -= 1
+            needed = _loose_space_needed(missing_files, root, chunk_cache, workers=max_workers)
         diskspace.check_space(root, needed)
         # Only files that do not exist yet need a file entry; a changed one is renamed over.
         diskspace.check_files(

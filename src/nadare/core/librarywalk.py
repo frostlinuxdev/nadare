@@ -70,9 +70,19 @@ def _healthy_prefix(drive: Path) -> bool:
     )
 
 
-def _guess(
-    spec: GameSpec, folder: Path, drive: Path | None, bases: list[Path]
-) -> Candidate:
+def _nadare_hd(folder: Path) -> bool:
+    """Nadare's own NTE HD download, before the launcher was ever opened (#2829)."""
+    record = gameversion.read_version_record(folder)
+    return record is not None and record.get("game_tag") == "nte-hd"
+
+
+def _guess(spec: GameSpec, folder: Path, drive: Path | None, bases: list[Path]) -> Candidate:
+    if (
+        spec.kind == "direct-nte"
+        and folder.name in ("fhd", "hd")
+        and ((folder.parent / "NTEGlobal").is_dir() or _nadare_hd(folder))
+    ):
+        folder = folder.parent  # one edition of the game: the game is all of it
     game_dir = install = folder
     prefix = drive.parent if drive is not None and _healthy_prefix(drive) else None
     # Preserve the original Nadare layout when the executable lives below install/.
@@ -83,9 +93,10 @@ def _guess(
         if len(parts) >= 2 and parts[1] == "install":
             game_dir = base / parts[0]
             install = game_dir / "install"
-            if libraries._unlinked(game_dir, Path("prefix/drive_c")) and (
-                game_dir / "prefix/drive_c"
-            ).is_dir():
+            if (
+                libraries._unlinked(game_dir, Path("prefix/drive_c"))
+                and (game_dir / "prefix/drive_c").is_dir()
+            ):
                 prefix = game_dir / "prefix"
             break
     return Candidate(game_dir, spec.kind, spec.title or spec.kind, install, prefix, ())
@@ -93,7 +104,8 @@ def _guess(
 
 def find(config, root: Path, specs: Iterable[GameSpec]) -> list[Candidate]:
     usable = [
-        spec for spec in specs
+        spec
+        for spec in specs
         if spec.kind not in HELD_BACK_KINDS and libraries._catalog_kind(spec.kind) and spec.exes
     ]
     used = libraries._used_folders(config.profiles)

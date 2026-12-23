@@ -255,3 +255,39 @@ def test_installer_compares_the_normalized_checksum(tmp_path, monkeypatch):
     cache = tmp_path / "setup.exe"
     assert nl._fetch_installer(cache, _dl([])) == cache
     assert nl._fetch_installer(cache, lambda *a: pytest.fail("downloaded again")) == cache
+
+
+def test_a_replaced_launcher_keeps_the_players_settings_and_records(tmp_path):
+    """#2863: ``UserData`` holds the picked edition and what the launcher knows of the game."""
+    source = tmp_path / "payload"
+    (source / "UserData").mkdir(parents=True)
+    (source / "NTEGlobalLauncher.exe").write_bytes(b"new launcher")
+    (source / "UserData" / "default.ini").write_bytes(b"from the installer")
+    dest = tmp_path / "install" / "NTEGlobal"
+    (dest / "UserData" / "Config").mkdir(parents=True)
+    (dest / "UserData" / "Config" / "Config.ini").write_bytes(b"[MulClient]\nCategory=hd\n")
+    (dest / "left-over.dll").write_bytes(b"old")
+
+    nl._stage_tree(source, dest)
+
+    assert (dest / "NTEGlobalLauncher.exe").read_bytes() == b"new launcher"
+    assert not (dest / "left-over.dll").exists()
+    kept = dest / "UserData" / "Config" / "Config.ini"
+    assert kept.read_bytes() == b"[MulClient]\nCategory=hd\n"
+    assert not (dest / "UserData" / "default.ini").exists()
+    assert sorted(p.name for p in dest.parent.iterdir()) == ["NTEGlobal"]
+
+
+def test_a_linked_user_data_folder_is_kept_as_a_link(tmp_path):
+    source = tmp_path / "payload"
+    source.mkdir()
+    (source / "NTEGlobalLauncher.exe").write_bytes(b"new launcher")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    dest = tmp_path / "install" / "NTEGlobal"
+    dest.mkdir(parents=True)
+    (dest / "UserData").symlink_to(elsewhere)
+
+    nl._stage_tree(source, dest)
+
+    assert (dest / "UserData").is_symlink() and elsewhere.is_dir()

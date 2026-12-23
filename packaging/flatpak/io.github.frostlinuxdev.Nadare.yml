@@ -68,7 +68,7 @@ finish-args:
   # Gamescope runs on the host.
   - --talk-name=org.freedesktop.Flatpak
   - --env=NADARE_FLATPAK=1
-  # Flatpak itself owns updates: never send the user to a manual download.
+  # Flatpak itself owns updates: Nadare only says when one is ready (core/flatpakupdate.py).
   - --env=NADARE_MANAGED_UPDATES=1
 
 modules:

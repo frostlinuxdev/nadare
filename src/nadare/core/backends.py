@@ -48,6 +48,11 @@ class BackendError(Exception):
         self.code = code
 
 
+#: In the message of an update that would fit once the old game files are gone: the window then
+#: asks, and starts the update again with :meth:`GameBackend.removing_old_files`.
+REMOVE_OLD_FIRST = "let Nadare remove the old game files first"
+
+
 class BackendNotInstalled(BackendError):
     """Game files are absent; recovery is Install regardless of the message."""
 
@@ -404,6 +409,13 @@ class GameBackend(ABC):
     def automatic_download(self) -> AbstractContextManager[None]:
         """Allow unattended updates and predownloads only on backends that guard them."""
         raise Cancelled()
+
+    def removing_old_files(self) -> AbstractContextManager[None]:
+        """Let the update inside delete the old game files first when both do not fit.
+
+        Only after the player agreed: the old version is gone before the new one is there.
+        """
+        raise BackendUnsupported(f"{self.display_name}: the old files stay during an update")
 
     @abstractmethod
     def launch(self) -> int:

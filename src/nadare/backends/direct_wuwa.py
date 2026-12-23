@@ -157,6 +157,13 @@ class WutheringWavesBackend(GraphicsApiMixin, DirectBackend):
             found.append((quality, folder, size))
         return found
 
+    def current_quality(self) -> str:
+        """The chosen tier, for the window's questions."""
+        return wuwa.quality_of(profile_setting(self.ctx.profile, "wuwa_quality"))
+
+    def quality_complete(self, quality: str) -> bool:
+        return quality in self._complete_tiers()
+
     def remove_other_qualities(self, only: Iterable[str] | None = None) -> tuple[int, list[str]]:
         """Delete the unused resource tiers, never while the game runs (#990).
 

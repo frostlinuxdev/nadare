@@ -239,6 +239,16 @@ def check_paired_space(
     check_space(prefix_dir, need_prefix, margin=margin)
 
 
+def written_bytes(backend: object, path: Path) -> int:
+    """What ``path`` already holds of the install ``backend`` is about.
+
+    A game with two editions side by side names the one this install does not fill (#2829).
+    """
+    other = getattr(backend, "other_edition_folder", None)
+    unused = tree_bytes(other()) if callable(other) else 0
+    return max(0, tree_bytes(path) - unused)
+
+
 def install_space(
     backend: object, margin: float = DEFAULT_MARGIN
 ) -> tuple[int, Path] | None:
@@ -257,7 +267,7 @@ def install_space(
     if not size or not callable(folder):
         return None
     path = Path(folder())
-    needed = max(0, size - tree_bytes(path))
+    needed = max(0, size - written_bytes(backend, path))
     profile = getattr(getattr(backend, "ctx", None), "profile", None)
     prefix_fn = getattr(backend, "prefix", None)
     if isinstance(profile, dict) and pairedstorage.is_paired(profile) and callable(prefix_fn):

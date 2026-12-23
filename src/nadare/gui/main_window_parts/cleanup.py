@@ -12,6 +12,7 @@ import copy
 import logging
 import threading
 from pathlib import Path
+from typing import Any
 
 from PyQt6.QtWidgets import (
     QMessageBox,
@@ -24,6 +25,7 @@ from ...core import (
     gamesandbox,
     installercache,
     leftovers,
+    profilefolders,
     runnercleanup,
     runnerindex,
     sandboxreport,
@@ -438,6 +440,8 @@ class CleanupMixin:
 
     def _clean_old_runners(self, pin: Path) -> None:
         try:
+            if profilefolders.recovered_copy(self.config.path) is not None:
+                return  # a game missing from the settings may still use the old one (#2832)
             runnercleanup.after_download(pin, self.config.profiles_copy)
         except Exception:  # noqa: BLE001 - optional cleanup must not interrupt Play
             log.debug("Could not check old runners", exc_info=True)
@@ -470,7 +474,7 @@ class CleanupMixin:
 
     # ---- unused resource qualities --------------------------------------------
     def _maybe_offer_quality_cleanup(self, profile: str) -> None:
-        """After an install/update, offer to delete the old WuWa resource tiers (#990)."""
+        """After an install/update, offer to delete an unused quality (#990, #2829)."""
         data = self.config.profiles.get(profile)
         if not data:
             return
@@ -506,10 +510,12 @@ class CleanupMixin:
         if not tiers or profile not in self.config.profiles:
             return
         title = self._game_title(profile)
-        from ...core.sources import wuwa
-
-        current = wuwa.quality_of(self.config.profiles[profile].get("wuwa_quality"))
-        if not self._ask_remove_qualities(title, tiers, current):
+        try:
+            backend: Any = core_backends.create(profile, self.config.snapshot())
+            current = str(backend.current_quality())
+        except (AttributeError, OSError, core_backends.BackendError):
+            return  # the game changed meanwhile
+        if not current or not self._ask_remove_qualities(title, tiers, current):
             return
         # Snapshot the settings the dialog was shown for: a Settings save while the slow
         # deletion runs must not change which tier is deleted.

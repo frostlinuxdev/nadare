@@ -422,5 +422,14 @@
   "Sign in with the one-click window instead. Nadare downloads it at the next sign-in that uses it.": "Sign in with the one-click window instead. Nadare downloads it at the next sign-in that uses it.",
   "Sign-in window · you sign in through your browser": "Sign-in window · you sign in through your browser",
   "Use the sign-in window": "Use the sign-in window",
-  "Use the window…": "Use the window…"
+  "Use the window…": "Use the window…",
+  "Install": "Install",
+  "Not enough space to keep the old version while updating.": "Not enough space to keep the old version while updating.",
+  "Nadare can remove the old game files first, then download the new version. Your sign-in and saves stay. You can't play until the download is done.": "Nadare can remove the old game files first, then download the new version. Your sign-in and saves stay. You can't play until the download is done.",
+  "Remove old files and update": "Remove old files and update",
+  "How to update": "How to update",
+  "Nadare v{version} is ready.": "Nadare v{version} is ready.",
+  "Update it in your software store (Discover, GNOME Software or Bazaar), then restart Nadare.": "Update it in your software store (Discover, GNOME Software or Bazaar), then restart Nadare.",
+  "Copy command": "Copy command",
+  "Open software store": "Open software store"
 }

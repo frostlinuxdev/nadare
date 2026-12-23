@@ -77,7 +77,9 @@ def _wait(qapp, predicate, seconds=15.0):
 
 
 def _config(tmp_path) -> Config:
-    return Config.load(tmp_path / "config.json")
+    config = Config.load(tmp_path / "config.json")
+    config.save()  # without its file the list of games counts as lost (#2832)
+    return config
 
 
 # ---- the card ---------------------------------------------------------------------------------

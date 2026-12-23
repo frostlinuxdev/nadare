@@ -40,8 +40,18 @@ class ObjectPatchMixin:
             emit=self.ctx.emit,
             cancel=self.ctx.cancel,
             changed=changed,
+            cache=cache,
         )
         return ()
+
+    def _predownload_files(
+        self,
+        plan: directdl.Plan,
+        installed: str,
+    ) -> list[directdl.RemoteFile] | None:
+        if not lastdiff.rows_of(plan):
+            return super()._predownload_files(plan, installed)  # type: ignore[misc,no-any-return]
+        return lastdiff.ahead(plan, self.install_dir(), cancel=self.ctx.cancel)
 
 
 __all__ = ["ObjectPatchMixin"]

@@ -26,7 +26,7 @@ import shutil
 import stat
 import threading
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlparse
@@ -155,9 +155,16 @@ def parse(xml: str, res_url: str, files: Iterable[directdl.RemoteFile]) -> tuple
 
 
 def route(
-    rows: Iterable[Row], digest: str, size: int, target: directdl.RemoteFile
+    rows: Iterable[Row],
+    digest: str,
+    size: int,
+    target: directdl.RemoteFile,
+    cached: Collection[str] = (),
 ) -> tuple[Row, ...]:
-    """Cheapest route from verified bytes. An empty route leaves the whole file to sync."""
+    """Cheapest route from verified bytes. An empty route leaves the whole file to sync.
+
+    ``cached`` holds the md5 of patches fetched ahead: they cost next to nothing.
+    """
     if not target.size or not target.md5:
         return ()
     start = (digest, size)
@@ -185,7 +192,7 @@ def route(
             for row in outgoing.get(key, ()):
                 if not row.patch.size or row.patch.size < 0:
                     continue
-                cost = paid + row.patch.size
+                cost = paid + (1 if row.patch.md5 in cached else row.patch.size)
                 dest = (row.new_md5, row.new_size)
                 if cost >= min(best.get(dest, target.size), best.get(goal, target.size)):
                     continue
@@ -223,12 +230,14 @@ def apply(
     emit: Emitter | None = None,
     cancel: Cancel | None = None,
     changed: threading.Event | None = None,
+    cache: Path | None = None,
 ) -> Outcome:
     """Patch every object whose installed file is the one its row was made from.
 
     Everything else is left to the whole-file sync: a missing file, a file of another
     version, not enough free space, a patch that fails its own md5 or builds other bytes than
-    the ResList promises. A cancellation is not a patch problem and is raised.
+    the ResList promises. A cancellation is not a patch problem and is raised. Patches in
+    ``cache`` (a predownload, :func:`ahead`) are used before the network.
     """
     say = emitter(emit)
     root = Path(root)
@@ -259,9 +268,18 @@ def apply(
                 continue  # a path this version no longer installs
             progress = patch_step(say, number, total) if total > 1 else say
             reason = _apply_one(
-                target_file, rows, root, staging,
-                number=number, single_object=total == 1, emit=progress, cancel=cancel,
-                changed=changed, plan=plan, outcome=outcome,
+                target_file,
+                rows,
+                root,
+                staging,
+                number=number,
+                single_object=total == 1,
+                emit=progress,
+                cancel=cancel,
+                changed=changed,
+                plan=plan,
+                outcome=outcome,
+                cache=cache,
             )
             patch_finished(say, number, total)
             if reason:
@@ -271,6 +289,61 @@ def apply(
     finally:
         clear_scratch(staging)
     return outcome
+
+
+def _cached_patches(rows: Iterable[Row], cache: Path | None) -> frozenset[str]:
+    """The md5 of every row's patch that ``cache`` holds as a plain file."""
+    if cache is None:
+        return frozenset()
+    return frozenset(
+        str(row.patch.md5) for row in rows if directdl._cached_regular(cache, row.patch) is not None
+    )
+
+
+def _take_cached(
+    patch: directdl.RemoteFile, target: Path, cache: Path | None, cancel: Cancel | None
+) -> bool:
+    """Copy a patch fetched ahead to ``target``; False when it is absent or damaged.
+
+    A copy: the same patch can serve a second path, and the cache goes with the update.
+    """
+    found = directdl._cached_regular(cache, patch) if cache is not None else None
+    if found is None or not directdl._verify_remote(found, patch, cancel=cancel):
+        return False
+    try:
+        shutil.copyfile(found, target)
+    except OSError:
+        target.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def ahead(
+    plan: directdl.Plan, root: Path | str, *, cancel: Cancel | None = None
+) -> list[directdl.RemoteFile]:
+    """What a predownload of ``plan`` fetches: patches where they fit, else whole objects.
+
+    The installed files are only read. The paks' entries are not fetched ahead.
+    """
+    root = Path(root)
+    by_path: dict[str, list[Row]] = {}
+    for row in rows_of(plan):
+        by_path.setdefault(row.path, []).append(row)
+    wanted: dict[str, directdl.RemoteFile] = {}
+    for rf in directdl.plan_missing(plan, root, cancel=cancel)[0]:
+        steps: tuple[Row, ...] = ()
+        rows = by_path.get(rf.path)
+        if rows:
+            try:
+                target = directdl._safe_destination_path(root, rf.path, directory=False)
+                info = target.lstat()
+                if stat.S_ISREG(info.st_mode):
+                    steps = route(rows, _md5_of(target, cancel), info.st_size, rf)
+            except (OSError, directdl.DirectError):
+                steps = ()  # absent or unreadable: the update downloads it whole
+        for item in [row.patch for row in steps] or [rf]:
+            wanted.setdefault(str(item.md5), item)
+    return list(wanted.values())
 
 
 def _apply_one(
@@ -286,6 +359,7 @@ def _apply_one(
     changed: threading.Event | None,
     plan: directdl.Plan,
     outcome: Outcome,
+    cache: Path | None,
 ) -> str:
     """Apply one object's route; return why it was skipped, or ``""`` when it was applied."""
     try:
@@ -308,7 +382,10 @@ def _apply_one(
     if digest is not None and info.st_size == target_file.size and digest == target_file.md5:
         outcome.current += 1
         return "already up to date"
-    steps = route(rows, digest, info.st_size, target_file) if digest else ()
+    if cache is not None and directdl._cached_regular(cache, target_file) is not None:
+        return "the whole file was downloaded ahead"
+    ready = _cached_patches(rows, cache)
+    steps = route(rows, digest, info.st_size, target_file, ready) if digest else ()
     if not steps:
         return "the installed file is not the version needed for a smaller patch"
     # Each hop keeps its input, the patch and its output until verification. The original
@@ -332,18 +409,23 @@ def _apply_one(
             # When a single file is changing, count its verified hops instead.
             progress = patch_step(emit, index + 1, len(steps)) if single_object else emit
             patch_file = work / "object.hdiff"
-            directdl._download_remote(
-                row.patch,
-                patch_file,
-                emit=progress,
-                cancel=cancel,
-                redirect_allowed=plan.redirect_allowed,
-            )
-            outcome.downloaded_bytes += row.patch.size
-            downloaded += row.patch.size
+            if not _take_cached(row.patch, patch_file, cache, cancel):
+                directdl._download_remote(
+                    row.patch,
+                    patch_file,
+                    emit=progress,
+                    cancel=cancel,
+                    redirect_allowed=plan.redirect_allowed,
+                )
+                outcome.downloaded_bytes += row.patch.size
+                downloaded += row.patch.size
             built = hpatch.apply(
-                source, patch_file, work / f"output-{index}",
-                new_md5=row.new_md5, expected_new_size=row.new_size, cancel=cancel,
+                source,
+                patch_file,
+                work / f"output-{index}",
+                new_md5=row.new_md5,
+                expected_new_size=row.new_size,
+                cancel=cancel,
             )
             if cancel is not None:
                 cancel.raise_if_cancelled()
@@ -376,9 +458,10 @@ def update(
     emit: Emitter | None = None,
     cancel: Cancel | None = None,
     changed: threading.Event | None = None,
+    cache: Path | None = None,
 ) -> int:
     """Apply the plan's rows, say what happened, and return the patch bytes downloaded."""
-    outcome = apply(plan, root, emit=emit, cancel=cancel, changed=changed)
+    outcome = apply(plan, root, emit=emit, cancel=cancel, changed=changed, cache=cache)
     attempted = outcome.applied + outcome.skipped
     if attempted:
         emitter(emit)(
@@ -391,4 +474,15 @@ def update(
     return outcome.downloaded_bytes
 
 
-__all__ = ["EXTRA_KEY", "Outcome", "Row", "STAGING", "apply", "parse", "route", "rows_of", "update"]
+__all__ = [
+    "EXTRA_KEY",
+    "Outcome",
+    "Row",
+    "STAGING",
+    "ahead",
+    "apply",
+    "parse",
+    "route",
+    "rows_of",
+    "update",
+]

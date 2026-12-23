@@ -303,6 +303,8 @@ def build_parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="acknowledge the account-safety notice and remember it for this profile",
             )
+        if command == "update":
+            external_cli.add_update_options(sp)
         if command == "launch":
             sp.add_argument(
                 "--ignore-hold",
@@ -733,8 +735,7 @@ def _run_backend_command(
             backend.install()
         return 0
     if command == "update":
-        backend.update()
-        external_cli.warn_if_undone(backend)
+        external_cli.update(backend, args)
         return 0
     if command == "predownload":
         if callable(getattr(backend, "predownload", None)):

@@ -814,6 +814,7 @@ class OperationsMixin:
             self._mark_status_error(profile, message)  # its error status ends any wait too
             return
         terms = self._is_terms_failure(profile, operation, message)
+        make_room = operation == "update" and core_backends.REMOVE_OLD_FIRST in message
         if operation == "update" and self._auto_update_ended(profile, ok=False):
             # The plan can be refused before a single file changed. Leave Update available.
             if profile == self._current_profile:
@@ -823,8 +824,10 @@ class OperationsMixin:
             return
         if profile == self._current_profile:
             # The terms dialog below says what to do; a Retry box first only fails again.
-            self.game.fail(self._operations.view(profile).failure or message, quiet=terms)
-        elif not terms:
+            self.game.fail(
+                self._operations.view(profile).failure or message, quiet=terms or make_room
+            )
+        elif not terms and not make_room:
             # Not the page on screen: say which game this is about and offer its logs (#2503).
             operation_title = OPERATION_TITLES.get(operation, operation.capitalize())
             self._warn_with_logs(
@@ -851,6 +854,34 @@ class OperationsMixin:
             self._maybe_finish_background_close()
         if terms:
             self._offer_terms(profile, operation)
+        if make_room:
+            self._offer_remove_old_files(profile, message)
+
+    def _offer_remove_old_files(self, profile: str, message: str) -> None:
+        """Both versions do not fit: ask before the update deletes the old one first (#2829)."""
+        box = QMessageBox(
+            QMessageBox.Icon.Warning,
+            self._game_title(profile),
+            i18n.tr("Not enough space to keep the old version while updating."),
+            parent=self,
+        )
+        box.setInformativeText(
+            message.split(". ", 1)[0]
+            + ".\n\n"
+            + i18n.tr(
+                "Nadare can remove the old game files first, then download the new version. "
+                "Your sign-in and saves stay. You can't play until the download is done."
+            )
+        )
+        remove = box.addButton(
+            i18n.tr("Remove old files and update"), QMessageBox.ButtonRole.AcceptRole
+        )
+        cancel = box.addButton(i18n.tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        if box.clickedButton() is remove and not self._closing:
+            self._start(profile, "update", "remove_old_files")
 
     def _warn_with_logs(self, profile: str, title: str, text: str) -> None:
         """Show a warning with an Open logs button for ``profile`` (#2503)."""

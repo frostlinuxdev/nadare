@@ -8,6 +8,7 @@ Split out of :mod:`nadare.gui.main_window`; the code is unchanged.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 import threading
@@ -32,7 +33,7 @@ from ...core import (
     paths,
 )
 from ...core.catalogspecs import PREFIX_ONLY_KINDS
-from ...core.config import Config
+from ...core.config import Config, profile_value
 from ...core.events import Cancel
 from ...core.gamefacts import primary_operation
 from .. import i18n
@@ -77,6 +78,30 @@ def download_folder(kind: str, data: Mapping[str, Any]) -> str:
 
 
 PLAY_CHECK_MS = 3000
+
+
+@dataclasses.dataclass(frozen=True)
+class _InstallFacts:
+    """What the install window says of one install choice."""
+
+    where: str
+    free: str
+    summary: str
+    #: The whole download and the space it needs, before what is already here.
+    download: int
+    space: int
+    space_error: core_backends.BackendError | None
+
+
+def _choice_value(
+    option: core_backends.Option, data: Mapping[str, Any], backend: core_backends.GameBackend
+) -> str:
+    """The saved install choice, read as the backends read it, else the backend's default."""
+    value = str(profile_value(data, option.key, "") or "").strip().lower()
+    if value in {choice[1] for choice in option.choices or ()}:
+        return value
+    default = getattr(backend, "option_default", None)
+    return str(default(option) if callable(default) else option.default)
 
 
 class ConfirmMixin:
@@ -352,26 +377,21 @@ class ConfirmMixin:
             return False
         return not (getattr(status, "data", None) or {}).get("incomplete")
 
-    def _confirm_download(self, profile: str) -> bool:
-        """One sheet for a fresh install: size, unofficial and account notices (#1605)."""
-        if not self._fresh_install(profile):
-            return True  # already installed, or RESUME: only what is missing is fetched
-        if os.environ.get("NADARE_ASSUME_NOTICES"):
-            # The switch covers the unofficial and download-size questions only; the
-            # account notice is still the user's own acknowledgement, as it was before.
-            if not self._needs_notice(profile):
-                return True
-            return self._confirm_notice(profile)
+    def _kept_bytes(self, profile: str) -> int:
+        """Bytes of a game that lost files which Install keeps; 0 for a plain fresh install."""
+        status = self._snapshot(profile).get("status")
+        return int((getattr(status, "data", None) or {}).get("kept_bytes") or 0)
+
+    def _install_facts(self, profile: str, config: Config, kept: int | None) -> _InstallFacts:
+        """What Install would download with ``config``, and whether that fits.
+
+        ``kept`` is the page's own figure for files already here; ``None`` asks the backend.
+        """
         kind = self._backend_kind(profile)
-        data = self.config.profiles.get(profile) or {}
+        data = config.profiles.get(profile) or {}
         size = core_backends.download_size_hint(kind)
         where = download_folder(kind, data)
-        try:
-            backend = core_backends.create(profile, self.config)
-        except core_backends.BackendError as exc:
-            log.warning("%s: install refused: %s", profile, exc.message)
-            self._set_side_status(exc.message)
-            return False
+        backend = core_backends.create(profile, config)
         space_error: core_backends.BackendError | None = None
         space: int | None = None
         try:
@@ -382,6 +402,8 @@ class ConfirmMixin:
             space_error = exc
             checked = None
             space = core_backends.install_space_hint(kind)
+            if core_backends.install_choice(kind) is not None:
+                size = space = diskspace.install_estimate(backend) or size
         if checked is not None:
             space, path = checked
             where = str(path)
@@ -394,23 +416,28 @@ class ConfirmMixin:
                 space = max(int(space or 0), sizes[1])
             elif core_backends.install_choice(kind) is not None:
                 size = space  # the profile's quality, not the generic hint, is the download
-        show_unofficial = core_backends.unofficial_notice(kind) and not self._unofficial_accepted()
-        notice = (self._notice_for(profile) or "") if self._needs_notice(profile) else ""
-        if (
-            space_error is None
-            and not show_unofficial
-            and not notice
-            and (not size or size < DOWNLOAD_CONFIRM_BYTES)
-            and (not space or space < DOWNLOAD_CONFIRM_BYTES)
-        ):
-            return True
         try:
             free = f"{diskspace.human_size(diskspace.free_bytes(where))} free"
         except (OSError, core_backends.BackendError):
             free = "free space unknown"
-        summary = (
-            f"Download: about {diskspace.human_size(size)}." if size else "Download size unknown."
-        )
+        download, need = int(size or 0), int(space or 0)
+        if kept is None:
+            measure = getattr(backend, "kept_install_bytes", None)
+            kept = int(measure()) if callable(measure) else 0
+        if kept and size:
+            # The space check above already counts these files; the text must too (#2580).
+            left = max(0, int(size) - kept)
+            what = "only the missing or damaged files"
+            if left:
+                what = f"about {diskspace.human_size(left)}"
+            summary = f"Download: {what}; {diskspace.human_size(kept)} is already here."
+            size, space = left, max(0, int(space or 0) - kept)
+        else:
+            summary = (
+                f"Download: about {diskspace.human_size(size)}."
+                if size
+                else "Download size unknown."
+            )
         if (
             space
             and size
@@ -423,23 +450,120 @@ class ConfirmMixin:
             )
         if space_error is not None:
             summary += f"\n{space_error.message}"
+        return _InstallFacts(where, free, summary, download, need, space_error)
+
+    def _save_install_choice(self, profile: str, key: str, value: str) -> bool:
+        """Store what the install window picked; without it Install would fetch the old one."""
+        data = self.config.profiles.get(profile)
+        if data is None:
+            return False
+        missing = object()
+        previous = data.get(key, missing)
+        try:
+            with self.config.locked():
+                data[key] = value
+                self.config.save()
+        except OSError as exc:
+            if previous is missing:
+                data.pop(key, None)
+            else:
+                data[key] = previous
+            QMessageBox.warning(self, i18n.tr("Install"), f"Could not save your choice: {exc}")
+            return False
+        return True
+
+    def _confirm_download(self, profile: str) -> bool:
+        """One sheet for a fresh install: size, unofficial and account notices (#1605)."""
+        if not self._fresh_install(profile):
+            return True  # already installed, or RESUME: only what is missing is fetched
+        if os.environ.get("NADARE_ASSUME_NOTICES"):
+            # The switch covers the unofficial and download-size questions only; the
+            # account notice is still the user's own acknowledgement, as it was before.
+            if not self._needs_notice(profile):
+                return True
+            return self._confirm_notice(profile)
+        kind = self._backend_kind(profile)
+        data = self.config.profiles.get(profile) or {}
+        asked = core_backends.install_choice(kind)
+        option = asked[0] if asked else None
+        kept = self._kept_bytes(profile)
+        facts: dict[str, _InstallFacts] = {}
+        saved = picked = ""
+        try:
+            if option is None:
+                facts[""] = self._install_facts(profile, self.config, kept)
+            else:
+                backend = core_backends.create(profile, self.config)
+                saved = picked = _choice_value(option, data, backend)
+                facts[saved] = self._install_facts(profile, self.config, kept)
+        except core_backends.BackendError as exc:
+            log.warning("%s: install refused: %s", profile, exc.message)
+            self._set_side_status(exc.message)
+            return False
+        shown = facts[saved]
+        show_unofficial = core_backends.unofficial_notice(kind) and not self._unofficial_accepted()
+        notice = (self._notice_for(profile) or "") if self._needs_notice(profile) else ""
+        if (
+            shown.space_error is None
+            and not show_unofficial
+            and not notice
+            and shown.download < DOWNLOAD_CONFIRM_BYTES
+            and shown.space < DOWNLOAD_CONFIRM_BYTES
+        ):
+            return True
+        sizes: dict[str, int] = {}
+        if asked is not None and option is not None:
+            sizes = dict(asked[1])
+            for _label, value in option.choices or ():
+                if value not in facts:
+                    config = self.config.snapshot()
+                    config.profiles[profile][option.key] = value
+                    try:
+                        facts[value] = self._install_facts(profile, config, None)
+                    except core_backends.BackendError as exc:
+                        log.warning("%s: cannot size %s: %s", profile, value, exc.message)
+                        continue
+                if facts[value].download:
+                    sizes[value] = facts[value].download
+            option = dataclasses.replace(
+                option,
+                default=saved,
+                choices=tuple(c for c in option.choices or () if c[1] in facts),
+            )
+
+        def pick(value: str) -> None:
+            nonlocal picked, shown
+            picked, shown = value, facts[value]
+
         dialog = QuickInstallDialog(
             self._game_title(profile),
             notice=core_backends.UNOFFICIAL_NOTICE if show_unofficial else "",
             account_notice=notice,
-            describe=lambda chosen: (where, free, summary),
+            describe=lambda chosen: (shown.where, shown.free, shown.summary),
             change_location=False,
             parent=self,
+            choice=option,
+            choice_sizes=sizes,
+            on_choice=pick,
         )
-        if space_error is not None:
-            dialog.install_button.setEnabled(False)
+
+        def allow_install() -> None:
+            dialog.install_button.setEnabled(shown.space_error is None)
+
+        allow_install()
+        if dialog.choice_combo is not None:
+            dialog.choice_combo.currentIndexChanged.connect(lambda _index: allow_install())
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         dialog.deleteLater()
-        if not accepted or space_error is not None:
-            if space_error is not None:
-                log.warning("%s: install refused: %s", profile, space_error.message)
-                self._set_side_status(space_error.message)
+        if shown.space_error is not None:
+            log.warning("%s: install refused: %s", profile, shown.space_error.message)
+            self._set_side_status(shown.space_error.message)
             return False
+        if not accepted:
+            return False
+        if option is not None and picked != saved:
+            if not self._save_install_choice(profile, option.key, picked):
+                return False
         if notice and not self._remember_account_notice(profile):
             return False
         if show_unofficial:

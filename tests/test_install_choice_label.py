@@ -28,22 +28,29 @@ def test_the_label_names_the_chosen_quality(profile, expected):
 @pytest.mark.parametrize(
     ("profile", "expected"),
     [
-        ({}, "Voice language: English and Japanese"),  # unset: the default, not "none" (#2500)
-        ({"nte_voice_packs": None}, "Voice language: English and Japanese"),
-        ({"nte_voice_packs": ""}, "Voice language: English and Japanese"),
-        ({"nte_voice_packs": "   "}, "Voice language: English and Japanese"),
-        ({"nte_voice_packs": "none"}, "Voice language: None"),
-        ({"nte_voice_packs": " NONE "}, "Voice language: None"),
-        ({"extra": {"nte_voice_packs": "ja"}}, "Voice language: Japanese"),
-        ({"extra": {"nte_voice_packs": "none"}}, "Voice language: None"),
-        ({"extra": {"nte_voice_packs": ""}}, "Voice language: English and Japanese"),
-        ({"extra": {"nte_voice_packs": None}}, "Voice language: English and Japanese"),
-        ({"nte_voice_packs": "", "extra": {"nte_voice_packs": "ko"}}, "Voice language: Korean"),
-        ({"nte_voice_packs": "bogus"}, "Voice language: English and Japanese"),
+        ({}, "Game edition: UHD"),  # unset: the default (#2500)
+        ({"nte_edition": None}, "Game edition: UHD"),
+        ({"nte_edition": "   "}, "Game edition: UHD"),
+        ({"nte_edition": " HD "}, "Game edition: HD"),
+        ({"extra": {"nte_edition": "hd"}}, "Game edition: HD"),
+        ({"extra": {"nte_edition": ""}}, "Game edition: UHD"),
+        ({"nte_edition": "", "extra": {"nte_edition": "hd"}}, "Game edition: HD"),
+        ({"nte_edition": "bogus"}, "Game edition: UHD"),
     ],
 )
-def test_nte_voice_label_uses_default_when_unset_and_keeps_none_choice(profile, expected):
+def test_nte_edition_label_uses_default_when_unset(profile, expected):
     assert backends.install_choice_label("direct-nte", profile) == expected
+
+
+def test_an_unset_value_never_matches_a_none_choice(monkeypatch):
+    """#2500: ``str(None)`` must not pick a choice whose value is "none"."""
+    from nadare.backends.nte_voices import VOICE_OPTION
+
+    monkeypatch.setattr(backends, "install_choice", lambda kind: (VOICE_OPTION, {}))
+    label = backends.install_choice_label
+    assert label("x", {}) == "Voice language: English and Japanese"
+    assert label("x", {"nte_voice_packs": None}) == "Voice language: English and Japanese"
+    assert label("x", {"nte_voice_packs": " NONE "}) == "Voice language: None"
 
 
 @pytest.mark.parametrize("kind", ["direct-pgr", "wine", "no-such-kind", ""])

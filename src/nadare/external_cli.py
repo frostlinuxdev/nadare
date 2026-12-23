@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 from typing import Any
 
@@ -116,3 +117,20 @@ def run(args: argparse.Namespace, backend: Any, name: str, printer: Any) -> int:
     # doubled it, and told a headless tool it had "closed" (b29 final review).
     externalops.run(backend, tool.id, consent=True)
     return 0
+
+
+def add_update_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--remove-old-files",
+        action="store_true",
+        help="when both versions do not fit, delete the old game files before the "
+        "download (the game cannot be played until it is done)",
+    )
+
+
+def update(backend: Any, args: Any) -> None:
+    """``nadare update``; only ``--remove-old-files`` may delete the old version first (#2829)."""
+    agreed = getattr(args, "remove_old_files", False)
+    with backend.removing_old_files() if agreed else contextlib.nullcontext():
+        backend.update()
+    warn_if_undone(backend)

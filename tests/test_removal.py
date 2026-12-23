@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from nadare import app
-from nadare.core import paths, removal, shortcuts
+from nadare.core import backends, paths, removal, shortcuts
 from nadare.core.backends import BackendError, Status
 from nadare.core.config import Config
 
@@ -311,6 +311,44 @@ def test_cli_delete_install_dir_and_prefix_flags(trees_env):
     cfg.save()
     code = app.run_cli(["-c", str(cfg_path), "remove", "-p", "gone", "--yes", "--delete-prefix"])
     assert code == 0 and not prefix.exists()
+
+
+def _game_inside_its_prefix(tmp_path):
+    """A game whose folder was never recorded: it sits at its default place in the prefix."""
+    cfg = Config(
+        data={"profiles": {"ag": {"backend": "direct-aethergazer", "title": "x"}}},
+        path=tmp_path / "config.json",
+    )
+    cfg.save()
+    backend = backends.create("ag", cfg)
+    backend.install_dir().mkdir(parents=True)
+    (backend.install_dir() / "data.bin").write_bytes(b"x")
+    return cfg, backend.install_dir(), backend.prefix()
+
+
+def test_a_game_inside_the_deleted_prefix_is_deleted_with_it(trees_env, tmp_path):
+    cfg, install, prefix = _game_inside_its_prefix(tmp_path)
+    assert install.is_relative_to(prefix)
+    result = removal.remove_game(cfg, "ag", delete_trees=["install_dir", "prefix", "wineprefix"])
+    assert result.warnings == []
+    assert not result.profile_kept and "ag" not in cfg.profiles
+    assert not prefix.exists()
+
+
+def test_a_game_inside_a_kept_prefix_is_reported_as_kept(trees_env, tmp_path):
+    cfg, install, _prefix = _game_inside_its_prefix(tmp_path)
+    result = removal.remove_game(cfg, "ag", delete_trees=["install_dir"])
+    assert result.profile_kept and "ag" in cfg.profiles
+    assert (install / "data.bin").exists()
+    assert any("install folder" in w for w in result.warnings)
+
+
+def test_a_recorded_folder_that_is_gone_is_still_reported(trees_env, tmp_path):
+    cfg, _install, _prefix = _game_inside_its_prefix(tmp_path)
+    cfg.profiles["ag"]["install_dir"] = str(tmp_path / "unplugged" / "game")
+    result = removal.remove_game(cfg, "ag", delete_trees=["install_dir", "prefix", "wineprefix"])
+    assert result.profile_kept
+    assert any("install folder" in w for w in result.warnings)
 
 
 # --- round-1 audit fixes -----------------------------------------------------

@@ -344,6 +344,43 @@ def test_the_chooser_measures_each_copy_in_the_background(case, qapp, monkeypatc
     dialog.deleteLater()
 
 
+def test_measuring_does_not_hold_the_dialog(case, qapp, monkeypatch):
+    """The thread must not reach the dialog: emitting on it while it was destroyed crashed Nadare,
+    and a thread holding the last reference would destroy the widget off the GUI thread."""
+    import gc
+    import threading
+    import weakref
+
+    from nadare.core import diskspace
+    from nadare.gui import found_copies
+
+    config, _real, _old = case
+    copies = _found(config)["hsr"] * 3
+    measuring, go = threading.Event(), threading.Event()
+    measured: list[str] = []
+
+    def slow_bytes(path, **_k):
+        measured.append(str(path))
+        measuring.set()
+        go.wait(5)
+        return 1
+
+    monkeypatch.setattr(diskspace, "tree_bytes", slow_bytes)
+    dialog = found_copies.FoundCopiesDialog("Honkai: Star Rail", copies)
+    thread = dialog._sizes
+    try:
+        assert measuring.wait(5)
+        gone = weakref.ref(dialog)
+        del dialog
+        gc.collect()
+        assert gone() is None, "the measuring thread keeps the dialog alive"
+    finally:
+        go.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert len(measured) == 1, "nothing more is measured for a closed dialog"
+
+
 def test_a_size_arriving_after_close_is_harmless(case, qapp):
     from nadare.gui import found_copies
 

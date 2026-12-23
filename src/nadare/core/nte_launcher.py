@@ -225,8 +225,16 @@ def _extract_for(
         raise spec.error(str(exc)) from exc
 
 
+#: What the launcher itself writes in its folder: settings, the picked edition, its records.
+_USER_DATA = "UserData"
+
+
 def _stage_tree(src: Path, dest: Path) -> None:
-    """Copy ``src`` to ``dest`` via staging, restoring the old tree on failure."""
+    """Copy ``src`` to ``dest`` via staging, restoring the old tree on failure.
+
+    The old tree's ``UserData`` is copied into the new one before the swap (#2863), so it is
+    whole in one of the two at every moment.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     temporary = dest.with_name("." + dest.name + ".tmp")
     backup = dest.with_name("." + dest.name + ".old")
@@ -238,6 +246,13 @@ def _stage_tree(src: Path, dest: Path) -> None:
             os.replace(backup, dest)
     try:
         shutil.copytree(src, temporary)
+        kept, staged = dest / _USER_DATA, temporary / _USER_DATA
+        if kept.is_symlink() or kept.is_dir():
+            shutil.rmtree(staged, ignore_errors=True)
+            if kept.is_symlink():
+                staged.symlink_to(os.readlink(kept))
+            else:
+                shutil.copytree(kept, staged, symlinks=True)
         if dest.exists():
             os.replace(dest, backup)
         try:

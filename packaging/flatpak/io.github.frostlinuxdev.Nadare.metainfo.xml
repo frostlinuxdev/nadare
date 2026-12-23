@@ -38,6 +38,7 @@
   <content_rating type="oars-1.1"/>
   <releases>
     <!-- Keep in sync with pyproject.toml [project].version. -->
+    <release version="0.1.0b44" date="2026-12-23"/>
     <release version="0.1.0b43" date="2026-12-22"/>
     <release version="0.1.0b42" date="2026-12-17"/>
     <release version="0.1.0b41" date="2026-12-17"/>

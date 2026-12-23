@@ -50,9 +50,3 @@ def test_selfupdate_progress(qapp):
 
     assert _roundtrip(selfupdate_flow._Signals().progress, BIG, BIG) == (BIG, BIG)
     assert _args(selfupdate_flow.SelfUpdateFlow.progress) == ["PyQt_PyObject", "PyQt_PyObject"]
-
-
-def test_found_copies_size(qapp):
-    from nadare.gui.found_copies import FoundCopiesDialog
-
-    assert _args(FoundCopiesDialog.size_measured)[1] == "PyQt_PyObject"

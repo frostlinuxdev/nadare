@@ -534,6 +534,7 @@ def diagnostic_bundle(
             f"Version: {__version__} ({runlog.build_kind()})\n"
             f"Profile: {scope}\n"
             f"Created (UTC): {datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')}\n"
+            + "".join(f"{line}\n" for line in report.system_lines())
         )
         if redact:
             rep_txt = report.redact_for_share(rep_txt)

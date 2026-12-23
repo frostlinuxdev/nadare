@@ -19,6 +19,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from collections.abc import Collection
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -35,6 +36,13 @@ EXE = "Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe"
 #: of the game: 1.6 ships more paks, the voices and the story movies as ``ManageResTag`` and
 #: ``MoviesTag``, and a plan without them would remove what the install had (#2580).
 VOICE_TAGS = frozenset({"pakchunk101", "pakchunk102", "pakchunk103", "pakchunk104"})
+
+#: The editions Perfect World publishes (#2829): the folder below the game folder, what the
+#: branch name ends in, and the tag of Nadare's records. UHD stays where Nadare always put it;
+#: HD goes where the publisher's launcher keeps it. Separate records mean a sync of one edition
+#: never prunes the other's files.
+UHD, HD = "uhd", "hd"
+EDITIONS = {UHD: ("", "", "nte"), HD: ("hd/", "_SD", "nte-hd")}
 
 #: The entry config names the hosts that serve the same tree; a few is all a real one has.
 MAX_HOSTS = 4
@@ -104,6 +112,22 @@ def _xml(data: bytes, what: str) -> ET.Element:
         raise directdl.DirectError(f"{what} is not valid XML") from exc
 
 
+#: A file of a voice pack: ``pakchunk103-Windows.pak``, ``pakchunk103140-Windows_0_P.sig``. From
+#: 1.6 on no tag names the languages, only these file names do (#2857).
+_VOICE_FILE = re.compile(r"/TagPatchPaks/(pakchunk10[1-4])(?:\d{3})?-[^/]*$")
+_VOICE_FOLDER = "Client/WindowsNoEditor/HT/Content/TagPatchPaks"
+
+
+def voice_tags_in(root: Path) -> frozenset[str]:
+    """The voice packs with a game file below ``root``, an edition's folder."""
+    try:
+        names = [p.name for p in (root / _VOICE_FOLDER).iterdir() if p.suffix == ".pak"]
+    except OSError:
+        return frozenset()
+    found = (_VOICE_FILE.search(f"/TagPatchPaks/{name}") for name in names)
+    return frozenset(match.group(1) for match in found if match)
+
+
 def plan_from_xml(
     xml: str,
     res_url: str,
@@ -111,8 +135,11 @@ def plan_from_xml(
     *,
     patches: str | None = None,
     tags: str | Collection[str] = "none",
+    edition: str = UHD,
 ) -> directdl.Plan:
     """Build the plan for the selected tags from a decoded ResList.
+
+    ``edition`` (:data:`EDITIONS`) puts the listed paths in that edition's folder (#2829).
 
     ``res_url`` is the CDN root of the branch (``.../clientRes/PC_140``). Top-level
     ``<Res>`` elements become whole files at ``Res/<md5[0]>/<md5>.<size>``; each
@@ -120,8 +147,9 @@ def plan_from_xml(
     are the members (``offset``/``size``/``md5``). ``<BaseVersion>`` (optional tags): a
     voice tag (:data:`VOICE_TAGS`) is included for ``tags="all"`` or when its name is in a
     collection of names (#2373), and left out for ``"none"``; every other tag is always
-    included (#2580). Always skip paths listed in ``<Ignored>``. Raises
-    :class:`directdl.DirectError` on malformed or hostile input.
+    included (#2580), without the files of a voice pack that was not chosen (#2857).
+    Always skip paths listed in ``<Ignored>``. Raises :class:`directdl.DirectError` on malformed
+    or hostile input.
 
     ``patches`` is the decoded ``lastdiff.bin`` that came in the same zip: its rows let an
     update patch the objects already installed instead of downloading them whole (#1961).
@@ -135,6 +163,7 @@ def plan_from_xml(
         raise directdl.DirectError("refusing a ResList with entity declarations")
     root = _xml(xml.encode("utf-8"), "ResList")
     root_url = res_url.rstrip("/")
+    folder, _suffix, game_tag = _edition(edition)
 
     elements = list(root)
     wanted = None if tags == "all" else frozenset(() if tags == "none" else tags)
@@ -153,16 +182,20 @@ def plan_from_xml(
         for item in element.findall("Item")
     }
 
+    def left_out(name: str | None) -> bool:
+        voice = _VOICE_FILE.search(name or "") if wanted is not None else None
+        return name in ignored or (voice is not None and voice[1] not in wanted)  # type: ignore[operator]
+
     files: list[directdl.RemoteFile] = []
     archives: list[directdl.Archive] = []
     for element in elements:
         if element.tag == "Res":
             filename = element.get("filename")
-            if filename in ignored:
+            if left_out(filename):
                 continue
             md5 = _md5(element.get("md5"), "Res")
             size = _int(element.get("filesize"), "filesize")
-            path = directdl.safe_relative_path(filename)  # type: ignore[arg-type]
+            path = folder + directdl.safe_relative_path(filename)  # type: ignore[arg-type]
             files.append(
                 directdl.RemoteFile(
                     path=path,
@@ -175,15 +208,15 @@ def plan_from_xml(
             for pak in element.findall("Pak"):
                 md5 = _md5(pak.get("md5"), "Pak")
                 size = _int(pak.get("filesize"), "filesize")
-                name = f"pak-{md5}"
+                name = f"{folder.replace('/', '-')}pak-{md5}"
                 members: list[directdl.Member] = []
                 for entry in pak.findall("Entry"):
                     entry_name = entry.get("name")
-                    if entry_name in ignored:
+                    if left_out(entry_name):
                         continue
                     members.append(
                         directdl.Member(
-                            path=directdl.safe_relative_path(entry_name),  # type: ignore[arg-type]
+                            path=folder + directdl.safe_relative_path(entry_name),  # type: ignore[arg-type]
                             offset=_int(entry.get("offset"), "offset"),
                             size=_int(entry.get("size"), "size"),
                             md5=_md5(entry.get("md5"), "Entry"),
@@ -218,14 +251,21 @@ def plan_from_xml(
         if rows:
             extra[lastdiff.EXTRA_KEY] = rows
     return directdl.Plan(
-        game_tag="nte",
+        game_tag=game_tag,
         version=version,
         files=tuple(files),
         archives=tuple(archives),
-        exe=EXE,
+        exe=folder + EXE,
         extra=extra,
         prune_files=True,  # #1825: the list is the whole install
     )
+
+
+def _edition(edition: str) -> tuple[str, str, str]:
+    try:
+        return EDITIONS[edition]
+    except KeyError:
+        raise directdl.DirectError(f"unknown NTE edition: {edition!r}") from None
 
 
 def require_game(plan: directdl.Plan) -> directdl.Plan:
@@ -234,10 +274,10 @@ def require_game(plan: directdl.Plan) -> directdl.Plan:
     The list is the whole install: an empty one, or one whose entries moved to an element this
     reader does not know, would remove every file and still count as an update.
     """
-    exe = EXE.casefold()
+    exe = (plan.exe or EXE).casefold()
     members = (m for archive in plan.archives for m in archive.members)
     if not any(item.path.casefold() == exe for item in (*plan.files, *members)):
-        raise directdl.DirectError(f"the manifest does not install {EXE}")
+        raise directdl.DirectError(f"the manifest does not install {plan.exe or EXE}")
     return plan
 
 
@@ -317,9 +357,7 @@ def _text(root: ET.Element, tag: str) -> str:
     return (node.text or "").strip() if node is not None else ""
 
 
-def _next_branch(
-    branch_xml: ET.Element, branch: str
-) -> tuple[tuple[str, ...], str, str] | None:
+def _next_branch(branch_xml: ET.Element, branch: str) -> tuple[tuple[str, ...], str, str] | None:
     """The branch this branch config hands the client on to, if any.
 
     A live branch's own ResConfig names the branch that replaced it (PC_140 -> PC_150
@@ -339,10 +377,99 @@ def _next_branch(
     return nxt
 
 
-def resolve(fetch: Fetch | None = None, *, tags: str | Collection[str] = "none") -> directdl.Plan:
+def _pre_release(branch_xml: ET.Element, branch: str) -> tuple[str, str] | None:
+    """``(branch, version)`` of the next version while its predownload is open (#2856)."""
+    if _text(branch_xml, "PreReleaseStatus") != "start":
+        return None
+    ahead, version = _text(branch_xml, "PreReleaseBranch"), _text(branch_xml, "PreReleaseVersion")
+    if not ahead or not version or ahead == branch:
+        return None
+    if not _BRANCH.fullmatch(ahead) or not _VERSION.fullmatch(version):
+        raise directdl.DirectError("branch config names an invalid pre-release")
+    return ahead, version
+
+
+def resolve(
+    fetch: Fetch | None = None, *, tags: str | Collection[str] = "none", edition: str = UHD
+) -> directdl.Plan:
     fetch = fetch or default_fetch
+    _edition(edition)
+    plan = _branch_plan(fetch, *_entry(fetch), tags, edition)
+    assert plan is not None  # only a predownload can find nothing
+    return plan
+
+
+def resolve_predownload(
+    fetch: Fetch | None = None, *, tags: str | Collection[str] = "none", edition: str = UHD
+) -> directdl.Plan | None:
+    """The next version's plan while Perfect World offers it ahead, else ``None`` (#2856)."""
+    fetch = fetch or default_fetch
+    _edition(edition)
+    return _branch_plan(fetch, *_entry(fetch), tags, edition, ahead=True)
+
+
+def _entry(fetch: Fetch) -> tuple[tuple[str, ...], str, str, set[str]]:
     roots, app_id, branch = _entry_config(fetch(ENTRY_CONFIG_URL, None))
-    return _branch_plan(fetch, roots, app_id, branch, {branch}, tags)
+    return roots, app_id, branch, {branch}
+
+
+def _version_plan(
+    fetch: Fetch,
+    root: str,
+    version: str,
+    app_id: str,
+    tags: str | Collection[str],
+    edition: str,
+) -> directdl.Plan:
+    """The plan for ``version`` from the branch at ``root``."""
+    archive = host_fetch(fetch, f"{root}/Version/Windows/version/{version}/ResList.bin.zip")
+    container, patch_list = _manifest_zip(archive, "ResList.bin.zip")
+    xml = decode_container(container, app_id)
+    try:
+        patches = decode_container(patch_list, app_id) if patch_list is not None else None
+    except directdl.DirectError:
+        patches = None  # a damaged patch list only means whole objects (#1961)
+    return require_game(
+        plan_from_xml(xml, root, version, patches=patches, tags=tags, edition=edition)
+    )
+
+
+def _branch_config(fetch: Fetch, root: str) -> ET.Element:
+    return _xml(host_fetch(fetch, f"{root}/Version/Windows/config.xml"), "branch config")
+
+
+def _live_version(branch_xml: ET.Element) -> str:
+    version = _text(branch_xml, "ResVersion")
+    if not _VERSION.fullmatch(version):
+        raise directdl.DirectError("branch config has an invalid ResVersion")
+    return version
+
+
+def _target(
+    fetch: Fetch, root: str, branch: str, branch_xml: ET.Element, edition: str, ahead: bool
+) -> tuple[str, str] | None:
+    """``(root, version)`` to install from the live branch, ``None`` when nothing is ahead.
+
+    The other edition's branch is the live one's name with a suffix. It has a version of its
+    own, which can differ from the UHD one (#2829).
+    """
+    host = root.rpartition("/")[0]
+    suffix = _edition(edition)[1]
+    offered = _pre_release(branch_xml, branch) if ahead else None
+    if suffix:
+        if ahead and offered is None:
+            return None
+        root, branch = root + suffix, branch + suffix
+        branch_xml = _branch_config(fetch, root)
+        if offered is not None:
+            own = _pre_release(branch_xml, branch)
+            if own is None:
+                root = f"{host}/{offered[0]}{suffix}"
+                return root, _live_version(_branch_config(fetch, root))
+            offered = own
+    if not ahead:
+        return root, _live_version(branch_xml)
+    return None if offered is None else (f"{host}/{offered[0]}", offered[1])
 
 
 def _branch_plan(
@@ -352,8 +479,13 @@ def _branch_plan(
     branch: str,
     seen: set[str],
     tags: str | Collection[str],
-) -> directdl.Plan:
+    edition: str,
+    *,
+    ahead: bool = False,
+) -> directdl.Plan | None:
     """The plan for ``branch``, from the first of ``roots`` that answers.
+
+    ``ahead``: the version the live branch offers for predownload, ``None`` when it has none.
 
     The entry config's hosts serve the same tree, so a host that fails to answer is
     skipped for the next one (#1972) and the plan's URLs are the ones of the host that
@@ -362,36 +494,27 @@ def _branch_plan(
     errors: list[directdl.DirectError] = []
     for root in roots:
         try:
-            branch_xml = _xml(
-                host_fetch(fetch, f"{root}/Version/Windows/config.xml"), "branch config"
-            )
+            branch_xml = _branch_config(fetch, root)
             nxt = _next_branch(branch_xml, branch)
             if nxt is None:
-                node = branch_xml.find("ResVersion")
-                version = (node.text or "").strip() if node is not None else ""
-                if not _VERSION.fullmatch(version):
-                    raise directdl.DirectError("branch config has an invalid ResVersion")
-                archive = host_fetch(
-                    fetch, f"{root}/Version/Windows/version/{version}/ResList.bin.zip"
-                )
-                container, patch_list = _manifest_zip(archive, "ResList.bin.zip")
-                xml = decode_container(container, app_id)
-                try:
-                    patches = (
-                        decode_container(patch_list, app_id) if patch_list is not None else None
-                    )
-                except directdl.DirectError:
-                    patches = None  # a damaged patch list only means whole objects (#1961)
-                return require_game(
-                    plan_from_xml(xml, root, version, patches=patches, tags=tags)
-                )
+                target = _target(fetch, root, branch, branch_xml, edition, ahead)
+                if target is None:
+                    return None
+                return _version_plan(fetch, *target, app_id, tags, edition)
             next_roots, next_app_id, next_branch = nxt
             if next_branch in seen:
                 raise directdl.DirectError(f"branch configs loop back to {next_branch}")
             if len(seen) + 1 > MAX_BRANCH_HOPS + 1:
                 raise directdl.DirectError("branch configs hand on too many times")
             return _branch_plan(
-                fetch, next_roots, next_app_id, next_branch, seen | {next_branch}, tags
+                fetch,
+                next_roots,
+                next_app_id,
+                next_branch,
+                seen | {next_branch},
+                tags,
+                edition,
+                ahead=ahead,
             )
         except NoAnswer as exc:
             errors.append(exc.error)

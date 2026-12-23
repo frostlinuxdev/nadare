@@ -53,12 +53,12 @@ from .direct_patches import ObjectPatchMixin
 from .graphics_api import GraphicsApiMixin
 from .hoyo_voices import VOICE_OPTION, HoyoVoicesMixin, voice_plan, voice_predownload
 from .nmlogin import NetmarbleLoginMixin
+from .nte_edition import OPTION as NTE_EDITION_OPTION
+from .nte_edition import NteEditionMixin
 from .nte_updates import OPTION as NTE_UPDATES_OPTION
-from .nte_updates import NteUpdatesMixin
-from .nte_voices import DEFAULT as NTE_VOICE_DEFAULT
+from .nte_updates import NteUpdatesMixin, forget_missing_install
 from .nte_voices import VOICE_OPTION as NTE_VOICE_OPTION
 from .nte_voices import NteVoicesMixin
-from .nte_voices import install_sizes as nte_install_sizes
 from .winegame_parts.sizes import DOWNLOAD_KEY, INSTALL_KEY
 from .zzz_packs import CONTENT_PACKS_OPTION, ContentPacksMixin
 
@@ -520,11 +520,14 @@ class EndfieldBackend(GraphicsApiMixin, DirectBackend):
         )
 
 
-#: The game files, without a voice pack (1.5.12, #2699).
-NTE_GAME_BYTES = int(86.3 * GB)
+#: Each edition's download with the default voice packs, for the first install dialog; the
+#: published list's own figure replaces it as soon as Nadare has read that (#1967).
+NTE_EDITION_BYTES = {nte.UHD: int(81.3 * GB), nte.HD: int(69.1 * GB)}
 
 
-class NteDirectBackend(NteUpdatesMixin, NteVoicesMixin, ObjectPatchMixin, DirectBackend):
+class NteDirectBackend(
+    NteUpdatesMixin, NteEditionMixin, NteVoicesMixin, ObjectPatchMixin, DirectBackend
+):
     game_process_names = ("HTGame.exe",)
     #: Perfect World's launcher patches the game in place: no Update/Repair while it runs.
     #: NTEGlobalLauncher.exe only starts NTEGlobalGame.exe, the launcher window (not the game).
@@ -538,11 +541,13 @@ class NteDirectBackend(NteUpdatesMixin, NteVoicesMixin, ObjectPatchMixin, Direct
     direct_exe = nte.EXE
     launcher_names = (direct_exe,)
     plan_factory = staticmethod(nte.resolve)
-    # The voice language is asked in the install confirm, with each choice's size (#2373).
-    install_choice_sizes = nte_install_sizes(NTE_GAME_BYTES)
-    #: With the voice packs a normal install downloads.
-    install_size_hint = install_choice_sizes[NTE_VOICE_DEFAULT]
-    options = DirectBackend.options + (NTE_VOICE_OPTION, NTE_UPDATES_OPTION)
+    supports_predownload = True
+    predownload_factory = staticmethod(nte.resolve_predownload)
+    # Asked in the install confirm, with each edition's size (#2829).
+    install_choice = NTE_EDITION_OPTION.key
+    install_choice_sizes = NTE_EDITION_BYTES
+    install_size_hint = NTE_EDITION_BYTES[nte.UHD]
+    options = DirectBackend.options + (NTE_EDITION_OPTION, NTE_VOICE_OPTION, NTE_UPDATES_OPTION)
     #: The launcher's embedded Chromium (login, news) and the game's login window draw blank
     #: under native Wayland on KDE; XWayland renders them. ``display: wayland`` still wins.
     default_display = "x11"
@@ -551,15 +556,18 @@ class NteDirectBackend(NteUpdatesMixin, NteVoicesMixin, ObjectPatchMixin, Direct
     )
     page_notice = (
         f"Installs from Perfect World's servers (about {human_size(install_size_hint)}), and Play "
-        "opens their launcher: press its Play once it has checked the files.",
+        "opens their launcher: press its Play once it has checked the files (and Update first "
+        'if it says "New launcher available!": the HD edition needs that).',
         "https://nte.perfectworld.com/",
         "Official site",
     )
 
     def _direct_argv(self, target: Path) -> list[str]:
         launcher = self._ensure_nte_launcher()
-        # Nadare updated the files past the launcher's record: let it check them all.
+        # Records older than the files would make the launcher delete them (#2580).
         self._retire_stale_launcher_record()
+        forget_missing_install(self.install_dir())
+        self._pick_in_launcher()
         # Not /autoplay: it starts the game before the launcher's resource check, and without
         # that check the game mounts no voice pack (#2373). Play in the launcher runs it first.
         self.info("NTE: opening the publisher launcher (press its Play)")

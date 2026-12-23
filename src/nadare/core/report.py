@@ -379,19 +379,12 @@ def build_report(
         # Not the path: a file name can say more about a person than the problem needs.
         f"Run kind: {_run_kind(flatpak)}",
     ]
-    if os_release_path is not None:
-        releases: tuple[Path, ...] = (Path(os_release_path),)
-    else:
-        releases = (HOST_OS_RELEASE, OS_RELEASE) if flatpak else (OS_RELEASE,)
-    pretty = _pretty_name(releases)
-    lines += [f"Distro: {pretty}", f"Kernel: {_command(run_command, ['uname', '-srmo'])}"]
+    distro, kernel, session = system_lines(run_command, os_release_path)
+    lines += [distro, kernel]
     virt = _detect_virtualisation(run_command, proc, Path(sys_root))
     lines += [
         f"Virtualisation: {virt}",
-        "Session: "
-        f"{os.environ.get('XDG_SESSION_TYPE', 'unknown')} / "
-        f"{_display_kind()} / "
-        f"{os.environ.get('XDG_CURRENT_DESKTOP', 'unknown')}",
+        session,
         f"GPU: {_graphics_cards(_command(run_command, ['lspci']))}",
         graphics.implicit_layer_summary(process.build_env(profile)),
         # The language helps with text problems in games; the timezone only says where someone is.
@@ -586,6 +579,32 @@ def _run_kind(flatpak: bool) -> str:
     if flatpak:
         return "Flatpak"
     return "AppImage" if os.environ.get("APPIMAGE") else "source/pip"
+
+
+def system_lines(
+    run_command: Callable[..., Any] = subprocess.run,
+    os_release_path: str | Path | None = None,
+) -> tuple[str, str, str]:
+    """The distro, kernel and session lines, for the support report and the diagnostic zip.
+
+    In a Flatpak only the host's file is read: the sandbox's own one names the runtime, which
+    would pass for the player's distro. ``uname`` is not asked for the hostname.
+    """
+    from . import sandbox, steamdeck
+
+    if os_release_path is not None:
+        release = Path(os_release_path)
+    else:
+        release = HOST_OS_RELEASE if sandbox.in_flatpak() else OS_RELEASE
+    game_mode = " (Game Mode)" if steamdeck.in_game_mode() else ""
+    return (
+        f"Distro: {_pretty_name((release,))}",
+        f"Kernel: {_command(run_command, ['uname', '-srmo'])}",
+        "Session: "
+        f"{os.environ.get('XDG_SESSION_TYPE', 'unknown')} / "
+        f"{_display_kind()} / "
+        f"{os.environ.get('XDG_CURRENT_DESKTOP', 'unknown')}{game_mode}",
+    )
 
 
 def _pretty_name(candidates: Iterable[Path]) -> str:

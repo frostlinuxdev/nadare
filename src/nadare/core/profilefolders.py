@@ -12,7 +12,8 @@ A folder is offered only when it is a real folder directly in ``profiles/`` (not
 not hidden), is not the default library's ``Nadare`` folder, has no profile of its name, no
 game records a folder that overlaps it (:func:`location.overlapping`), and it neither holds
 nor sits in a library the player added. :func:`remove` runs the same checks again right
-before deleting.
+before deleting. All of that trusts the list of games, so the caller asks
+:func:`recovered_copy` first (#2832).
 """
 
 from __future__ import annotations
@@ -111,6 +112,33 @@ def _home() -> Path | None:
         return None
 
 
+def recovered_copy(config_file: Path) -> str | None:
+    """The file that says the list of games may be incomplete, or None (#2832).
+
+    That is the name of a copy a settings recovery left beside ``config_file``, or of the
+    settings file itself when it is missing or cannot be read.
+
+    Only the start that recovers damaged settings has ``Config.notice``. The next one loads a
+    valid file without the lost games, and each of their folders would look like a removed
+    game's. The copy stays until the player restores or moves it, so it marks that state.
+    """
+    try:
+        for file in dict.fromkeys((config_file, config_file.resolve())):
+            try:
+                names = sorted(os.listdir(file.parent))
+            except FileNotFoundError:
+                continue  # no settings folder: the file is missing, see below
+            for name in names:
+                if name.startswith((f"{file.name}.corrupt-", f"{file.name}.library-")):
+                    return name
+        if not config_file.is_file():
+            return config_file.name
+    except (OSError, RuntimeError):
+        log.warning("could not look for recovered settings", exc_info=True)
+        return config_file.name
+    return None
+
+
 def find(
     profiles: Mapping[str, Any], library_roots: Iterable[str | os.PathLike[str]]
 ) -> list[Folder]:
@@ -168,4 +196,4 @@ def remove(
     return True
 
 
-__all__ = ["Folder", "find", "remove"]
+__all__ = ["Folder", "find", "recovered_copy", "remove"]

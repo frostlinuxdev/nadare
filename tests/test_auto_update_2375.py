@@ -729,11 +729,12 @@ def _drain_startup_probes(window) -> None:
     """
     import gc
 
+    from PyQt6 import sip
     from PyQt6.QtCore import QCoreApplication, QThread, QThreadPool
 
     QThreadPool.globalInstance().waitForDone(5000)
     for obj in gc.get_objects():
-        if isinstance(obj, QThread) and obj.isRunning():
+        if isinstance(obj, QThread) and not sip.isdeleted(obj) and obj.isRunning():
             obj.wait(5000)
     QCoreApplication.processEvents()
 

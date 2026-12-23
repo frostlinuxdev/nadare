@@ -76,6 +76,12 @@ CZN_NO_ZONE = {
     "summary": "■ Maintenance Schedule - 12/09 (Wed) 01:00 ~ 05:00",
     "posted": ms("2026-12-09T00:30:00"),
 }
+CZN_DASH = {
+    "title": "[Maintenance] 12/23 (Wed) Update Maintenance",
+    "summary": "Please find more details below. "
+    "■ Maintenance Schedule - 12/23 (Wed) 00:00 \u2013 05:00 UTC ■ Details - Rate-Up Rescue",
+    "posted": ms("2026-12-22T05:00:03"),
+}
 BD2_LIVE = {
     "id": "9001",
     "subject": "📢December 9 (UTC) Routine Maintenance and Update",
@@ -118,15 +124,27 @@ class TestCzn:
         )
         assert w.end_ms == ms("2026-12-09T05:40:00")
 
-    def test_a_time_without_a_zone_gives_no_until_and_lasts_12_hours(self):
-        w = mt.parse_czn(CZN_NO_ZONE["title"], CZN_NO_ZONE["summary"], CZN_NO_ZONE["posted"])
-        assert w.end_ms is None and not w.done
-        items = [{"maintenance": w.to_dict()}]
-        now = CZN_NO_ZONE["posted"] + HOUR
-        text = mt.label(mt.current(items, now), now)
-        assert "until" not in text and text == "Server maintenance announced"
-        assert mt.current(items, CZN_NO_ZONE["posted"] + 12 * HOUR - 1) is not None
-        assert mt.current(items, CZN_NO_ZONE["posted"] + 12 * HOUR) is None
+    @pytest.mark.parametrize("dash", ["~", "-", "\u2013", "\u2014"])
+    def test_every_dash_between_the_times_is_read(self, dash):
+        """#2828: the 12/23 notice used an en dash where earlier ones used ``~``."""
+        w = mt.parse_czn(
+            CZN_DASH["title"], CZN_DASH["summary"].replace("\u2013", dash), CZN_DASH["posted"]
+        )
+        assert (w.start_ms, w.end_ms) == (ms("2026-12-23T00:00:00"), ms("2026-12-23T05:00:00"))
+        assert not w.live(CZN_DASH["posted"] + HOUR)  # announced, not started
+        assert w.live(ms("2026-12-23T00:00:00"))
+
+    def test_a_notice_without_a_readable_start_is_not_a_window(self):
+        """#2828: it is posted hours ahead, so its publish time is not the start."""
+        for summary in (CZN_NO_ZONE["summary"], "Maintenance is planned.", ""):
+            assert mt.parse_czn(CZN_NO_ZONE["title"], summary, CZN_NO_ZONE["posted"]) is None
+
+    def test_a_done_notice_without_a_time_still_hides_older_ones(self):
+        old = mt.parse_czn(CZN_LIVE["title"], CZN_LIVE["summary"], CZN_LIVE["posted"])
+        done = mt.parse_czn(CZN_LIVE["title"] + " (Completed)", "", CZN_LIVE["posted"] + HOUR)
+        assert done is not None and done.done
+        items = [{"maintenance": w.to_dict()} for w in (old, done)]
+        assert mt.current(items, ms("2026-12-09T03:00:00")) is None
 
     def test_the_fetcher_puts_the_window_on_the_item(self):
         raw = dict(_load("czn.json")["articles"][0])
@@ -374,6 +392,20 @@ class TestCznErrors:
         _live_window_in_cache(end_in_ms=-1000)
         backend = _restored(make_backend_context, tmp_path, monkeypatch, 7)
         assert _login_error(backend) == czn_backend.AUTH_EXIT_MESSAGES[7]
+
+    def test_a_refused_login_before_an_announced_window_asks_for_a_login(
+        self, make_backend_context, tmp_path, fake_keyring, monkeypatch
+    ):
+        """#2828: the notice is out, the servers are still open and the saved login is dead."""
+        now = int(time.time() * 1000)
+        start = datetime.fromtimestamp(now / 1000 + 6 * 3600, UTC)
+        end = datetime.fromtimestamp(now / 1000 + 11 * 3600, UTC)
+        span = f"{start:%m/%d (%a) %H:%M} \u2013 {end:%m/%d (%a) %H:%M} UTC"
+        w = mt.parse_czn(CZN_DASH["title"], f"Maintenance Schedule - {span}", now - HOUR)
+        item = dict(_czn_item(), maintenance=w.to_dict() if w else None)
+        news.write_cache("stove-czn", news.NewsResult(items=[item]))
+        backend = _restored(make_backend_context, tmp_path, monkeypatch, 3)
+        assert "expired or was used elsewhere" in _login_error(backend)
 
     def test_no_network_and_the_keyring_keep_their_text(
         self, make_backend_context, tmp_path, fake_keyring, monkeypatch

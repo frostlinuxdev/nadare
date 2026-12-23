@@ -27,10 +27,13 @@ from PyQt6.QtWidgets import (
 from ... import __version__
 from ...core import (
     diskspace,
+    flatpakupdate,
     hosting,
+    sandbox,
     selfupdate,
     updatecheck,
 )
+from ..i18n import tr
 
 log = logging.getLogger("nadare.gui.main_window")
 
@@ -55,14 +58,15 @@ class SelfUpdateMixin:
             # An unstable build is updated by hand: the stable release is not its next version.
             return
 
-        if updatecheck.managed_updates():
+        flatpak = sandbox.in_flatpak()
+        if updatecheck.managed_updates() and not flatpak:
             # The package manager handles both the check and the update.
             return
 
         def run() -> None:
             try:
                 info = updatecheck.check_latest()
-                if info is None:
+                if info is None or (flatpak and not flatpakupdate.ready()):
                     return
                 self.update_found.emit(info)
             except RuntimeError:
@@ -81,7 +85,7 @@ class SelfUpdateMixin:
         self.game.set_update_offer(str(info.version))
         if getattr(self, "_notice", None) is not None and not self.notice_banner.isHidden():
             self._show_notice_banner()
-        self.update_button.setText(f"Update available: v{info.version}")
+        self.update_button.setText(f"Update: v{info.version}")
         self.update_button.setToolTip(f"{info.name}\n{self._update_url}")
         self.update_button.setVisible(True)
         self._update_version = str(info.version)
@@ -92,6 +96,10 @@ class SelfUpdateMixin:
                     f"{message} Rebuild nadare-bin with the latest PKGBUILD.", "Open PKGBUILD"
                 )
                 self._set_update_tip("Get the new recipe and run makepkg -si in its folder.")
+                return
+            if sandbox.in_flatpak():
+                self.update_banner.show_message(message, tr("How to update"))
+                self._set_update_tip("")
                 return
             updatable = self._self_update.can_update(info)
             short, detail = ("", "") if updatable else self._download_only_reason(info)
@@ -124,8 +132,31 @@ class SelfUpdateMixin:
                 self._update_progress.show()
         elif self._update_info is not None and self._self_update.can_update(self._update_info):
             self._begin_self_update()
+        elif sandbox.in_flatpak():
+            self._show_flatpak_steps()
         else:
             self._open_update_page()
+
+    def _show_flatpak_steps(self) -> None:
+        """A Flatpak cannot replace itself: point to the store, with the command as a fallback."""
+        box = QMessageBox(self)
+        box.setWindowTitle(tr("Update Nadare"))
+        box.setText(tr("Nadare v{version} is ready.", version=self._update_version))
+        box.setInformativeText(
+            tr(
+                "Update it in your software store (Discover, GNOME Software or Bazaar), "
+                "then restart Nadare."
+            )
+        )
+        store = box.addButton(tr("Open software store"), QMessageBox.ButtonRole.ActionRole)
+        store.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(f"appstream:{flatpakupdate.APP_ID}"))
+        )
+        copy = box.addButton(tr("Copy command"), QMessageBox.ButtonRole.ActionRole)
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(flatpakupdate.COMMAND))
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.setDefaultButton(store)
+        box.exec()
 
     def _begin_self_update(self) -> None:
         info = self._update_info

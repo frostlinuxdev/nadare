@@ -655,6 +655,18 @@ class DirectBackend(
         except OSError:
             log.debug("%s: could not remove predownload state", self.display_name, exc_info=True)
 
+    def _predownload_files(
+        self, plan: directdl.Plan, installed: str
+    ) -> list[directdl.RemoteFile] | None:
+        """The files to fetch ahead; ``None``: every file the plan would still download."""
+        if plan.sophon or kuropatch.EXTRA_KEY not in (plan.extra or {}):
+            return None
+        try:
+            patches = kuropatch.prepare(plan, installed, self._patch_fetch)
+        except directdl.DirectError:
+            return None
+        return kuropatch.predownload_files(patches, plan) if patches.found else None
+
     def predownload(self) -> dict[str, Any]:
         """Fetch the next version into its cache while the game stays playable."""
         self.ctx.cancel.raise_if_cancelled()
@@ -678,18 +690,7 @@ class DirectBackend(
         if self.background is None:
             self._remove_other_predownload_caches(cache)
         workers = directdl.worker_cap(plan, profile_value(self.ctx.profile, "download_workers"))
-        files = None
-        if (
-            not plan.sophon
-            and isinstance(plan.extra, Mapping)
-            and kuropatch.EXTRA_KEY in plan.extra
-        ):
-            try:
-                patches = kuropatch.prepare(plan, str(record["version"]), self._patch_fetch)
-            except directdl.DirectError:
-                patches = None
-            if patches is not None and patches.found:
-                files = kuropatch.predownload_files(patches, plan)
+        files = self._predownload_files(plan, str(record["version"]))
         if self.background is not None:
             files = self._background_predownload_files(plan, cache, files)
             self._remove_other_predownload_caches(cache)
