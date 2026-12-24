@@ -1,6 +1,6 @@
 pkgbase = nadare-bin
 	pkgdesc = Open-source Linux launcher for anime gacha games (prebuilt AppImage)
-	pkgver = 0.1.0b40
+	pkgver = 0.1.0b45
 	pkgrel = 1
 	url = https://github.com/frostlinuxdev/nadare
 	arch = x86_64
@@ -42,13 +42,13 @@ pkgbase = nadare-bin
 	optdepends = xdelta3: apply Brown Dust 2 update patches (otherwise a full download)
 	optdepends = python-gobject: use the system WebKit sign-in window instead of downloading the helper
 	optdepends = webkit2gtk-4.1: use the system WebKit sign-in window instead of downloading the helper
-	provides = nadare=0.1.0b40
+	provides = nadare=0.1.0b45
 	conflicts = nadare
 	conflicts = nadare-git
-	noextract = Nadare-0.1.0b40-x86_64.AppImage
+	noextract = Nadare-0.1.0b45-x86_64.AppImage
 	options = !strip
 	options = !debug
-	source = Nadare-0.1.0b40-x86_64.AppImage::https://github.com/frostlinuxdev/nadare/releases/download/v0.1.0b40/Nadare-0.1.0b40-x86_64.AppImage
-	sha256sums = 4a79f730e62d589152d8897922c7b43888e4901811428678dbf7dd8e53b44273
+	source = Nadare-0.1.0b45-x86_64.AppImage::https://github.com/frostlinuxdev/nadare/releases/download/v0.1.0b45/Nadare-0.1.0b45-x86_64.AppImage
+	sha256sums = 9439bbdc22f59c0792966578d9f51c8d54d3c556b7b35ca7de92a578ad4ac1cf
 
 pkgname = nadare-bin
