@@ -52,7 +52,6 @@
 |---|---|---|
 | **Flatpak** (recommended) | Open **[nadare.flatpakref](https://flatpak.nadare.app/nadare.flatpakref)** in your software centre. Bazzite / Bazaar: **[nadare.flatpak](https://flatpak.nadare.app/nadare.flatpak)** | Your software centre |
 | **AppImage** | Download from the [latest release](https://github.com/frostlinuxdev/nadare/releases/latest), allow it to run, open it | Nadare updates itself |
-| **paru** | [Set up paru once](packaging/aur/nadare-bin/README.md), then install `nadare-bin`. makepkg works too | `paru -Syu`, with your system |
 
 Pick one. Terminal: `flatpak install --user https://flatpak.nadare.app/nadare.flatpakref`.
 Step by step with pictures, requirements and checksums: **[docs/INSTALL.md](docs/INSTALL.md)**.
