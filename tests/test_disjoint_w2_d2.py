@@ -32,8 +32,8 @@ def test_an_incomplete_install_is_shown_as_not_installed_and_hidden(tmp_path, qa
         card = window.library._cards["alpha"]
         seen = {
             "sidebar_installed": is_installed(status),
-            "card_badge_hidden": card.badge.isHidden(),
-            "card_badge": card.badge.text(),
+            "card_dimmed": card.art.dim,
+            "card_state": card.meta_label.text(),
             "card_play_hidden": card.play_button.isHidden(),
             "page_badge": window.game.badge.text(),
             "page_badge_hidden": window.game.badge.isHidden(),
@@ -49,8 +49,8 @@ def test_an_incomplete_install_is_shown_as_not_installed_and_hidden(tmp_path, qa
         seen["hidden"] = "alpha" not in window.sidebar_games.profiles()
         assert seen == {
             "sidebar_installed": False,
-            "card_badge_hidden": False,
-            "card_badge": "NOT INSTALLED",
+            "card_dimmed": True,
+            "card_state": "Not installed",
             "card_play_hidden": True,
             "page_badge": "NOT INSTALLED",
             "page_badge_hidden": False,

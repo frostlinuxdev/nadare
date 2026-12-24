@@ -116,7 +116,7 @@ def test_the_headless_run_ends_with_a_plain_done_line(tori, tmp_path):
     tori.ctx.emit = events.append
     externalops.run(tori, TORI.id, consent=True, **_fakes(tmp_path))
     done = [e.message for e in events if e.kind == "done"]
-    assert done and "torikushiii" in done[-1] and "Launch" in done[-1]
+    assert done and "torikushiii" in done[-1] and "Press Play" in done[-1]
 
 
 # ---------------------------------------------------------------- 4: KiboTL stays retired

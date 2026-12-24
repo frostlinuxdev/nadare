@@ -28,9 +28,10 @@ def update_size_line(extensions: Mapping[str, object]) -> str:
     """What the pending update downloads and needs free, from a status's own figures (#1966).
 
     ``""`` when the backend published neither (it has not checked yet, or its publisher
-    says nothing). Both sizes are ints in status data, never booleans.
+    says nothing). The space is the figure the "Not enough disk space" error names (#2827).
+    Both sizes are ints in status data, never booleans.
     """
-    from .diskspace import human_size
+    from .diskspace import free_needed, human_size
 
     def size(key: str) -> int:
         value = extensions.get(key)
@@ -46,7 +47,7 @@ def update_size_line(extensions: Mapping[str, object]) -> str:
         return f"Estimated update download is {human_size(download)}."
     text = f"Update: about {human_size(download)} download"
     if disk:
-        text += f", {human_size(disk)} free needed"
+        text += f", {human_size(free_needed(disk))} free needed during the update"
     return text + "."
 
 

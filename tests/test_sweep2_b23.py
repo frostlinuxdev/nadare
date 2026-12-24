@@ -123,6 +123,9 @@ def test_send_uses_a_short_timeout_and_no_introspection(monkeypatch):
         def errorName(self):
             return ""
 
+        def arguments(self):
+            return [7]
+
     class Bus:
         def isConnected(self):
             return True

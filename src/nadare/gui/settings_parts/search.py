@@ -13,10 +13,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, Qt, QTimer
+from PyQt6.QtCore import QEvent, QRect, Qt, QTimer
 from PyQt6.QtGui import QFontMetrics, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractButton,
+    QAbstractSpinBox,
     QComboBox,
     QFormLayout,
     QFrame,
@@ -27,6 +28,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .. import i18n
+from ..theme import scaled, text_scaled
 
 #: Hint rows: a muted label under the setting it explains.
 _HINT_STYLES = frozenset({"Muted", "Subtitle"})
@@ -65,6 +67,10 @@ class SettingsSearchForm(QFormLayout):
 
     def __init__(self, page: SearchMixin) -> None:
         super().__init__()
+        # With much larger text a label and its field do not fit side by side in a small window.
+        large = text_scaled(100) >= scaled(120)
+        wrap = QFormLayout.RowWrapPolicy
+        self.setRowWrapPolicy(wrap.WrapLongRows if large else wrap.DontWrapRows)
         self._search_page = page
         self._page_visible: dict[int, bool] = {}
         self._search_rows: set[int] = set()
@@ -83,8 +89,12 @@ class SettingsSearchForm(QFormLayout):
         heights it had, as long as the width stays the same, so a row of wrapped
         text could be left too short and its parts overlapped (until a resize).
         """
+        place = self.geometry()  # read first: invalidate() empties it
         self.invalidate()
-        self.setGeometry(self.geometry())
+        self.setGeometry(QRect())  # another width, or Qt keeps the row heights it had
+        if place.isValid():
+            self.invalidate()
+            self.setGeometry(place)
 
     def _set_row_shown(self, row: int, visible: bool) -> None:
         super().setRowVisible(row, visible)
@@ -135,7 +145,27 @@ class SettingsSearchForm(QFormLayout):
     def addRow(self, *args) -> None:  # noqa: N802 - Qt naming
         """Add a row and watch its widgets for the page hiding/showing them directly."""
         super().addRow(*args)
-        self._watch_row(self.rowCount() - 1)
+        row = self.rowCount() - 1
+        label, field = _row_widgets(self, row)
+        if isinstance(label, QLabel) and label.text() and not isinstance(field, QLabel):
+            label.setObjectName("FieldLabel")
+            label.setMinimumHeight(scaled(36))  # centred on a one-line field beside it
+        self._watch_row(row)
+        self._name_fields(self.rowCount() - 1)
+
+    def _name_fields(self, row: int) -> None:
+        """Name the fields inside a box after the row's label, for screen readers (#2671).
+
+        Qt ties a label to a field that is the row itself, but not to one with a Browse
+        button or a help line around it.
+        """
+        label, box = _row_widgets(self, row)
+        if box is None or not isinstance(label, QLabel):
+            return
+        for kind in (QLineEdit, QComboBox, QAbstractSpinBox):
+            for editor in box.findChildren(kind):
+                if not editor.accessibleName():
+                    editor.setAccessibleName(label.text())
 
     def _watch_row(self, row: int) -> None:
         label, field = _row_widgets(self, row)
@@ -185,6 +215,13 @@ class SettingsSearchCard(QFrame):
         super().__init__()
         self._search_page = page
         self._page_visible: bool | None = None
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            # A form keeps the heights its wrapped text had at the old width.
+            for form in self.findChildren(SettingsSearchForm):
+                form._relayout.start()
 
     def page_visible(self) -> bool:
         # Cards start visible; the page records a hide through setVisible below.
@@ -293,6 +330,7 @@ class SearchMixin:
         self.search = SettingsSearchEdit()
         self.search.setMaxLength(_QUERY_MAX_CHARS)
         self.search.setPlaceholderText(i18n.tr("Search settings"))
+        self.search.setAccessibleName(i18n.tr("Search settings"))
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._search_changed)
         self.search_empty = QLabel("")
@@ -371,6 +409,7 @@ class SearchMixin:
         self._search_loading = False
         self._search_tab = self.tabs.currentIndex()
         self._search_reapply()
+        self.sections.refresh()
 
     def _search_options_toggled(self, _checked: bool) -> None:
         """Show advanced options changed the rows; keep the active query applied."""

@@ -171,19 +171,21 @@ def _read_made_links(home: Path, env: Mapping[str, str]) -> dict[str, str]:
 
 
 def _record_made_link(link: Path, target: Path, *, home: Path, env: Mapping[str, str]) -> None:
-    made = _read_made_links(home, env)
-    if made.get(str(link)) == str(target):
+    if _read_made_links(home, env).get(str(link)) == str(target):
         return
-    made[str(link)] = str(target)
-    try:
-        atomicfile.write(
-            _links_record_path(home, env),
-            json.dumps(made, sort_keys=True).encode("utf-8"),
-            mode=0o644,
-            make_parent=True,
-        )
-    except OSError:
-        pass
+    record = _links_record_path(home, env)
+    with atomicfile.locked(record):
+        made = _read_made_links(home, env)
+        made[str(link)] = str(target)
+        try:
+            atomicfile.write(
+                record,
+                json.dumps(made, sort_keys=True).encode("utf-8"),
+                mode=0o644,
+                make_parent=True,
+            )
+        except OSError:
+            pass
 
 
 def _is_nadare_link(path: Path, *, home: Path, env: Mapping[str, str]) -> bool:

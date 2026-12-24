@@ -86,7 +86,7 @@ def test_added_marker_updates_with_installed_kinds(qapp):
         assert not card.added_marker.isVisible()
         page.set_installed_kinds(frozenset({"direct-pgr"}))
         qapp.processEvents()
-        assert card.added_marker.text() == "Added"
+        assert card.added_marker.text() == "In library"
         assert card.added_marker.isVisible()
         page.set_installed_kinds(frozenset())
         assert not card.added_marker.isVisible()
@@ -94,23 +94,18 @@ def test_added_marker_updates_with_installed_kinds(qapp):
         page.close()
 
 
-def test_card_shows_tier_delivery_and_optional_size(qapp):
+def test_card_shows_tier_and_optional_size_and_names_its_delivery(qapp):
     entry = next(item for item in entries() if item.kind == "direct-pgr")
     card = StoreCard(entry)
+    no_size = StoreCard(replace(entry, size_bytes=None))
     try:
-        assert card.tier_badge.text() == entry.tier
-        assert card.tier_badge.toolTip() == entry.tier_help
-        assert card.delivery_label.text() == entry.delivery_label
-        assert card.size_label.text() == f"~{human_size(entry.size_bytes)}"
-
-        no_size = StoreCard(replace(entry, size_bytes=None))
-        try:
-            assert no_size.size_label.text() == ""
-            assert no_size.size_label.isHidden()
-        finally:
-            no_size.deleteLater()
+        assert card._meta == f"{entry.tier} · ~{human_size(entry.size_bytes)}"
+        assert no_size._meta == entry.tier
+        for text in (entry.delivery_label, entry.tier_help):
+            assert text in card.toolTip()
     finally:
         card.deleteLater()
+        no_size.deleteLater()
 
 
 @pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space])
@@ -143,12 +138,10 @@ def test_yostar_cards_show_a_size_and_bpsr_matches_its_page_text(qapp):
             qapp.processEvents()
             card = page._cards[kind]
             size = backends.download_size_hint(kind)
-            assert size and not card.size_label.isHidden()
-            assert card.size_label.text() == f"~{human_size(size)}"
-        notice = backends.page_notice("direct-bpsr")[0]
+            assert size
+            assert f"~{human_size(size)}" in card._meta
         download = human_size(backends.download_size_hint("direct-bpsr"))
-        assert f"about {download} to download" in notice
-        assert page._cards["direct-bpsr"].size_label.text() == f"~{download}"
+        assert f"~{download}" in page._cards["direct-bpsr"]._meta
     finally:
         page.close()
 
@@ -271,7 +264,7 @@ def test_a_store_tile_keeps_its_kind_for_the_index_and_carries_the_steam_app_id(
     finally:
         page.close()
     profile, art_kind, kwargs = seen[0]
-    assert art_kind == "cover" and kwargs == {"art": "wide"}
+    assert art_kind == "cover" and kwargs == {}
     assert profile["backend"] == kind
     assert profile.get("steam_app_id") == app_id
 

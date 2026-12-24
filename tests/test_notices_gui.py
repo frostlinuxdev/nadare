@@ -121,7 +121,13 @@ def test_a_notice_targeting_an_installed_game_is_shown(tmp_path, qapp, monkeypat
     monkeypatch.setattr(notices, "load", lambda *a, **k: [_n(kinds=["direct-endfield"])])
     window = MainWindow(Config.load(tmp_path / "config.json"))
     try:
-        assert _wait(qapp, lambda: not window.notice_banner.isHidden())
+        # The game's own page is open: it lists the notice, so the bar does not repeat it.
+        assert _wait(qapp, lambda: window._notice is not None)
+        assert window.stack.currentWidget() is window.game
+        assert window.notice_banner.isHidden()
+        assert window.game._known_issues
+        window.show_library()
+        assert not window.notice_banner.isHidden()
     finally:
         _close(window, qapp)
 

@@ -86,7 +86,10 @@ def _mounts() -> list[tuple[str, str]]:
 
 def _mount_of(path: str | os.PathLike[str]) -> tuple[str, str] | None:
     """``(file system type, major:minor)`` of the innermost mount holding ``path``."""
-    target = os.path.realpath(os.fspath(path))
+    try:
+        target = os.path.realpath(os.fspath(path))
+    except ValueError:  # a NUL in the path: no file system holds it
+        return None
     best: tuple[int, str, str] | None = None
     for point, kind, dev in _mount_entries():
         inside = target == point or point == "/" or target.startswith(point.rstrip("/") + "/")
@@ -145,6 +148,16 @@ def is_windows_format(path: str | os.PathLike[str]) -> bool:
     return is_ntfs(path) or _fat_type(path, fs_type(path)) is not None
 
 
+#: The biggest file FAT12/16/32 can hold: its size field has 32 bits. exFAT has no such limit.
+FAT_MAX_FILE = 2**32 - 1
+
+
+def max_file_size(path: str | os.PathLike[str]) -> int | None:
+    """The biggest file the drive at ``path`` can hold, or ``None`` when no limit matters."""
+    fat = _fat_type(path, fs_type(path))
+    return FAT_MAX_FILE if fat is not None and _NO_LINKS[fat] == "FAT" else None
+
+
 def _nearest_existing(path: Path) -> Path | None:
     for candidate in (path, *path.parents):
         if candidate.is_dir():
@@ -154,8 +167,10 @@ def _nearest_existing(path: Path) -> Path | None:
 
 def check_writable(path: str | os.PathLike[str]) -> None:
     """Can Nadare write here or create the missing folders? Never create a test file."""
-    folder = Path(path).expanduser()
+    folder = Path(os.path.expanduser(path))
     while not folder.exists() and folder.parent != folder:
+        if folder.is_symlink():
+            raise NotADirectoryError(f"{folder} is a link to a folder that does not exist.")
         folder = folder.parent
     if not folder.is_dir():
         raise NotADirectoryError(f"{folder} is not a folder.")

@@ -39,8 +39,10 @@ from . import (
     paths,
     prefixguard,
     process,
+    pvlocales,
     sandbox,
     sandboxpaths,
+    shadercache,
     steamrtbox,
     userns,
 )
@@ -876,6 +878,45 @@ def _bind_target(
     return (None, reason) if reason else (target, "")
 
 
+def _started_programs(argv: list[str]) -> list[str]:
+    """The program ``argv`` starts, and the one the MangoHud wrapper starts in turn."""
+    if argv and Path(argv[0]).name == "mangohud":
+        return argv[:1] + (argv[2:3] if argv[1:2] == ["--dlsym"] else argv[1:2])
+    return argv[:1]
+
+
+def wine_files(program: Path) -> list[Path]:
+    """What a plain Wine needs beside its ``bin/wine``: its other programs, libraries and data.
+
+    Only these, never the folder above ``bin``: for ``~/.local/bin/wine`` that one also holds
+    other programs' data (#2726). Empty for a program that is not a Wine with its libraries.
+    """
+    root = program.parent.parent
+    if not program.name.startswith("wine") or program.parent.name != "bin":
+        return []
+    libraries = [root / name for name in ("lib", "lib32", "lib64")]
+    if not any((folder / "wine").is_dir() for folder in libraries):
+        return []
+    tools = sorted(path for path in program.parent.glob("wine*") if path.is_file())
+    return [path for path in (*tools, *libraries, root / "share/wine") if path.exists()]
+
+
+#: Run plain Wine's program, then wait for its server; keep the program's exit code. The Sandbox
+#: ends every process in it when its command returns: a server still saving the registry, or the
+#: game a launcher started before it closed (#2727). umu waits by itself; the Flatpak has a wait.
+_WAIT_FOR_PLAIN_WINE = 'w=$1; shift; "$@"; s=$?; "$w" -w; exit $s'
+
+
+def _until_wine_ends(argv: list[str]) -> list[str]:
+    for name in _started_programs(argv):
+        server = Path(name).with_name("wineserver")
+        if Path(name).name.startswith("wine") and not server.is_file():
+            server = (_existing(name) or server).with_name("wineserver")  # a link to the build
+        if Path(name).name.startswith("wine") and server.is_file():
+            return ["/bin/sh", "-c", _WAIT_FOR_PLAIN_WINE, "nadare", str(server), *argv]
+    return argv
+
+
 #: Proton verbs that take the program as the next argument.
 _PROTON_VERBS = frozenset({"run", "waitforexitandrun", "runinprefix"})
 
@@ -923,6 +964,18 @@ def game_drive(
         if str(parent) != "/" and is_mount(str(parent)):
             return str(parent)
     return "/"
+
+
+def _shader_folders(cache: Path | None, env: Mapping[str, str]) -> list[tuple[Path, bool]] | None:
+    """``(folder, read-only)`` to show on top of the cache folder; ``None``: do not show it."""
+    if cache is None:
+        return None
+    try:
+        shared, own = shadercache.sandbox_folders(cache, env)
+    except OSError as exc:
+        log.warning("Sandbox: leaving out the cache folder %s: %s", cache, exc)
+        return None
+    return [(shared, True), *((folder, False) for folder in own)]
 
 
 def _shared_temp_dirs() -> list[Path]:
@@ -1193,16 +1246,21 @@ def wrap(
     cache_target, cache_why = _bind_target(cache, real_home, directory=True)
     if cache_why:
         log.warning("Sandbox: not binding the cache folder %s: %s", cache, cache_why)
-    bind(cache_target)
-    if cache_target is not None:
+    shaders = _shader_folders(cache, env) if cache_target is not None else None
+    if cache is not None and cache_target is not None and shaders is not None:
+        bind(cache_target)
         alias(cache)
+        # Every game shares this folder: another game's shaders are read-only (#2722).
+        for folder, read_only_folder in shaders:
+            flags.extend(["--ro-bind" if read_only_folder else "--bind", str(folder), str(folder)])
+            alias(cache / folder.relative_to(cache_target), read_only=read_only_folder)
+    if cache is not None:
+        locales = cache.with_name(pvlocales.FOLDER)
+        bind(_bind_target(locales, real_home, directory=True)[0], read_only=True)
+        alias(locales, read_only=True)
     # The program being started may itself live in a hidden folder (umu-run or a wine build in
     # ~/.local/bin, or anything under the private /tmp): bind it back or bwrap cannot start it.
-    programs = argv[:1]
-    if argv and Path(argv[0]).name == "mangohud":
-        # The overlay starts umu, which may also live in the hidden home or /tmp.
-        programs += argv[2:3] if argv[1:2] == ["--dlsym"] else argv[1:2]
-    for executable in programs:
+    for executable in _started_programs(argv):
         program = _existing(executable) if Path(executable).is_absolute() else None
         if (
             program is not None
@@ -1216,6 +1274,8 @@ def wrap(
                 bind(appdir, read_only=True)
             else:
                 bind(program, read_only=True)
+                for path in wine_files(program):
+                    bind(_bind_target(path, real_home)[0], read_only=True)
         if program is not None and program.is_file():
             alias(executable, read_only=True)
 
@@ -1318,7 +1378,7 @@ def wrap(
         if _is_loader_env(key):
             flags.extend(["--setenv", key, value])
             del wrapped_env[key]
-    return [bwrap, *flags, "--", *argv], wrapped_env
+    return [bwrap, *flags, "--", *_until_wine_ends(argv)], wrapped_env
 
 
 #: Run the program, then wait for Wine's server in the prefix Proton uses; keep the program's exit
@@ -1402,6 +1462,28 @@ def _expose(
     exposed.append(target)
     option = "--sandbox-expose-path-ro" if read_only else "--sandbox-expose-path"
     flags.append(f"{option}={target}")
+
+
+def _cache_folders(cache: Path, shaders: Iterable[tuple[Path, bool]]) -> list[Path]:
+    """The folders of ``cache`` this game may write: all but the shader caches, and its own there.
+
+    ``wrap`` shows the whole cache with the other games' shaders read-only on top (#2722).
+    Flatpak mounts every read-only folder last (measured, 1.16.6 and 1.18.6), so that would
+    cover the game's own shader cache and nothing it compiles would be kept. A folder that is
+    not shown is an empty one that ends with the game.
+    """
+    folders = [cache / name for name in ("fontconfig", "nvidia", "protonfixes")]
+    with contextlib.suppress(OSError):
+        for folder in folders:
+            folder.mkdir(exist_ok=True)
+    shared = {folder for folder, read_only in shaders if read_only}
+    with contextlib.suppress(OSError):
+        folders = [entry for entry in sorted(cache.iterdir()) if entry not in shared]
+    # A link here could have been left by a game: never what it points to.
+    return [
+        *(folder for folder in folders if folder.is_dir() and not folder.is_symlink()),
+        *(folder for folder, read_only in shaders if not read_only),
+    ]
 
 
 def die_with_parent(argv: list[str], *, parent_pid: int | None = None) -> list[str]:
@@ -1501,12 +1583,24 @@ def wrap_flatpak(
     cache_target, cache_why = _bind_target(cache, real_home, directory=True)
     if cache_why:
         log.warning("Sandbox: not exposing the cache folder %s: %s", cache, cache_why)
-    _expose(flags, exposed, cache_target)
+    shaders = _shader_folders(cache, env) if cache_target is not None else None
+    if shaders is not None:
+        for folder in _cache_folders(cache_target, shaders):
+            _expose(flags, exposed, folder)
     if cache is not None:
         wrapped_env["XDG_CACHE_HOME"] = str(cache)
 
     for path in read_only:
         _expose(flags, exposed, path, read_only=True)
+    # A plain Wine the player keeps in a folder of their own; Flatpak's /usr and /app are there.
+    wines = [
+        name
+        for name in _started_programs(argv)
+        if Path(name).is_absolute() and not name.startswith(("/usr/", "/app/"))
+    ]
+    for program in filter(None, map(_existing, wines)):
+        for path in wine_files(program):
+            _expose(flags, exposed, _bind_target(path, real_home)[0], read_only=True)
 
     # The game's own path tables (#1955): Flatpak can expose paths but has no private folder or
     # link to make, so those two kinds are left out here with a line each.
@@ -1541,7 +1635,7 @@ def wrap_flatpak(
 
     # Flatpak exposes the target of a path reached through a symlink (~/Games -> another drive),
     # never the symlink path itself (measured), so the game is told the target paths.
-    moved = _moved_paths((prefix, install_dir, runner_dir, cache, *read_only))
+    moved = _moved_paths((prefix, install_dir, runner_dir, cache, *read_only, *wines))
     argv = [_to_real(part, moved) for part in argv]
     wrapped_env = {key: _to_real(value, moved) for key, value in wrapped_env.items()}
 
@@ -1576,7 +1670,7 @@ def wrap_flatpak(
     fd, env_file = tempfile.mkstemp(prefix="nadare-sandbox-env-", dir=env_dir)
     with os.fdopen(fd, "wb") as handle:
         for key, value in wrapped_env.items():
-            handle.write(f"{key}={value}\0".encode())
+            handle.write(os.fsencode(f"{key}={value}\0"))
 
     command = die_with_parent(
         [

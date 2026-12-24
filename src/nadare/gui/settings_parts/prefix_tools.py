@@ -8,6 +8,7 @@ Split out of :mod:`nadare.gui.settings`; the code is unchanged.
 from __future__ import annotations
 
 import copy
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -21,26 +22,21 @@ from PyQt6.QtWidgets import (
     QPushButton,
 )
 
-from ...core import folderproof, gamefacts, inuse
+from ...core import gamefacts, inuse, newplace
 from ...core import libraries as core_libraries
 from ...core import process as process_core
 from ...core.backends import create as create_backend
 from ...core.config import Config
+from ...core.newplace import has_game_files  # noqa: F401 - used through this module
 from .. import i18n
 from ..found_copies import FoundCopiesDialog
-from ..library_picker import resolve_other_folder
 from ..workers import CallTask
 
 if TYPE_CHECKING:
     from ...core import gamefinder
     from ...core import relink as relink_core
 
-
-def has_game_files(folder: Path) -> bool:
-    """Whether ``folder`` holds more than Nadare's own manifest (a partial download, say)."""
-    ours = {core_libraries.MANIFEST_NAME, core_libraries.MANIFEST_TMP_NAME}
-    ours |= folderproof.MARKER_NAMES  # Nadare's proof markers are its own too
-    return any(entry.name not in ours for entry in folder.iterdir())
+log = logging.getLogger("nadare.gui.settings")
 
 
 #: What the relink probe answers when the game runs (one rule: gamefacts.is_running).
@@ -140,6 +136,17 @@ class PrefixToolsMixin:
         # The Prefix tools start a program in the prefix, so they wait for the same answer.
         for button in self._prefix_tool_buttons.values():
             button.setEnabled(self._game_idle)
+        self._sync_import_move()
+
+    def _sync_import_move(self) -> None:
+        """"Move into a library" waits like Move does, and says so (#2823)."""
+        self.import_move_button.setEnabled(self._game_idle and not self._moving)
+        self.import_move_button.setToolTip(
+            "Move this game's folder and Wine prefix into one of your libraries, where Nadare "
+            "manages it like a game it installed."
+            if self._game_idle
+            else "Available once Nadare has confirmed the game is not running."
+        )
 
     def _run_prefix_tool(self, tool: str) -> None:
         """Run one fixed Windows tool in this game's prefix, off the GUI thread (#1944).
@@ -187,13 +194,42 @@ class PrefixToolsMixin:
             return
 
         from ...core import gamefinder
-        from ...core import relink as relink_core
         from ...core.catalogspecs import game_specs
 
         spec = next(
             (item for item in game_specs() if item.kind == profile.get("backend")), None
         )
-        copies = [c for c in gamefinder.find_copies(config, name, spec) if not c.recorded]
+        # It reads every library, which can take long on a slow or sleeping drive.
+        snapshot = config.snapshot()
+        self.change_location_button.setEnabled(False)
+
+        def ready(copies: list[gamefinder.Copy]) -> None:
+            if sip.isdeleted(self):
+                return
+            # Another game's page may be open by now; its button must not act for this one.
+            if self._config is config and self._profile == name and name in config.profiles:
+                self.change_location_button.setEnabled(True)
+                self._change_location_with(config, name, copies)
+
+        def failed(message: str) -> None:
+            log.warning("could not look for copies of %s: %s", name, message)
+            ready([])
+
+        task = CallTask(
+            lambda: [c for c in gamefinder.find_copies(snapshot, name, spec) if not c.recorded]
+        )
+        task.signals.done.connect(ready)
+        task.signals.failed.connect(failed)
+        QThreadPool.globalInstance().start(task)
+
+    def _change_location_with(
+        self, config: Config, name: str, copies: list[gamefinder.Copy]
+    ) -> None:
+        """Ask about the ``copies`` found, or for a new library when there are none."""
+        from ...core import gamefinder
+        from ...core import relink as relink_core
+
+        profile = config.profiles[name]
         if copies:
             choice = self._choose_found_copy(name, copies)
             if choice is None or choice == "ignore":
@@ -227,19 +263,12 @@ class PrefixToolsMixin:
                     return
             finally:
                 lock.release()
-            self.load(config, name)
+            self._reload_after_move(config, name)
             self.saved.emit(name)
             return
 
-        from ...core import location
-
         recorded = core_libraries._game_folder(profile, name, None)
-        check_folders: list[Path] = list(location.game_folders(profile, name))
-        for key in ("install_dir", "prefix"):
-            raw = location._setting(profile, key)
-            if raw:
-                check_folders.append(Path(raw).expanduser())
-        if any(folder.is_dir() and has_game_files(folder) for folder in check_folders):
+        if newplace.holds_files(profile, name):
             # A partial download or existing half is there: only Move can keep it safe (#2517 A-8).
             self._move_prefix()
             return
@@ -250,89 +279,23 @@ class PrefixToolsMixin:
         library = self._choose_library(config, f"Install {title} into which library?", start)
         if library is None:
             return
-        library_path = resolve_other_folder(library)
         try:
-            relink_core.check_move_storage(profile)
-            relink_core.check_library_target(library_path)
-            relink_core.check_place(library_path, library=True)
+            newplace.commit(config, name, newplace.plan(config, name, library))
         except relink_core.RelinkError as exc:
-            QMessageBox.warning(self, "Change location", str(exc))
+            QMessageBox.warning(self, i18n.tr("Change location"), str(exc))
             return
-        home = relink_core.free_home(
-            library_path, core_libraries.game_folder_name(title), config.profiles
-        )
-        who = relink_core._inside_other(config.profiles, name, home)
-        if who:
-            # Never inside another game's folder (storage review round 3, A-1).
-            QMessageBox.warning(
-                self, "Change location", f"{home} is inside the folder of {who}. Pick another."
-            )
-            return
-        lock = process_core.OperationLock(name)
-        try:
-            lock.acquire()  # an install in another window writes to the folders this replaces
-        except process_core.ProfileLockError:
-            QMessageBox.warning(
-                self, i18n.tr("Change location"), process_core.OPERATION_BUSY.format(name=name)
-            )
-            return
-        try:
-            saved = self._save_new_location(config, name, profile, home, library_path)
-        finally:
-            lock.release()
-        if not saved:
-            return
-        self.load(config, name)
-        self.saved.emit(name)
-
-    def _save_new_location(
-        self, config: Config, name: str, profile: dict[str, Any], home: Path, library_path: Path
-    ) -> bool:
-        """Point a game that has no files yet at ``home``; the caller holds its lock."""
-        from ...core import libraries as core_libraries
-        from ...core import location
-
-        backup = copy.deepcopy(profile)
-        libraries_backup = copy.deepcopy(config.data.get(core_libraries.CONFIG_KEY))
-        try:
-            with config.locked():
-                if profile.get("install_dir") not in (None, ""):
-                    profile["install_dir"] = str(home / "install")
-                profile["prefix"] = str(home / "prefix")
-                profile["owned_dirs"] = [str(home)]
-                # Nadare makes both folders new in the library, so they are its own: without
-                # the record Uninstall would refuse to delete them (storage review C1).
-                made = {"install_dir": home / "install", "prefix": home / "prefix"}
-                trees = [k for k in ("install_dir", "prefix") if profile.get(k) not in (None, "")]
-                profile["owned_trees"] = trees
-                profile["owned_paths"] = {key: str(made[key].resolve()) for key in trees}
-                # Switching a paired profile back to a single-folder Linux library drops
-                # stale storage_layout (#2517 A-8).
-                from ...core import pairedstorage
-
-                profile.pop(pairedstorage.LAYOUT_KEY, None)
-                location.refresh_record(profile, name)
-                try:
-                    core_libraries.add_library(config, library_path)
-                except core_libraries.LibraryError:
-                    pass
-                config.save()
         except OSError as exc:
-            with config.locked():
-                profile.clear()
-                profile.update(backup)
-                if libraries_backup is None:
-                    config.data.pop(core_libraries.CONFIG_KEY, None)
-                else:
-                    config.data[core_libraries.CONFIG_KEY] = libraries_backup
             QMessageBox.critical(self, "Change location", f"Could not save config: {exc}")
-            return False
-        return True
+            return
+        self._reload_after_move(config, name)
+        self.saved.emit(name)
 
     def _first_deletable_backup(self, name: str) -> Path | None:
         """The first recorded backup the removal dialog would also let the user delete."""
         if self._config is None or name not in self._config.profiles:
             return None
+        if not self._config.profiles[name].get("prefix_backups"):
+            return None  # nothing recorded: do not wait on a sleeping drive to find that out
         from ...core import removal
 
         for tree in removal.removable_trees(self._config, name):
@@ -370,13 +333,25 @@ class PrefixToolsMixin:
             return
         from ...core import prefixmove
 
-        try:
-            prefixmove.delete_backup(config, name, target)
-        except (prefixmove.PrefixMoveError, OSError) as exc:
-            QMessageBox.warning(self, "Delete old backup", str(exc))
+        # A prefix holds tens of thousands of files: deleting it here would freeze the window.
+        if self._backup_button is not None:
+            self._backup_button.setEnabled(False)
+        self.note.setText(f"Deleting old prefix backup {target}…")
+        task = CallTask(lambda: prefixmove.delete_backup(config, name, target))
+        task.signals.done.connect(lambda _path: self._backup_deleted(name, target, ""))
+        task.signals.failed.connect(lambda error: self._backup_deleted(name, target, error))
+        QThreadPool.globalInstance().start(task)
+
+    def _backup_deleted(self, name: str, target: Path, error: str) -> None:
+        if sip.isdeleted(self):
             return
-        self.note.setText(f"Deleted old prefix backup {target}")
-        self._refresh_backup_row()
+        if self._backup_button is not None:
+            self._backup_button.setEnabled(True)
+        if name == self._profile:
+            self.note.setText("" if error else f"Deleted old prefix backup {target}")
+            self._refresh_backup_row()
+        if error:
+            QMessageBox.warning(self, "Delete old backup", error)
 
     def _make_relink_button(self) -> QPushButton:
         # Parent to the page so an unplaced button can never become a top-level window (#2288).
@@ -518,12 +493,7 @@ class PrefixToolsMixin:
             return False
         if alive:
             if config is self._config and name == self._profile:
-                editor = self._option_widgets.get("prefix")
-                if isinstance(editor, QLineEdit):
-                    editor.setText(str(plan.changes["prefix"]))
-                if "install_dir" in plan.changes:
-                    self.install_dir.setText(str(plan.changes["install_dir"]))
-                self._loaded_state = self._form_state()
+                self._follow_saved_folders(data)  # other edits stay unsaved
                 self._search_reapply_soon()  # the fields now show the new place (#1855)
             self.saved.emit(name)
         return True

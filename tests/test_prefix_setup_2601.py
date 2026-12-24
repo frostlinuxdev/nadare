@@ -7,9 +7,10 @@ import pytest
 from _backend_helpers import make_context
 from test_steam_wiring import E7, _e7_tree, _Edges
 
-from nadare.backends import direct_strinova, webview2_signin
+from nadare.backends import direct_strinova, webview2_signin, winegame
 from nadare.backends.czn import CznBackend
 from nadare.backends.winegame_parts import installer as installer_part
+from nadare.backends.winegame_parts import launching as launching_part
 from nadare.core.backends import BackendError
 from nadare.gui import steam_wiring
 
@@ -94,3 +95,33 @@ def test_a_failed_wineboot_is_not_taken_for_a_finished_prefix(tmp_path, monkeypa
         assert list(prefix.iterdir()) == []
     else:
         assert (prefix / "mine.txt").read_text() == "keep"
+
+
+@pytest.mark.parametrize("left", ["nothing", "empty", "registry"])
+@pytest.mark.parametrize("sandboxed", [False, True])
+def test_wineboot_runs_in_the_sandbox_on_a_prefix_a_game_has_used(
+    tmp_path, monkeypatch, left, sandboxed
+):
+    """A game can rename ``drive_c``, point ``dosdevices/c:`` at it and leave its own start-up
+    programs in the registry: wineboot starts those (#2724)."""
+    game, order = _strinova(tmp_path, monkeypatch, sandboxed)
+    game._creating_prefix = True
+    prefix = game.prefix()
+    if left != "nothing":
+        prefix.mkdir()
+    if left == "registry":
+        (prefix / "system.reg").write_text("WINE REGISTRY Version 2\n")
+    commands = []
+
+    def boot(argv, env, **_kw):
+        commands.append(argv)
+        (prefix / "drive_c").mkdir(parents=True)
+        return 0
+
+    monkeypatch.setattr(winegame, "stream", boot)
+    monkeypatch.setattr(launching_part, "stream", boot)
+    monkeypatch.setattr(game, "_run_vcredist", lambda **_k: None)
+    assert game._ensure_prefix()
+    boxed = sandboxed and left == "registry"
+    assert commands == [[*(["bwrap"] if boxed else []), *DIRECT, "wineboot", "-u"]]
+    assert order == [WAIT, *(["cleanup"] if boxed else [])]

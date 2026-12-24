@@ -66,8 +66,8 @@ def feed(monkeypatch, tmp_path):
     public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     fingerprint = hashlib.sha1(public).digest()
     pinned = releasesig.PinnedKey(fingerprint.hex().upper(), public)
-    verify = releasesig.verify_detached
-    monkeypatch.setattr(releasesig, "verify_detached", lambda p, s: verify(p, s, key=pinned))
+    verify = releasesig.verify_bytes
+    monkeypatch.setattr(releasesig, "verify_bytes", lambda p, s: verify(p, s, key=pinned))
     state = {"doc": _doc(_hold()), "body_doc": None, "signed_doc": None, "error": None,
              "bad_signature": False, "calls": [], "raw_body": None}
 

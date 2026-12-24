@@ -50,12 +50,12 @@ def test_old_page_indexes_do_not_move(qapp):
     assert PAGE_STORE == 3
 
 
-def test_store_button_is_the_first_nav_item_and_follows_the_page(tmp_path, qapp):
+def test_store_button_comes_after_the_library_and_follows_the_page(tmp_path, qapp):
     window = _window(tmp_path, sample={"backend": "wine", "title": "Sample"})
     try:
         nav = window.store_button.parentWidget().layout()
-        assert nav.indexOf(window.store_button) < nav.indexOf(window.library_button)
-        assert nav.indexOf(window.library_button) < nav.indexOf(window.settings_button)
+        assert nav.indexOf(window.library_button) < nav.indexOf(window.store_button)
+        assert nav.indexOf(window.store_button) < nav.indexOf(window.settings_button)
         window.store_button.click()
         assert window.stack.currentIndex() == PAGE_STORE
         assert window.store_button.property("active") == "true"

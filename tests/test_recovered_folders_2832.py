@@ -77,6 +77,16 @@ def test_the_start_after_a_recovery_offers_no_folder(qapp, tmp_path, game):
         panel.deleteLater()
 
 
+@pytest.mark.parametrize("kind", ["corrupt", "library"])
+def test_either_kind_of_copy_marks_the_state(tmp_path, kind):
+    file = tmp_path / "config.json"
+    file.write_text("{}")
+    assert profilefolders.recovered_copy(file) is None
+    copy = tmp_path / f"config.json.{kind}-20261223"
+    copy.write_text("{}")
+    assert profilefolders.recovered_copy(file) == copy.name
+
+
 def test_a_symlinked_settings_file_is_checked_where_it_really_is(tmp_path):
     real = tmp_path / "dotfiles" / "nadare.json"
     real.parent.mkdir()

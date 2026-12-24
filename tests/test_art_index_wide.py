@@ -12,6 +12,7 @@ from nadare.core import artindex
 
 PORTRAIT = "https://cdn2.unrealengine.com/portrait.jpg"
 WIDE = "https://cdn2.unrealengine.com/wide.jpg"
+GENSHIN_HOSTS = artindex.ALLOWED_HOSTS["direct-genshin"]
 SEED = Path(__file__).resolve().parents[1] / "docs" / "art-index.seed.json"
 
 
@@ -55,12 +56,8 @@ def test_wide_lookup_waits_and_returns_the_wide_candidates():
         }
     )
     artindex.set_loader(lambda: doc)
-    assert artindex.lookup("direct-genshin", art="wide", wait=True) == [
-        (WIDE, ("cdn2.unrealengine.com",))
-    ]
-    assert artindex.lookup("direct-genshin", wait=True) == [
-        (PORTRAIT, ("cdn2.unrealengine.com",))
-    ]
+    assert artindex.lookup("direct-genshin", art="wide", wait=True) == [(WIDE, GENSHIN_HOSTS)]
+    assert artindex.lookup("direct-genshin", wait=True) == [(PORTRAIT, GENSHIN_HOSTS)]
 
 
 def test_a_wide_field_that_is_not_a_list_is_a_broken_document():
@@ -115,9 +112,20 @@ def test_the_seed_still_has_a_cover_for_every_game():
 @pytest.mark.parametrize("art", ["cover", "wide"])
 def test_steam_asset_hosts_are_limited_to_steam_hosted_games(art):
     for kind, hosts in artindex.ALLOWED_HOSTS.items():
-        doc = _doc(**{kind: {art: [_entry(
-            "https://shared.akamai.steamstatic.com/store_item_assets/art.jpg", "wide", 1600, 640
-        )]}})
+        doc = _doc(
+            **{
+                kind: {
+                    art: [
+                        _entry(
+                            "https://shared.akamai.steamstatic.com/store_item_assets/art.jpg",
+                            "wide",
+                            1600,
+                            640,
+                        )
+                    ]
+                }
+            }
+        )
         parsed = artindex.parse(doc) if art == "cover" else artindex.parse_wide(doc)
         assert bool(parsed.get(kind)) == ("shared.akamai.steamstatic.com" in hosts)
 
@@ -127,7 +135,7 @@ def test_cover_only_documents_still_answer_without_wide_art():
     artindex.set_loader(lambda: doc)
     assert artindex.valid_document(doc)
     assert artindex.lookup("direct-genshin", art="wide", wait=True) == []
-    assert artindex.lookup("direct-genshin", wait=True) == [(PORTRAIT, ("cdn2.unrealengine.com",))]
+    assert artindex.lookup("direct-genshin", wait=True) == [(PORTRAIT, GENSHIN_HOSTS)]
 
 
 @pytest.mark.parametrize("kind", ["hbr-yostar", "azurpromilia-jp-yostar"])
@@ -140,3 +148,60 @@ def test_the_seed_has_art_for_the_yostar_games_without_a_news_feed(kind):
     assert cover.get(kind), kind
     assert wide.get(kind), kind
     assert wide[kind][0].width > wide[kind][0].height, kind
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "azurpromilia-jp-yostar",
+        "direct-aethergazer",
+        "direct-bd2",
+        "direct-mongil",
+        "direct-silverpalace",
+        "stove-czn",
+    ],
+)
+def test_the_seed_puts_an_upright_picture_on_the_card(kind):
+    """The Library's cards are upright: a wide picture loses its sides there."""
+    seed = json.loads(SEED.read_text("utf-8"))
+    first, *rest = artindex.parse(seed)[kind]
+    assert first.orientation == "portrait"
+    assert first.height > first.width
+    assert rest, "the wide picture stays behind it as the fallback"
+
+
+def test_arknights_shows_its_launcher_picture_with_the_website_one_behind_it():
+    """Versions that do not know the launcher's host skip it and show the second picture."""
+    first, second = artindex.parse(json.loads(SEED.read_text("utf-8")))["arknights-yostar"]
+    assert first.url.startswith("https://launcher-pkg-ark-en.yo-star.com/")
+    assert second.url.startswith("https://webusstatic.yo-star.com/")
+
+
+@pytest.mark.parametrize(
+    ("kind", "poster"),
+    [
+        ("direct-genshin", "https://act-webstatic.hoyoverse.com/puzzle/hk4e/poster.png"),
+        ("direct-hsr", "https://act-webstatic.hoyoverse.com/puzzle/hkrpg/poster.png"),
+        ("direct-zzz", "https://act-webstatic.hoyoverse.com/puzzle/zzz/poster.png"),
+        ("direct-gfl2-haoplay", "https://res.17996cdn.net/gf2/home/m.webp"),
+    ],
+)
+def test_a_current_poster_comes_from_the_games_own_pages(kind, poster):
+    """The store's poster is of an old version, so the index names the game's own one first."""
+    store = f"https://{artindex.ALLOWED_HOSTS[kind][0]}/600x900.jpg"
+    cover = [_entry(poster, "portrait", 750, 1414), _entry(store, "portrait", 600, 900)]
+    other = "direct-hi3" if "unreal" in store else "direct-wuwa"
+    parsed = artindex.parse(_doc(**{kind: {"cover": cover}, other: {"cover": cover}}))
+    assert [c.url for c in parsed[kind]] == [poster, store]
+    assert [c.url for c in parsed[other]] == [store]  # no other game gets that host
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["direct-genshin", "direct-zzz", "direct-gfl2-haoplay", "direct-aethergazer", "stove-czn"],
+)
+def test_the_seed_has_a_current_upright_cover_first(kind):
+    raw = json.loads(SEED.read_text("utf-8"))["games"][kind]["cover"]
+    parsed = artindex.parse(json.loads(SEED.read_text("utf-8")))[kind]
+    assert parsed[0].orientation == "portrait"
+    assert [c.url for c in parsed] == [c["url"] for c in raw]  # nothing in it is skipped

@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, Qt
-from PyQt6.QtGui import QImage
+from PyQt6.QtGui import QColor, QImage, QImageReader, QLinearGradient, QPainter
 
 from ..core.imagecodec import Closed
 
@@ -74,6 +74,11 @@ class QtImageCodec:
             scaled = _square(source, size)
             return None if scaled is None else _encode(scaled, "PNG")
 
+    def size(self, source: Path) -> tuple[int, int] | None:
+        with self.gate():
+            found = QImageReader(str(source)).size()
+            return (found.width(), found.height()) if found.isValid() else None
+
     def argb_square(self, source: Path, size: int) -> list[int] | None:
         with self.gate():
             scaled = _square(source, size)
@@ -88,6 +93,28 @@ class QtImageCodec:
             bits.setsize(argb.sizeInBytes())
             pixels = array.array("I", bytes(bits))
             return pixels.tolist()[: size * size]
+
+    def logo_card(self, data: bytes, top: str, bottom: str) -> bytes | None:
+        with self.gate():
+            logo = QImage.fromData(data)
+            if logo.isNull():
+                return None
+            width, height = 600, 900
+            logo = logo.scaled(
+                width * 84 // 100,
+                height * 84 // 100,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            card = QImage(width, height, QImage.Format.Format_RGB32)
+            shade = QLinearGradient(0, 0, 0, height)
+            shade.setColorAt(0, QColor(top))
+            shade.setColorAt(1, QColor(bottom))
+            painter = QPainter(card)
+            painter.fillRect(card.rect(), shade)
+            painter.drawImage((width - logo.width()) // 2, (height - logo.height()) // 2, logo)
+            painter.end()
+            return _encode(card, "PNG")
 
 
 def _square(source: Path, size: int) -> QImage | None:

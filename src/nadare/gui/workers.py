@@ -37,6 +37,7 @@ from ..core import (
     friendly,
     gamefacts,
     graphicsapi,
+    inhibit,
     launch_window,
     launchgate,
     operation_policy,
@@ -59,6 +60,7 @@ from ..core.connection_monitor import ConnectionMonitor
 from ..core.events import Cancel, Cancelled, Event
 from ..core.runlog import LOG_LINE_CHARS as LOG_LINE_CHARS
 from ..core.runlog import mask_log_line as mask_log_line
+from . import pooltasks
 
 log = logging.getLogger(__name__)
 
@@ -151,14 +153,23 @@ class CallTask(QRunnable):
     One-shot work that must not block the GUI thread (an artwork download, a
     keyring delete). ``signals.done``/``signals.failed`` are delivered on the
     thread that created the task; a raised exception is reported, never lost.
+    Closing Nadare waits for the task, unless it is ``droppable`` (a picture download).
     """
 
-    def __init__(self, func) -> None:
+    def __init__(self, func, *, droppable: bool = False) -> None:
         super().__init__()
         self.signals = _CallSignals()
         self._func = func
+        self._droppable = droppable
 
     def run(self) -> None:  # noqa: D102 - QRunnable entry point
+        if not self._droppable:
+            self._call()
+        elif not pooltasks.exiting():
+            with pooltasks.droppable():
+                self._call()
+
+    def _call(self) -> None:
         try:
             result = self._func()
         except Exception as exc:  # noqa: BLE001 - reported to the caller
@@ -272,6 +283,10 @@ class BackendWorker(QThread):
                     on_retry=self._runtime_retry_notice,
                 )
             )
+            if self._payload != "automatic":  # nobody waits for that one: the computer may sleep
+                resources.enter_context(
+                    inhibit.while_downloading(self._operation, self._config, self._profile)
+                )
             if self._operation == "status":
                 from ..core.process import ProcessScanRound, use_process_scan_round
 
@@ -463,6 +478,9 @@ class BackendWorker(QThread):
             slug=artwork.slug(profile, title),
             hero_categories=hero_categories,
             hero_key=hero_key,
+            # The launcher feed's background is saved under the same name: a news picture there
+            # would replace it, a thumbnail stretched over the page.
+            with_hero=not supports_media(str(profile.get("backend") or "")),
             deadline=news.NEWS_DEADLINE,
             cancel=self._cancel_token,
         )
@@ -508,12 +526,22 @@ class BackendWorker(QThread):
                 self._cancel_token.raise_if_cancelled()
                 return None
 
+        chosen = artwork.ordered_paths(profile, ("custom_background",))
+        own = chosen[0] if chosen else None  # the player's own picture beats every other
+
         def fallback_hero() -> str | None:
+            if own:
+                return own
             # Already-cached art answers at once; the index is waited for only when there is
             # nothing on disk yet (a background page open must not sit on the network).
             wide = await_media(lambda: artwork.fetch(profile, title, "cover", art="wide"))
             if wide is None:
                 wide = await_media(lambda: artwork.fetch(profile, title, "hero"))
+            if wide is None:
+                # The time ran out before the lookup: art on disk needs none.
+                wide = artwork.cached_art(profile, title, "cover-wide") or artwork.cached_art(
+                    profile, title, "hero"
+                )
             self._cancel_token.raise_if_cancelled()
             return str(wide) if wide is not None else None
 
@@ -540,7 +568,7 @@ class BackendWorker(QThread):
             )
         ) or {}
         self._cancel_token.raise_if_cancelled()
-        hero = cached.get("hero") or fallback_hero()
+        hero = own or cached.get("hero") or fallback_hero()
         return {"kind": "media", "hero": hero, "banners": cached.get("banners", [])}
 
     # ---- emitter plumbing --------------------------------------------------
@@ -1140,6 +1168,12 @@ class BackendController(QObject):
 
         if operation not in BACKGROUND:
             self._paused.pop(profile, None)
+        if worker is not None:
+            # Its thread ended, but its result is still on the way. Taking the slot now would
+            # drop that result; _on_worker_finished starts this one right after it.
+            self._pending[profile] = (operation, payload)
+            self.busy.emit(profile, operation, True)
+            return True
         return self._start_or_wait(profile, operation, payload)
 
     def _start_or_wait(self, profile: str, operation: str, payload: object = None) -> bool:
@@ -1283,9 +1317,10 @@ class BackendController(QObject):
         if worker is not None and worker.operation in _BACKGROUND_OPERATIONS:
             # A pending status probe must not keep the name busy for a re-added game.
             # Only background work: a launch's slot must still reach _finish/launch_ended.
-            self._workers.pop(profile, None)
             if worker.isRunning():
                 worker.cancel()
+                self._detach(profile, worker)  # closing Nadare waits for it
+            self._workers.pop(profile, None)
         self._sync_connection_monitor()
         self._release_waiting()
 

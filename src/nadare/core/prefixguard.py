@@ -23,8 +23,6 @@ from .paths import real as _real
 PERSONAL_FOLDERS = frozenset(
     {"Documents", "Downloads", "Desktop", "Pictures", "Music", "Videos", "Public", "Templates"}
 )
-#: Profile keys that name a folder the game owns.
-_FOLDER_KEYS = ("prefix", "wineprefix", "install_dir")
 
 
 def is_wine_prefix(path: str | os.PathLike[str]) -> bool:
@@ -111,6 +109,9 @@ def unsafe_reason(
     text = str(path)
     if "\x00" in text:
         return "a path cannot contain a NUL character"
+    if not os.path.isabs(os.path.expanduser(text)):
+        # It would name another folder each time Nadare starts from a different one.
+        return _NOT_FULL
     resolved = _real(path)
     home = _real(Path.home())
     reason = place_reason(resolved, home=home)
@@ -133,6 +134,7 @@ def unsafe_reason(
 
 _HOLDS_OTHER_FILES = "a folder that holds other files and is not a Wine prefix"
 _IS_A_FILE = "a file, not a folder"
+_NOT_FULL = "not a full folder path"
 _USED_BY = "already used by "
 
 
@@ -141,6 +143,8 @@ def explain(path: str | os.PathLike[str], reason: str) -> str:
     if reason.startswith(_USED_BY):
         # A folder inside another game's folder is refused as well, so do not suggest one.
         return f"{path} is {reason}. Each game needs its own folder: pick a different one."
+    if reason == _NOT_FULL:
+        return f"{path} is {reason}. Start it with / or ~/, or use Browse."
     if reason == _IS_A_FILE:
         return f"{path} is {reason}. Pick a folder for the Wine prefix instead."
     if reason == _HOLDS_OTHER_FILES:
@@ -235,7 +239,7 @@ def destination_problem(
     path: str | os.PathLike[str], *, library: bool = False, saved: bool = False
 ) -> str | None:
     """Check the actual prefix or the library's games directory before using it."""
-    folder = Path(path).expanduser()
+    folder = Path(os.path.expanduser(path))
     advice = _MOVE if saved else fstype.PICK_FOLDER
     problem = fstype.write_problem(folder)
     if problem:

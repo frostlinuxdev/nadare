@@ -44,10 +44,9 @@ def _contrast(a: str, b: str) -> float:
 
 def test_a_running_game_says_playing(qapp):
     row = _row(Status(state="running", running=True))
-    assert not row.playing_label.isHidden()
-    assert row.playing_label.text() == "Playing"
     assert row.dot.property("kind") == "running" and not row.dot.isHidden()
     assert "Playing" in row.accessibleDescription()
+    assert "Playing" in row.toolTip()  # the rail has no names, so the pointer says it
 
 
 @pytest.mark.parametrize(
@@ -56,25 +55,27 @@ def test_a_running_game_says_playing(qapp):
 )
 def test_other_states_do_not(qapp, status):
     row = _row(status)
-    assert row.playing_label.isHidden()
     assert "Playing" not in row.accessibleDescription()
+    assert "Playing" not in row.toolTip()
 
 
 def test_it_goes_away_when_the_game_stops(qapp):
     row = _row(Status(state="running", running=True))
     row.set_state(Status(state="installed"))
-    assert row.playing_label.isHidden()
+    assert "Playing" not in row.toolTip()
     assert row.dot.isHidden()
 
 
-def test_live_is_readable_in_the_palette_and_used_for_the_dot_and_the_label():
+def test_the_running_dot_is_painted_in_the_live_colour(qapp):
     # Blue-and-black palette (no green, see test_theme): the bright accent, not the update amber.
     assert theme.LIVE == theme.ACCENT_HI and theme.LIVE != theme.WARN
     assert _contrast(theme.LIVE, theme.PANEL) >= 4.5  # the sidebar background
-    css = theme.stylesheet()
-    assert f'QLabel#GameRowDot[kind="running"] {{ background: {theme.LIVE}; }}' in css
-    playing_rule = css.split("QLabel#GameRowPlaying", 1)[1][:80]
-    assert theme.LIVE in playing_rule
+    row = _row(Status(state="running", running=True))
+    image = row.dot.grab().toImage()
+    names = [
+        image.pixelColor(x, image.height() // 2).name() for x in range(image.width())
+    ]
+    assert theme.LIVE in names and theme.WARN not in names
 
 
 def test_no_glow_or_animation(qapp):
@@ -83,12 +84,10 @@ def test_no_glow_or_animation(qapp):
     assert not isinstance(row.dot.graphicsEffect(), QGraphicsDropShadowEffect)
 
 
-def test_the_two_lines_fit_the_row(qapp):
+def test_the_dot_stays_inside_the_row(qapp):
     row = _row(Status(state="running", running=True))
-    row.resize(236, ROW_HEIGHT)
+    row.resize(80, ROW_HEIGHT)
     row.show()
     qapp.processEvents()
-    title, playing = row.title_label.geometry(), row.playing_label.geometry()
-    assert playing.top() >= title.bottom() - 1
-    assert playing.bottom() <= ROW_HEIGHT
+    assert row.rect().contains(row.dot.geometry())
     row.close()

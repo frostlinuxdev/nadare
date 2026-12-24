@@ -126,10 +126,12 @@ def _application():
     app = QApplication.instance()
     if app is None:
         from . import nativedialogs
+        from .memory import return_large_blocks
 
         nativedialogs.apply()
         # argv[0] names the app: Qt's xcb plugin builds WM_CLASS ("nadare", "Nadare") from it and
         # sets none from an empty argv, so X11 docks could not match StartupWMClass (#2306).
+        return_large_blocks()
         app = QApplication(["nadare"])
     return app
 
@@ -373,6 +375,14 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
             "is writable and has free space.",
         )
     previous_handlers = _install_signal_handlers(window)
+    # Before the boxes below: a start or game shortcut used while one is open counts (#2816).
+    if instance is not None:
+        instance.activation_requested.connect(lambda: _activate(window))
+        instance.profile_requested.connect(lambda name: _show_profile(window, name))
+        instance.activation_token_received.connect(
+            lambda token: _activate_with_token(window, token)
+        )
+        window._single_instance = instance  # keep the server alive with the window
     if cfg.notice:
         from PyQt6.QtWidgets import QMessageBox
 
@@ -383,13 +393,6 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
         QMessageBox.information(window, "Nadare", "\n\n".join(moved_notes))
     if hasattr(window, "check_interrupted_runs"):
         window.check_interrupted_runs()
-    if instance is not None:
-        instance.activation_requested.connect(lambda: _activate(window))
-        instance.profile_requested.connect(lambda name: _show_profile(window, name))
-        instance.activation_token_received.connect(
-            lambda token: _activate_with_token(window, token)
-        )
-        window._single_instance = instance  # keep the server alive with the window
     try:
         code = application.exec()
     finally:
@@ -398,6 +401,7 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
     controller = getattr(window, "controller", None)
     window.deleteLater()
     from ..core import imagecodec
+    from . import pooltasks
     from .workers import wait_detached
 
     # No thread may be inside Qt image code while Python finalises (#1062).
@@ -410,7 +414,9 @@ def run(config: Config | None = None, profile: str | None = None) -> int:
             controller.shutdown()
         except Exception:  # noqa: BLE001 - teardown must never raise
             log.debug("final controller shutdown failed", exc_info=True)
-    if not wait_detached(5000) or not gate_ok:
+    # PyQt deletes the signal objects of tasks on the thread pool when Python ends (#1062).
+    pool_ok = pooltasks.wait_for_exit()
+    if not wait_detached(5000) or not gate_ok or not pool_ok:
         # A fetch is still blocked in the network (or a Qt image call outlived its
         # timeout); letting Python tear down its running QThread would abort with a
         # core dump, so leave immediately.

@@ -73,12 +73,17 @@ class PublishedSizesMixin:
             sizes[PUBLISHER_KEY] = size.download
             sizes[FROM_KEY] = self._installed_version()
         elif extra.get("incremental") is True and size.download > 0:
-            # Directory diff staged beside the old install: disk peak is old + new + patch,
-            # so free space needed beyond old on disk is new + patch.
+            # A directory diff needs room for the patch and what it writes beside the old
+            # install; its unchanged files stay where they are (#2888).
             sizes[PUBLISHER_KEY] = size.download
-            installed_new = _int(extra.get("installed_size")) or size.install
-            if installed_new > 0:
-                sizes[DISK_KEY] = size.download + installed_new
+            deltas = [archive for archive in plan.archives if archive.delta is not None]
+            if deltas:
+                root = self.install_dir()
+                written = sum(directdl.delta_space(archive, root) for archive in deltas)
+            else:
+                written = _int(extra.get("installed_size")) or size.install
+            if written > 0:
+                sizes[DISK_KEY] = size.download + written
             sizes[FROM_KEY] = self._installed_version()
         elif plan.sophon:
             # A Sophon update through the publisher's diffs (#1937): their size, but only when

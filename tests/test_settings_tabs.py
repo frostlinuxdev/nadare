@@ -92,6 +92,6 @@ def test_the_tab_bar_is_styled_for_the_dark_theme(qapp):
 
 def test_the_nadare_tab_says_it_is_about_nadare_and_every_game(page):
     labels = [label.text() for label in page.findChildren(QLabel)]
-    assert "NADARE — ALL GAMES" in labels
-    assert any("apply to every game in Nadare" in text for text in labels)
+    assert page.tabs.tabText(page._app_tab) == "Nadare (all games)"
+    assert any("Applies to every game" in text for text in labels)
     assert "LAUNCHER" not in labels

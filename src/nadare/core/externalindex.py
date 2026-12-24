@@ -51,16 +51,13 @@ Validation rules
 
 from __future__ import annotations
 
-import json
 import logging
 import re
-import tempfile
 import time
 from datetime import datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import atomicfile, hosting, indexfetch, releasesig
+from . import atomicfile, hosting, indexfetch, signeddoc
 
 if TYPE_CHECKING:
     from .externalpatch import ExternalTool, Release
@@ -68,18 +65,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 FORMAT_VERSION = 1
-_MAX_BODY_BYTES = 65536
-_MAX_SIG_BYTES = 16384
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
-
-
-def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in out:
-            raise ValueError(f"duplicate JSON field: {key!r}")
-        out[key] = value
-    return out
 
 
 def expected_asset_name(tool: ExternalTool, tag: str) -> str:
@@ -142,17 +128,7 @@ def validate_document(doc: Any, tool: ExternalTool) -> list[Release]:
 
 
 def _verify_and_parse(body: bytes, signature: bytes, tool: ExternalTool) -> list[Release]:
-    if not body or len(body) > _MAX_BODY_BYTES:
-        raise ValueError("invalid external index body size")
-    if not signature or len(signature) > _MAX_SIG_BYTES:
-        raise ValueError("invalid external index signature size")
-    sig_text = signature.decode("ascii")
-    with tempfile.TemporaryDirectory(prefix="nadare-external-sig-") as folder:
-        target = Path(folder) / f"{tool.id}.json"
-        target.write_bytes(body)
-        releasesig.verify_detached(target, sig_text)
-    doc = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_pairs)
-    return validate_document(doc, tool)
+    return validate_document(signeddoc.parse(body, signature.decode("ascii")), tool)
 
 
 def _write_cached(base: str, rel: str, body: bytes, signature: bytes) -> None:
@@ -181,9 +157,9 @@ def load_releases(
 
     for base in bases:
         try:
-            body = indexfetch.open_bytes(base + rel, timeout=timeout, max_bytes=_MAX_BODY_BYTES)
+            body = indexfetch.open_bytes(base + rel, timeout=timeout, max_bytes=signeddoc.MAX_BODY)
             sig = indexfetch.open_bytes(
-                base + rel + ".asc", timeout=timeout, max_bytes=_MAX_SIG_BYTES
+                base + rel + ".asc", timeout=timeout, max_bytes=signeddoc.MAX_SIGNATURE
             )
             releases = _verify_and_parse(body, sig, tool)
         except Exception as exc:  # noqa: BLE001 - fall through to the next mirror

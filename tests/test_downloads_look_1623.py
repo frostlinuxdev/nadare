@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Downloads page: each row shows the game's cover, and the empty page says what to do (#1623)."""
+"""Downloads page: each row shows the game's icon, and the empty page says what to do (#1623)."""
 
 from __future__ import annotations
 
@@ -68,6 +68,28 @@ def test_a_row_shows_a_placeholder_before_any_cover(page):
     assert widget.thumb.pixmap() is not None and not widget.thumb.pixmap().isNull()
 
 
+def test_a_game_without_an_icon_shows_the_letters_of_its_name(page):
+    from nadare.gui.icon_tiles import letter_tile
+
+    page.set_rows([_row("a", game="Blue Protocol")])  # the row's own title carries a version
+    thumb = page.row("a").thumb
+    shown = thumb.pixmap().toImage()
+    size = thumb.width()
+    radius = round(size * 18 / 84)
+    assert shown == letter_tile("Blue Protocol", size, radius).toImage()
+    assert shown != letter_tile("Silver Palace", size, radius).toImage()
+
+
+@pytest.mark.parametrize("width", [700, 1300])
+def test_the_icon_is_square_at_every_width(page, tmp_path, width):
+    page.resize(width, 600)
+    page.set_rows([_row("a", art=[_cover(tmp_path)])])
+    page.wait_for_art()
+    QApplication.processEvents()
+    thumb = page.row("a").thumb
+    assert thumb.width() == thumb.height() == thumb.pixmap().width() == thumb.pixmap().height()
+
+
 def test_the_cover_is_decoded_off_the_gui_thread_and_shown(page, tmp_path):
     page.set_rows([_row("a", art=[_cover(tmp_path)])])
     page.wait_for_art()
@@ -98,17 +120,17 @@ def test_the_empty_page_has_a_heading_and_a_hint(page):
     page.set_rows([])
     assert page.empty_title.isVisibleTo(page)
     assert page.empty_title.text() == "Nothing downloading"
-    assert "Store" in page.empty_label.text()
+    assert "Store" in page.store_btn.text()
     page.set_rows([_row("a")])
     assert not page.empty_title.isVisibleTo(page)
     assert not page.empty_label.isVisibleTo(page)
 
 
-def test_the_window_gives_each_row_the_librarys_cover_candidates(monkeypatch):
+def test_the_window_gives_each_row_the_rails_icon_files(monkeypatch):
     from nadare.gui import main_window as mw
 
     seen = []
-    monkeypatch.setattr(mw, "profile_art_candidates", lambda p: seen.append(p) or ["/x.png"])
+    monkeypatch.setattr(mw, "icon_candidates", lambda p: seen.append(p) or ["/x.png"])
 
     class _W:
         config = type("C", (), {"profiles": {"g": {"title": "G"}, "bad": "x"}})()

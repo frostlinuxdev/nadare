@@ -7,11 +7,10 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QScrollArea,
@@ -20,21 +19,24 @@ from PyQt6.QtWidgets import (
 )
 
 from ..images import ImageLoader
+from ..theme import ACCENT, BORDER_HI, LINE, PANEL_2
 from .shared import _make_keyboard_link
 
 if TYPE_CHECKING:
     from ..game_view import GameView
+    from ..library_cards import FlowLayout
 
 
 #: Operation banner height (px).
 _BANNER_H = 110
+_BANNER_RADIUS = 10
 
-#: The backing behind the header's small lines over key art (#2427): dark enough that the
-#: meta line and the notice read on the brightest art, painted only behind those lines.
-HERO_BACKING = QColor(10, 14, 22, 215)
-#: Link colour in the hero notice; the palette's link blue is too dark on the backing (#2427).
-HERO_LINK = "#8fbcff"
-_BACKING_PAD_X, _BACKING_PAD_Y = 7, 2
+#: The colour of the scrims over the art.
+_INK = (5, 7, 11)
+
+
+#: How much of the page below shows in a window too narrow for the small news.
+FIRST_SCREEN_PEEK = 56
 
 
 class HeroCard(QFrame):
@@ -45,6 +47,8 @@ class HeroCard(QFrame):
     image it paints exactly like the plain ``Hero`` card.
     """
 
+    source_changed = pyqtSignal()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("Hero")
@@ -52,23 +56,19 @@ class HeroCard(QFrame):
         #: ``(source key, width, height)`` and the cropped pixmap painted for it.
         self._cropped_key: tuple[int, int, int] | None = None
         self._cropped: QPixmap | None = None
-        #: Labels painted over the art that get a dark backing (#2427).
-        self._backed: list[QWidget] = []
+        #: The top of the text over the art, and the line of facts under it (#2427).
+        self._text_top: QWidget | None = None
+        self._facts: FlowLayout | None = None
+        #: Width of the art left of the page, under the window's icon rail.
+        self.art_inset = 0
 
-    def set_backed(self, widgets: list[QWidget]) -> None:
-        """Paint a dark backing behind ``widgets`` whenever they show text over the art."""
-        self._backed = list(widgets)
-        for widget in self._backed:
-            widget.installEventFilter(self)
-        self.update()
+    def set_text_block(self, top: QWidget, facts: FlowLayout) -> None:
+        """Where the text over the art starts, so the scrims reach behind all of it."""
+        self._text_top, self._facts = top, facts
+        top.installEventFilter(self)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt naming
-        if event.type() in (
-            QEvent.Type.Show,
-            QEvent.Type.Hide,
-            QEvent.Type.Move,
-            QEvent.Type.Resize,
-        ):
+        if event.type() in (QEvent.Type.Move, QEvent.Type.Resize):
             self._art_changed()
         return super().eventFilter(watched, event)
 
@@ -81,9 +81,14 @@ class HeroCard(QFrame):
         self._source = source if (source is not None and not source.isNull()) else None
         self._cropped_key = None
         self._cropped = None
-        self.update()
-        if isinstance(self.parentWidget(), _GamePage):
-            self.parentWidget().update()
+        self._art_changed()
+        self.source_changed.emit()
+
+    def source(self) -> QPixmap | None:
+        return self._source
+
+    def has_art(self) -> bool:
+        return self._source is not None
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt naming
         """The height the layout needs at the current width, never less.
@@ -111,29 +116,36 @@ class HeroCard(QFrame):
         super().resizeEvent(event)
         self.updateGeometry()
 
-    def _background_height(self) -> int:
-        page = self.parentWidget()
-        if isinstance(page, _GamePage) and page.extends_art():
-            bottom = page.layout().contentsMargins().bottom()
-            return max(self.height(), page.height() - self.y() - bottom)
-        return self.height()
-
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        if isinstance(self.parentWidget(), _GamePage):
+            self._paint_dots()  # the page paints the art, past this widget's foot
+            return
         super().paintEvent(event)
         painter = QPainter(self)
-        self._paint_background(painter)
+        self._paint_art(painter, self.width(), self.height(), radius=16)
         painter.end()
 
-    def _paint_background(self, painter: QPainter) -> None:
-        if self._source is None:
+    def _paint_dots(self) -> None:
+        """A small dot between two facts on one line."""
+        if self._facts is None or not self._facts.gaps:
             return
-        width, height = self.width(), self._background_height()
-        if width <= 1 or height <= 1:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(201, 209, 222, 150))
+        for gap in self._facts.gaps:
+            painter.drawEllipse(QPointF(gap), 1.8, 1.8)
+        painter.end()
+
+    def _paint_art(self, painter: QPainter, width: int, height: int, radius: int = 0) -> None:
+        """The key art cropped to ``width`` x ``height``, under the scrims."""
+        if self._source is None or width <= 1 or height <= 1:
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(0, 0, width, height), 16, 16)
-        painter.setClipPath(path)
+        if radius:
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(0, 0, width, height), radius, radius)
+            painter.setClipPath(path)
         key = (self._source.cacheKey(), width, height)
         if self._cropped is None or self._cropped_key != key:
             scaled = self._source.scaled(
@@ -142,81 +154,63 @@ class HeroCard(QFrame):
                 Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                 Qt.TransformationMode.SmoothTransformation,
             )
-            x = max(0, (scaled.width() - width) // 2)
-            y = max(0, (scaled.height() - height) // 2)
+            # A banner much wider than the page: the title covers the left, so keep more of the
+            # right, where such banners have their subject.
+            share = 0.65 if self._source.width() > 2.2 * self._source.height() else 0.5
+            x = max(0, round((scaled.width() - width) * share))
+            # Faces sit in the upper half of key art: a flat window cuts more off the foot.
+            y = max(0, round((scaled.height() - height) * 0.3))
             self._cropped = scaled.copy(x, y, width, height)
             self._cropped_key = key
         painter.drawPixmap(0, 0, self._cropped)
-        # Three scrims, the way the official launchers treat key art: a corner wash that keeps
-        # the left column readable without flattening the whole picture, a foot band under the
-        # action row, and a light top band under the header buttons. The art stays the subject.
-        wash = QLinearGradient(0, height, width * 0.82, 0)
-        wash.setColorAt(0.0, QColor(6, 8, 12, 236))
-        wash.setColorAt(0.42, QColor(6, 8, 12, 168))
-        wash.setColorAt(1.0, QColor(6, 8, 12, 0))
-        painter.fillRect(0, 0, width, height, wash)
-        foot = QLinearGradient(0, height * 0.6, 0, height)
-        foot.setColorAt(0.0, QColor(6, 8, 12, 0))
-        foot.setColorAt(1.0, QColor(6, 8, 12, 196))
+        # Two scrims: one from the left and a deeper one from the foot keep the title and the
+        # actions readable. The top and the right side stay the picture.
+        side = QLinearGradient(0, 0, width, 0)
+        for stop, alpha in ((0.0, 0.72), (0.34, 0.25), (0.60, 0.0)):
+            side.setColorAt(stop, _ink(alpha))
+        painter.fillRect(0, 0, width, height, side)
+        deep, end = self._foot_reach(height)
+        foot = QLinearGradient(0, height, 0, height - end)
+        foot.setColorAt(0.0, _ink(0.94))
+        knee = deep / end
+        # Past the text it eases out, so no edge shows on bright art.
+        for step in range(9):
+            part = step / 8
+            foot.setColorAt(knee + (1 - knee) * part, _ink(0.66 * (1 - part) ** 2 * (1 + 2 * part)))
         painter.fillRect(0, 0, width, height, foot)
-        top = QLinearGradient(0, 0, 0, 96)
-        top.setColorAt(0.0, QColor(6, 8, 12, 130))
-        top.setColorAt(1.0, QColor(6, 8, 12, 0))
-        painter.fillRect(0, 0, width, height, top)
-        self._paint_backings(painter)
-        painter.setPen(QPen(QColor(255, 255, 255, 26), 1))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(0.5, 0.5, width - 1, height - 1), 15.5, 15.5)
 
-    def _paint_backings(self, painter: QPainter) -> None:
-        """A dark band under each line of backed labels that show text (#2427).
+    def _foot_reach(self, height: int) -> tuple[float, float]:
+        """How far up the foot scrim stays deep, and where it ends (px from the foot)."""
+        deep, end = height * 0.26, height * 0.58
+        if self._text_top is not None and self._text_top.isVisibleTo(self):
+            top = self._text_top.mapTo(self, QPoint(0, 0)).y()
+            deep = max(deep, height - top - self._text_top.height())
+            end = max(end, deep + 2.2 * self._text_top.height())
+        return deep, max(end, deep + 1)
 
-        The scrims fade out toward the top right, where the meta line and the notice run, so
-        on bright art those lines nearly vanished. Labels on one line share one band, so the
-        meta line reads as one strip, not a row of boxes of different heights.
-        """
-        bands: list[QRectF] = []
-        for widget in self._backed:
-            if not widget.isVisibleTo(self) or not getattr(widget, "text", lambda: "x")():
-                continue
-            origin = widget.mapTo(self, QPoint(0, 0))
-            rect = QRectF(
-                origin.x() - _BACKING_PAD_X,
-                origin.y() - _BACKING_PAD_Y,
-                widget.width() + 2 * _BACKING_PAD_X,
-                widget.height() + 2 * _BACKING_PAD_Y,
-            )
-            for i, band in enumerate(bands):
-                if rect.top() < band.bottom() and band.top() < rect.bottom():
-                    bands[i] = band.united(rect)
-                    break
-            else:
-                bands.append(rect)
-        for band in bands:
-            shape = QPainterPath()
-            shape.addRoundedRect(band, 8, 8)
-            painter.fillPath(shape, HERO_BACKING)
+
+def _ink(alpha: float) -> QColor:
+    color = QColor(*_INK)
+    color.setAlphaF(alpha)
+    return color
 
 
 class _GamePage(QWidget):
-    """Continue the hero's painting into spare space without stretching its layout."""
+    """The scrolled page: paints the key art edge to edge behind the first screen."""
 
     def __init__(self, view: GameView) -> None:
         super().__init__()
         self._view = view
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
-    def extends_art(self) -> bool:
-        return hasattr(self._view, "news_frame") and self._view.news_frame.isHidden()
-
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().paintEvent(event)
-        if not self.extends_art():
-            return
-        hero = self._view.hero
+        view = self._view
         painter = QPainter(self)
-        painter.translate(hero.pos())
-        hero._paint_background(painter)
+        # On under the strip of the page below that shows at the foot of the window.
+        inset = view.hero.art_inset
+        painter.translate(-inset, 0)
+        view.hero._paint_art(painter, self.width() + inset, view.art_height())
         painter.end()
 
 
@@ -233,12 +227,12 @@ class _BannerCard(QLabel):
         loader: ImageLoader | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setObjectName("Banner")
+        self.setObjectName("EventBanner")
         self._url = url
         if url:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             self.setToolTip(url)
-            _make_keyboard_link(self, "QLabel#Banner", "Open the announcement in your browser")
+            _make_keyboard_link(self, "QLabel#EventBanner", "Open the announcement in your browser")
         # A fixed placeholder keeps the strip from jumping while the decode runs.
         self.setFixedSize(round(_BANNER_H * 16 / 9), _BANNER_H)
         if loader is not None:
@@ -263,6 +257,39 @@ class _BannerCard(QLabel):
         except RuntimeError:
             return  # the card was removed by a fast profile switch
 
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt naming
+        """The picture with round corners and an outline: a label paints it square."""
+        focus = self.hasFocus()
+        color = ACCENT if focus else BORDER_HI if self._url and self.underMouse() else LINE
+        pen = 2 if focus else 1
+        inset = pen / 2
+        shape = QPainterPath()
+        shape.addRoundedRect(
+            QRectF(self.rect()).adjusted(inset, inset, -inset, -inset),
+            _BANNER_RADIUS,
+            _BANNER_RADIUS,
+        )
+        painter = QPainter(self)
+        painter.setRenderHints(
+            QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+        )
+        painter.fillPath(shape, QColor(PANEL_2))
+        painter.setClipPath(shape)
+        if not self.pixmap().isNull():
+            painter.drawPixmap(self.rect(), self.pixmap())
+        painter.setClipping(False)
+        painter.setPen(QPen(QColor(color), pen))
+        painter.drawPath(shape)
+        painter.end()
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().leaveEvent(event)
+        self.update()
+
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt naming
         if (
             self._url
@@ -284,8 +311,8 @@ class _BannerCard(QLabel):
             return
         super().keyPressEvent(event)
 
-class BannerStrip(QWidget):
-    """A slim horizontally-scrolling strip of official operation banners."""
+class BannerStrip(QFrame):
+    """A slim horizontally-scrolling strip of official operation banners, on a panel."""
 
     clicked = pyqtSignal(str)
 
@@ -307,7 +334,8 @@ class BannerStrip(QWidget):
         self._scroll.setWidget(container)
         self._container = container
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        # The 14 px kept for the scroll bar are part of the space under the pictures.
+        outer.setContentsMargins(16, 16, 16, 2)
         outer.addWidget(self._scroll)
         self.setVisible(False)
 
@@ -329,15 +357,6 @@ class BannerStrip(QWidget):
             self._row.addWidget(card)
         self._container.adjustSize()
         self.setVisible(self._row.count() > 0)
-
-
-def _text_shadow(label: QLabel) -> None:
-    """A tight dark halo behind ``label``'s text, for text drawn over key art."""
-    effect = QGraphicsDropShadowEffect(label)
-    effect.setBlurRadius(10)
-    effect.setOffset(0, 1)
-    effect.setColor(QColor(0, 0, 0, 230))
-    label.setGraphicsEffect(effect)
 
 
 #: A run of text longer than this without a space gets break points (a pack file name).

@@ -160,7 +160,7 @@ def test_the_system_check_button_is_not_crammed_into_the_settings_footer(tmp_pat
         settings = window.settings
         button = settings.system_check_button
         assert button.parentWidget() is not settings.report_button.parentWidget()
-        assert button.parentWidget() is settings.check_updates.parentWidget()
+        assert settings.tabs.widget(settings._app_tab).isAncestorOf(button)
     finally:
         window.controller._workers.clear()
         window.close()

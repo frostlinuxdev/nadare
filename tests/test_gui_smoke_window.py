@@ -166,9 +166,9 @@ def test_game_view_logout_button_visibility_and_signal(tmp_path, qapp):
     try:
         assert view.logout.isHidden(), "hidden until the window confirms support"
         view.set_account_controls(True)
-        assert not view.logout.isHidden()
-        assert not view.logout.isEnabled(), "nothing to log out of before install"
+        assert view.logout.isHidden(), "nothing is known about the sign-in yet"
         view.set_status(Status("installed"))
+        assert not view.logout.isHidden()
         assert view.logout.isEnabled()
         view.logout.click()
         assert "logout" in received
@@ -181,12 +181,15 @@ def test_game_view_logout_button_visibility_and_signal(tmp_path, qapp):
 
 def test_game_view_login_visibility_follows_support(tmp_path, qapp):
     """Log in is hidden by default and only shown for a login backend."""
+    from nadare.core.backends import Status
     from nadare.gui.game_view import GameView
 
     view = GameView()
     view.set_profile("sample", {"backend": "stove-czn"})
     try:
         assert view.login.isHidden(), "hidden until the window confirms support"
+        view.set_status(Status("installed"))
+        assert view.login.isHidden() and view.logout.isHidden()
         view.set_account_controls(True)
         assert not view.login.isHidden()
         assert not view.logout.isHidden()
@@ -200,6 +203,7 @@ def test_game_view_login_visibility_follows_support(tmp_path, qapp):
 
 def test_game_page_login_only_for_backends_that_log_in(tmp_path, qapp, monkeypatch):
     """Only CZN (STOVE QR) advertises a login; the others hide the controls."""
+    from nadare.core.backends import Status
     from nadare.gui.main_window import MainWindow
 
     monkeypatch.setattr(
@@ -220,6 +224,7 @@ def test_game_page_login_only_for_backends_that_log_in(tmp_path, qapp, monkeypat
         window = MainWindow(config, profile=name)
         try:
             qapp.processEvents()
+            window.game.set_status(Status("not_installed", data={"logged_in": False}))
             assert window.game.login.isHidden() is not expected, name
         finally:
             window.close()

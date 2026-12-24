@@ -35,7 +35,6 @@ LANGUAGES: dict[str, tuple[str, str, int]] = {
     "zh": ("Chinese", "pakchunk101", 2_231_273_115),
     "ko": ("Korean", "pakchunk104", 2_507_132_116),
 }
-ALL_BYTES = sum(size for _label, _tag, size in LANGUAGES.values())
 #: Choices of more than one pack: value -> (label, languages). The default is the two most
 #: played voice languages.
 BUNDLES: dict[str, tuple[str, tuple[str, ...]]] = {

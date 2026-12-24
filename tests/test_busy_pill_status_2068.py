@@ -141,5 +141,4 @@ def test_a_running_launch_still_says_now_playing_on_the_page(window):
 
     # The synthesized "running" status still feeds the page: only the pill is kept.
     assert win.game.badge.text() == "PLAYING"
-    assert win.game.kicker.text() == "NOW PLAYING"
-    assert win.game.kicker.isVisibleTo(win.game)
+    assert win.game.primary.text() == "PLAYING"

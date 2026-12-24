@@ -64,7 +64,7 @@ def test_opening_a_game_that_is_already_running_shows_the_same(qapp):
 def test_the_stop_button_is_hidden_when_nothing_is_running(qapp):
     view = _view(qapp)
     view.set_status(Status("installed"))
-    assert view.primary.text() == "LAUNCH"
+    assert view.primary.text() == "PLAY"
     assert view.stop_button.isHidden()
     view.set_busy("install")
     assert view.stop_button.isHidden()

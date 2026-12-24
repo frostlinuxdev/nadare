@@ -138,10 +138,7 @@ class SilverPalaceBackend(GraphicsApiMixin, LauncherVersionGuard, DirectBackend)
         ),
     )
     page_notice = (
-        f"About {human_size(INSTALLED_BYTES)}, downloaded from the publisher's servers; the "
-        f"game adds about {human_size(GAME_PACK_BYTES)} at first start. Play starts the "
-        "game without the publisher's launcher (a setting turns that off). The game ships "
-        "the publisher's anti-cheat.",
+        f"The game downloads about {human_size(GAME_PACK_BYTES)} more at its first start.",
         "https://silverpalace.elementagames.com/",
         "Publisher's site",
     )

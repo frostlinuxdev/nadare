@@ -28,6 +28,7 @@ from _parts_patch import patch_everywhere  # noqa: E402
 from nadare.core.config import Config  # noqa: E402
 from nadare.gui import settings as settings_mod  # noqa: E402
 from nadare.gui.settings import SettingsPage  # noqa: E402
+from nadare.gui.theme import apply_theme  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -102,6 +103,42 @@ def test_toggling_advanced_options_keeps_the_prefix_row_whole(page, qapp):
     for checked in (True, False, True, False):
         page.show_advanced.setChecked(checked)
         _check(page, qapp)
+
+
+@pytest.fixture
+def themed(restyle_safe):
+    """Nadare's own look, which every user has; the bare page has other sizes."""
+    old_font, old_sheet = restyle_safe.font(), restyle_safe.styleSheet()
+    apply_theme(restyle_safe)
+    yield
+    restyle_safe.setFont(old_font)
+    restyle_safe.setStyleSheet(old_sheet)
+
+
+# 800 is the smallest window without the rail; from 1000 on the list of cards takes its share.
+@pytest.mark.parametrize("width", [800, 950, 999, 1000, 1400])
+def test_advanced_options_are_whole_with_the_theme_on(themed, page, qapp, width):
+    page.resize(width, 900)
+    for checked in (True, False, True):
+        page.show_advanced.setChecked(checked)
+        _check(page, qapp)
+        area = page.tabs.currentWidget()
+        assert area.widget().width() <= area.viewport().width(), "the page is cut off at the right"
+
+
+@pytest.mark.parametrize("width", [800, 1000, 1100])
+def test_large_text_keeps_the_prefix_row_whole(restyle_safe, page, qapp, width):
+    old = restyle_safe.font()
+    font = restyle_safe.font()
+    font.setPointSizeF(font.pointSizeF() * 1.6)
+    restyle_safe.setFont(font)
+    try:
+        page.resize(width, 900)
+        for checked in (True, False, True, False):
+            page.show_advanced.setChecked(checked)
+            _check(page, qapp)
+    finally:
+        restyle_safe.setFont(old)
 
 
 def test_a_search_and_clearing_it_keeps_the_prefix_row_whole(page, qapp):

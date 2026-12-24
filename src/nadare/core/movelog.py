@@ -55,7 +55,7 @@ def append(path: Path | None, line: str) -> None:
         # Owner-only permissions and masked text, matching run logs (#2502).
         masked = runlog.mask_log_line(line.rstrip("\n"))
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as handle:
+        with os.fdopen(fd, "a", encoding="utf-8", errors="backslashreplace") as handle:
             handle.write(masked + "\n")
     except OSError:
         pass

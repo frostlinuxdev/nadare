@@ -15,6 +15,8 @@ try:  # pragma: no cover - exercised only when PyQt6 is missing
 except Exception:  # noqa: BLE001
     pytest.skip("PyQt6 is not importable in this interpreter", allow_module_level=True)
 
+from _gui_settle import settle
+
 from nadare.core.config import Config
 from nadare.gui import game_view
 from nadare.gui.main_window import MainWindow
@@ -133,6 +135,7 @@ def test_no_keyring_turns_remember_me_back_off(tmp_path, qapp, monkeypatch):
     assert window.game.remember.isChecked() and _remembers(tmp_path / "config.json")
     window._remember_notice["czn"] = REMEMBER_NOTICE  # what the set_remember worker reports
     window._show_remember_notice("czn")
+    settle(qapp)
     assert not window.game.remember.isChecked()
     assert not window.game.qr_frame.remember.isChecked()
     assert not _remembers(tmp_path / "config.json")
@@ -155,6 +158,7 @@ def test_a_locked_keyring_keeps_the_choice(tmp_path, qapp, monkeypatch):
     window.game.remember.click()
     window._remember_notice["czn"] = REMEMBER_NOTICE
     window._show_remember_notice("czn")
+    settle(qapp)
     assert window.game.remember.isChecked() and _remembers(tmp_path / "config.json")
     window.close()
 
@@ -181,6 +185,7 @@ def test_a_remember_notice_from_login_is_shown_and_undoes_the_box(
         "czn", Event("status", REMEMBER_NOTICE, data={"remember_unavailable": True})
     )
     window._on_succeeded("czn", "login", 0)
+    settle(qapp)
 
     assert shown and "turned off" in shown[0]
     assert not window.game.remember.isChecked()

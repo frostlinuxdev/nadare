@@ -162,7 +162,6 @@ def _game_display(pids: list[int]):
 
 
 #: Kept names: the shared versions live in :mod:`nadare.core.protoncmd` (#1449).
-_umu_unavailable = protoncmd.unavailable_message
 _refuse_if_userns_blocked = protoncmd.refuse_if_userns_blocked
 
 #: What this process's current launch left on disk for each prefix: the identity of its
@@ -544,7 +543,11 @@ class LaunchingMixin:
         """The runner this launch uses, for the game page's failure box (#1732)."""
         proton, _kind = self.resolve_runner()
         wine = str(profile_setting(self.ctx.profile, "wine_binary") or "").strip() or None
-        return runners.launch_facts(proton, wine=wine)
+        return runners.launch_facts(
+            proton,
+            wine=wine,
+            **self._pin_args(self._wanted_family() or runners.DEFAULT_FAMILY),
+        )
 
     def _runtime_note(self) -> str:
         """One log line naming the runner build, display driver, renderer and graphics API."""
@@ -572,7 +575,8 @@ class LaunchingMixin:
             else ""
         )
         return (
-            f"runner: {runner or kind}{where}{instead}, display: {display}, "
+            f"runner: {runner or kind}{where}{instead}{self._needs_newer_note()}, "
+            f"display: {display}, "
             f"display from: {self._display_source()}, renderer: {api}{source}{gfx_part}"
         )
 
@@ -610,6 +614,7 @@ class LaunchingMixin:
         env = process.build_env(
             {"pass_env": profile_setting(self.ctx.profile, "pass_env")},
             extra={"WINEPREFIX": str(prefix)},
+            sandboxed=sandboxed,
         )
         proton, kind = self.resolve_runner()
         if kind == "proton":
@@ -706,11 +711,6 @@ class LaunchingMixin:
             if sandboxed:
                 self._cleanup_sandbox()
 
-    @staticmethod
-    def _is_direct_proton(argv: list[str]) -> bool:
-        """True for the ``<runner>/proton run`` command used when umu-run is absent."""
-        return protoncmd.is_direct_proton(argv)
-
     def _wait_for_direct_proton(self, argv: list[str], env: dict[str, str]) -> None:
         """Wait for Wine to finish after a direct ``proton run`` (see :mod:`protoncmd`)."""
         protoncmd.wait_for_direct_proton(argv, env, self.info)
@@ -726,7 +726,9 @@ class LaunchingMixin:
         if profile_setting(self.ctx.profile, "wine_binary"):
             return True
         family = self._wanted_family()
-        return family is not None and runners.installed_pinned(family) is not None
+        return family is not None and (
+            runners.installed_pinned(family, **self._pin_args(family)) is not None
+        )
 
     def _run_vcredist(self, *, created: bool = False) -> None:
         """Best-effort VC++ runtime step (see :func:`nadare.core.vcredist.ensure`).
@@ -985,7 +987,7 @@ class LaunchingMixin:
             # The launch's own environment, rebuilt the way Play built it, plus the
             # difference it saved. Not this process's environment: that would hand the
             # helper the credentials and Python/loader variables a launch filters out.
-            helper_env = process.build_env(self.ctx.profile)
+            helper_env = process.build_env(self.ctx.profile, sandboxed=saved["inside"])
             helper_env.update(saved["env"])
             asked = False
             for argv in commands:

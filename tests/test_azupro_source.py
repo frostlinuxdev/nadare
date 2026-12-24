@@ -168,6 +168,7 @@ def test_azupro_identity_and_catalog(tmp_path):
     assert artindex.ALLOWED_HOSTS["azurpromilia-jp-yostar"] == (
         "webusstatic.yo-star.com",
         "launcher-pkg-azupro-jp.yo-star.com",
+        "webstatic.jimi-global.com",
     )
     assert profilenames.short_name("azurpromilia-jp-yostar") == "azur-promilia"
     assert "azurpromilia-jp-yostar" in runners.PROTON_DEFAULT_BACKENDS
@@ -181,19 +182,7 @@ def test_the_page_notice_warns_before_the_big_download(tmp_path):
     notice = game.page_notice
     assert notice is not None
     text, url, label = notice
-    assert "Japanese client" in text
-    # The same formatter and unit as its Store card (84,158,595,039 B).
-    from nadare.core.diskspace import human_size
-
-    assert f"about {human_size(game.install_size_hint)}" in text
-    assert "GB" not in text
-    assert "Japanese Yostar account" in text
-    assert "anti-cheat" in text
-    # #1931: it runs on Linux today; the warning is about publisher updates, not "untested".
-    assert "untested" not in text
-    assert "may not start" not in text
-    assert "runs on Linux today" in text
-    assert "publisher update could break it" in text
+    assert "Japanese client" in text and "Japanese Yostar account" in text
     assert url == "https://azurpromilia.jp/"
     assert label == "Official site"
     row = next(row for row in storecatalog.entries() if row.kind == "azurpromilia-jp-yostar")

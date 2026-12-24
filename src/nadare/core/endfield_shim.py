@@ -29,6 +29,7 @@ from typing import Any
 
 from . import download as _dl
 from . import installerpins, process, sevenzip
+from .events import Cancel, Cancelled, Emitter
 from .shortcuts import command_hint
 
 #: The pin document tag the index uses for this launcher installer.
@@ -94,7 +95,11 @@ class ShimFiles:
 
 def installer_host_allowed(url: str) -> bool:
     """True when ``url`` is https on a publisher host (or one of their subdomains)."""
-    parsed = urllib.parse.urlparse(str(url))
+    try:
+        parsed = urllib.parse.urlparse(str(url))
+        parsed.port  # noqa: B018 - raises for a port that is not a number
+    except ValueError:
+        return False
     host = (parsed.hostname or "").lower()
     return parsed.scheme == "https" and any(
         host == allowed or host.endswith("." + allowed) for allowed in ALLOWED_INSTALLER_HOSTS
@@ -383,6 +388,8 @@ def _obtain_games(
 
     try:
         data = fetch_json(LAUNCHER_API)
+    except Cancelled:
+        raise  # Stop, not a network problem
     except Exception as exc:  # noqa: BLE001 - network, TLS, HTTP and JSON errors all land here
         raise ShimError(
             f"cannot ask the launcher API for the installer: {exc}",
@@ -409,6 +416,8 @@ def _obtain_games(
     try:
         try:
             download(url, installer)
+        except Cancelled:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise ShimError(
                 f"cannot download the launcher installer: {exc}",
@@ -442,14 +451,25 @@ def ensure_files(
     cc: str | None = None,
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    emit: Emitter | None = None,
+    cancel: Cancel | None = None,
 ) -> ShimFiles:
-    """Build, obtain and stage the shim and ``Games.exe`` for ``prefix``."""
+    """Build, obtain and stage the shim and ``Games.exe`` for ``prefix``.
+
+    ``emit`` and ``cancel`` reach the one-time download of the publisher's launcher.
+    """
     if fetch_json is None:
-        fetch_json = _dl.fetch_json
+
+        def _fetch_json(url: str) -> Any:
+            return _dl.fetch_json(url, cancel=cancel)
+
+        fetch_json = _fetch_json
     if download is None:
 
         def _download(url: str, dest: Path) -> Any:
-            return _dl.download(url, dest, redirect_allowed=installer_host_allowed)
+            return _dl.download(
+                url, dest, emit=emit, cancel=cancel, redirect_allowed=installer_host_allowed
+            )
 
         download = _download
 

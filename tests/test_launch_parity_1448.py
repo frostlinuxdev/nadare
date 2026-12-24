@@ -23,7 +23,6 @@ from nadare.core.backends import BackendError
 #: Kinds with no Wine prefix of their own, so no Proton command to build.
 NO_PREFIX_KINDS = {
     "steam": "Steam starts the game; Nadare only asks it to",
-    "script": "the user's own script decides how it runs",
     "native-osu": "the game's own Linux AppImage runs on the host, not Wine",
 }
 

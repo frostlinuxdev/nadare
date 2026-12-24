@@ -71,7 +71,9 @@ stay in memory.
   `~/.local/state/nadare/sandbox-runtime.json` to record the new one. The Sandbox also binds a
   cache folder of its own
   (`~/.cache/nadare/sandbox-cache`), where each game has its own `mesa`, `nvidia` and
-  `vkd3d` folders under `shader-cache/games/<profile>/`. By default Mesa uses up to 2 GiB per
+  `vkd3d` folders under `shader-cache/games/<profile>/`. A game can write its own three and only
+  read the others'; in the Flatpak it does not see the others' at all. The locales Nadare compiled for the Steam Runtime
+  (`~/.cache/nadare/pv-locales`) are read-only too. By default Mesa uses up to 2 GiB per
   game and NVIDIA up to 4 GiB. Disk space shows old shared caches and leaves them alone.
   DXVK's cache stays in the game's prefix (`drive_c/users/<user>/AppData/Local/dxvk`)
 - the display (X11 or Wayland) and sound (PulseAudio, PipeWire)

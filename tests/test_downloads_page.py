@@ -27,7 +27,7 @@ def qapp():
 @pytest.fixture
 def page(qapp):
     widget = DownloadsPage()
-    widget.resize(900, 600)
+    widget.resize(1100, 600)
     widget.show()
     yield widget
     widget.close()
@@ -71,7 +71,7 @@ def paused(profile="c", **kw):
 def test_an_empty_page_says_nothing_is_downloading(page):
     page.set_rows([])
     assert shown(page.empty_label)
-    assert "No downloads" in page.empty_label.text()
+    assert page.empty_title.text() == "Nothing downloading"
     assert page.row_profiles() == []
 
 
@@ -330,6 +330,18 @@ def test_every_row_shows_exactly_one_state_badge(page, row, text, state):
     assert len(labels) == 1
     assert labels[0].text() == text
     assert labels[0].property("state") == state
+
+
+def test_a_small_window_gives_the_badges_room_to_the_name(page, qapp):
+    page.set_rows([waiting("b", ahead=1), DownloadRow("r", "GE-Proton", "runner", "running")])
+    page.resize(800, 600)
+    qapp.processEvents()
+    assert pills(page.row("b")) == []
+    assert "1 install ahead" in page.row("b").status_label.text()  # the line still tells it
+    assert len(pills(page.row("r"))) == 1  # a runner has few buttons and keeps its badge
+    page.resize(1100, 600)
+    qapp.processEvents()
+    assert len(pills(page.row("b"))) == 1
 
 
 def test_one_row_widget_carries_every_state_without_a_stale_badge(page, qapp):

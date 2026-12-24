@@ -18,15 +18,21 @@ ctime), but Nadare knows which launches were sandboxed: each one marks the platf
 unchecked, and the next launch outside the Sandbox verifies first. A changed stat snapshot
 (a umu update, anything else) also verifies. The marks live in Nadare's state folder, which
 the Sandbox hides with the rest of home.
+
+A passed check only counts when no sandboxed run could change the files meanwhile (#2719):
+each run writes a new mark, and holds :data:`RUN_FILE` shared until its game has ended.
 """
 
 from __future__ import annotations
 
+import fcntl
 import gzip
 import hashlib
 import json
+import logging
 import os
 import re
+import secrets
 import stat
 import zlib
 from collections.abc import Callable, Iterable
@@ -36,7 +42,11 @@ from typing import Any
 from . import atomicfile, paths
 from .download import sha256_file as _sha256
 
+log = logging.getLogger(__name__)
+
 STATE_FILE = "umu-platform-check.json"
+#: Every sandboxed run holds this file's ``flock`` shared while its game may write.
+RUN_FILE = "umu-platform-check.run"
 #: pressure-vessel locks this file; its contents are not the listed ones and nothing runs it.
 LOCK_NAME = ".ref"
 _LIST_LIMIT = 64 * 1024 * 1024
@@ -195,10 +205,78 @@ def _load_state() -> dict[str, Any]:
 
 
 def _save_state(state: dict[str, Any]) -> None:
+    path = _state_path()
     try:
-        atomicfile.write(_state_path(), json.dumps(state, sort_keys=True), make_parent=True)
+        atomicfile.write(path, json.dumps(state, sort_keys=True), make_parent=True)
+    except OSError as exc:
+        # Without a record the next launch outside the Sandbox verifies again. An older one may
+        # still say "checked", so it goes; deleting works on a full disk too (#2719).
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.warning("cannot save or drop the Steam Runtime check record: %s", exc)
+
+
+def _record(state: dict[str, Any], key: str) -> dict[str, Any]:
+    value = state.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _mark(platforms: Iterable[Path]) -> None:
+    """Mark ``platforms`` unchecked. Each mark is new, so a check under way sees it."""
+    keys = [str(p) for p in platforms if _top_rows(p.parent, p) is not None]
+    if not keys:
+        return
+    with atomicfile.locked(_state_path()):
+        state = _load_state()
+        for key in keys:
+            state[key] = {**_record(state, key), "unchecked": secrets.token_hex(8)}
+        _save_state(state)
+
+
+def _sandboxed_run_live() -> bool:
+    """Whether a sandboxed run holds :data:`RUN_FILE`; yes when that cannot be told."""
+    try:
+        fd = os.open(paths.state_dir() / RUN_FILE, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
     except OSError:
-        pass  # without a record the next launch outside the Sandbox verifies again
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+class SandboxedRun:
+    """One sandboxed run that can write to ``runtimes``; :meth:`end` once its game is gone.
+
+    The lock is taken before the mark: a check that ends before the mark is undone by it, and
+    a later one finds the lock. Nadare's end frees the lock, and bubblewrap ends the game then.
+    """
+
+    def __init__(self, runtimes: Iterable[Path]) -> None:
+        self._fd = -1
+        path = paths.state_dir() / RUN_FILE
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW
+            self._fd = os.open(path, flags, 0o600)
+            fcntl.flock(self._fd, fcntl.LOCK_SH)
+        except OSError as exc:
+            log.warning("cannot note the sandboxed run for the Steam Runtime check: %s", exc)
+        _mark(platform for folder in runtimes for platform in _platforms(folder))
+
+    def end(self) -> None:
+        fd, self._fd = self._fd, -1
+        if fd >= 0:
+            os.close(fd)
+
+    def __del__(self) -> None:
+        self.end()  # a run dropped without its clean-up must not hold the lock for good
 
 
 def _platforms(runtime: Path) -> list[Path]:
@@ -213,20 +291,6 @@ def _platforms(runtime: Path) -> list[Path]:
     ]
 
 
-def needs_check(runtime: Path) -> bool:
-    """Whether a launch outside the Sandbox has to run :func:`verify` (the slow part)."""
-    state = _load_state()
-    for platform in _platforms(runtime):
-        if _top_rows(runtime, platform) is None:
-            continue
-        record = state.get(str(platform))
-        if not isinstance(record, dict) or record.get("unchecked"):
-            return True
-        if record.get("snapshot") != _snapshot(platform):
-            return True
-    return False
-
-
 def problems(runtime: Path, *, sandboxed: bool) -> list[str]:
     """Platform problems of one runtime folder; a sandboxed launch only marks it unchecked."""
     return check_runtimes((runtime,), sandboxed=sandboxed)
@@ -237,21 +301,18 @@ def check_runtimes(
     failed: set[Path] | None = None,
 ) -> list[str]:
     """Check all platforms in one pass, announcing the first slow verification only."""
+    platforms = [platform for folder in runtimes for platform in _platforms(folder)]
+    if sandboxed:
+        _mark(platforms)
+        return []
     state = _load_state()
     found: list[str] = []
-    changed = False
-    platforms = (platform for folder in runtimes for platform in _platforms(folder))
     for platform in platforms:
         runtime = platform.parent
         if _top_rows(runtime, platform) is None:
             continue  # an older runtime without platform lines: nothing to check against
         key = str(platform)
-        record = state.get(key) if isinstance(state.get(key), dict) else {}
-        if sandboxed:
-            if not record.get("unchecked"):
-                state[key] = {**record, "unchecked": True}
-                changed = True
-            continue
+        record = _record(state, key)
         snapshot = _snapshot(platform)
         if not record.get("unchecked") and record.get("snapshot") == snapshot:
             continue
@@ -263,13 +324,28 @@ def check_runtimes(
             found.extend(bad)
             if failed is not None:
                 failed.add(runtime)
-            state[key] = {"unchecked": True}
-        else:
-            state[key] = {"snapshot": snapshot}
-        changed = True
-    if changed:
-        _save_state(state)
+        _note_result(key, record, None if bad else snapshot)
     return found
 
 
-__all__ = ["LOCK_NAME", "STATE_FILE", "check_runtimes", "needs_check", "problems", "verify"]
+def _note_result(key: str, before: dict[str, Any], snapshot: str | None) -> None:
+    """Save one check's result; ``before`` is the record it started from, ``None`` a failure."""
+    with atomicfile.locked(_state_path()):
+        state = _load_state()
+        now = _record(state, key)
+        if snapshot is not None and now == before and not _sandboxed_run_live():
+            state[key] = {"snapshot": snapshot}
+        else:
+            state[key] = {"unchecked": now.get("unchecked") or True}
+        _save_state(state)
+
+
+__all__ = [
+    "LOCK_NAME",
+    "RUN_FILE",
+    "STATE_FILE",
+    "SandboxedRun",
+    "check_runtimes",
+    "problems",
+    "verify",
+]

@@ -23,6 +23,7 @@ from nadare.backends import winegame as wg
 from nadare.backends.launcher import NikkeBackend
 from nadare.backends.winegame import WineGameBackend
 from nadare.core import railrepo, sevenzip
+from nadare.core.backends import BackendError
 from nadare.core.events import Cancel, Cancelled
 from nadare.core.sources import nikke as source
 
@@ -318,6 +319,24 @@ def test_a_failed_client_download_falls_back_to_the_old_path_and_says_why(tmp_pa
     assert state["downloaded_installer"] and len(ran) == 1
     notes = " ".join(e.message for e in events if e.message)
     assert "GetVersion said no client" in notes
+
+
+def test_a_full_drive_ends_the_install_without_starting_the_installer(tmp_path, rig, monkeypatch):
+    _repo, ran, state = rig
+    real = railrepo._check_room
+
+    def full_for_the_client(dest, files):
+        if Path(dest).name != "Launcher":
+            raise BackendError("Not enough disk space on /", code=4)
+        real(dest, files)
+
+    monkeypatch.setattr(railrepo, "_check_room", full_for_the_client)
+    backend = _backend(tmp_path)
+    with pytest.raises(BackendError, match="Not enough disk space"):
+        backend.install()
+    assert ran == [] and not state["downloaded_installer"]
+    # Nothing of the client was written, so no "unfinished" mark may make each Play retry it.
+    assert not backend._update_marker().exists()
 
 
 def test_the_switch_turns_the_direct_download_off(tmp_path, rig, monkeypatch):

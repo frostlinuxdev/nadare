@@ -15,6 +15,7 @@ handles. ``ensure`` is deliberately best-effort: any failure becomes a single
 
 from __future__ import annotations
 
+import http.client
 import logging
 import os
 import re
@@ -299,7 +300,11 @@ def index_source() -> str:
     source = payload.get("url")
     if not isinstance(source, str):
         return ""
-    parts = urllib.parse.urlparse(source)
+    try:
+        parts = urllib.parse.urlparse(source)
+        parts.port  # noqa: B018 - raises for a port that is not a number
+    except ValueError:
+        return ""
     host = (parts.hostname or "").lower()
     if parts.scheme != "https" or not _microsoft_host(host):
         return ""
@@ -379,26 +384,26 @@ def download(
     # reuse someone else's file; create it fresh with O_EXCL and mode 0600.
     tmp.unlink(missing_ok=True)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with response as r, os.fdopen(fd, "wb") as f:
-        final = urllib.parse.urlparse(r.geturl())
-        host = (final.hostname or "").lower()
-        if final.scheme != "https" or not _microsoft_host(host):
-            raise BackendError(
-                f"Visual C++ download redirected off Microsoft: {r.geturl()}"
-            )
-        total = int(r.headers.get("Content-Length") or 0)
-        done = 0
-        while chunk := r.read(1 << 20):
-            if cancel.cancelled:
-                raise Cancelled()
-            f.write(chunk)
-            done += len(chunk)
-            if done > (total or _net.MAX_DOWNLOAD_BYTES):
-                f.close()
-                tmp.unlink(missing_ok=True)
-                raise BackendError("Visual C++ download exceeded its declared size")
-            if total:
-                emit(Event("progress", "Visual C++ runtime", progress=done / total))
+    try:
+        with response as r, os.fdopen(fd, "wb") as f:
+            if not _hop_ok(r.geturl()):
+                raise DownloadFailed(
+                    f"Visual C++ download redirected off Microsoft: {r.geturl()}"
+                )
+            total = int(r.headers.get("Content-Length") or 0)
+            done = 0
+            while chunk := r.read(1 << 20):
+                if cancel.cancelled:
+                    raise Cancelled()
+                f.write(chunk)
+                done += len(chunk)
+                if done > (total or _net.MAX_DOWNLOAD_BYTES):
+                    raise DownloadFailed("Visual C++ download exceeded its declared size")
+                if total:
+                    emit(Event("progress", "Visual C++ runtime", progress=done / total))
+    except (http.client.HTTPException, ValueError) as exc:
+        # A cut connection (IncompleteRead) or a nonsense reply: nothing ran yet.
+        raise DownloadFailed(f"Visual C++ download failed: {exc}") from exc
     verify_fn(tmp)
     tmp.replace(inst)
 
@@ -755,7 +760,8 @@ def ensure(
             )
         )
         return
-    except DownloadFailed:
+    except DownloadFailed as e:
+        log.info("%s", e.message)
         reason = "download failed"  # transient: not remembered
     except BackendError as e:
         reason = e.message

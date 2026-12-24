@@ -18,7 +18,7 @@ VOICE_OPTION = Option(
     "hoyo_voices",  # hoyovoices.OPTION_KEY
     "Voice languages",
     "multichoice",
-    "The voice packs Nadare downloads (#1946). Adding a language downloads it at the next "
+    "The voice packs Nadare downloads. Adding a language downloads it at the next "
     "Update or Repair; removing one deletes its files then. At least one is needed.",
     default=hoyovoices.DEFAULT,
     choices=hoyovoices.LABELS,

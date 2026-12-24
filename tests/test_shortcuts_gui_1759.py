@@ -116,7 +116,7 @@ def view():
 
 
 def _texts(view):
-    return [a.text() for a in view.more_menu.actions() if not a.isSeparator()]
+    return [a.text() for a in view.shortcut_menu.actions() if not a.isSeparator()]
 
 
 def test_the_more_menu_offers_add_and_flips_to_remove(view):

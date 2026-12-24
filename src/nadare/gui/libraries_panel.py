@@ -238,7 +238,8 @@ class LibrariesPanel(QWidget):
         if config is None:
             return "No settings are loaded."
         with config.locked():
-            before = list(config.data.get(libraries.CONFIG_KEY) or [])
+            saved = config.data.get(libraries.CONFIG_KEY)
+            before = list(saved) if isinstance(saved, list) else []
             try:
                 change(config)
             except libraries.LibraryError as exc:
@@ -569,7 +570,9 @@ class _FoundGamesDialog(QDialog):
         layout.addWidget(self._scroll, 1)
 
         buttons = QDialogButtonBox()
-        buttons.addButton("Add", QDialogButtonBox.ButtonRole.AcceptRole)
+        add = buttons.addButton("Add", QDialogButtonBox.ButtonRole.AcceptRole)
+        if add is not None:
+            add.setObjectName("Primary")
         buttons.addButton("Cancel", QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)

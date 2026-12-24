@@ -7,9 +7,10 @@ user's own locale). When the host has not generated one of them (a British or Ge
 say), ``pv-locale-gen`` compiles them into a throw-away folder on **every** launch: 1.6-2 s of
 each Play (Endfield: 15.5 s -> 13.5 s to the window).
 
-Nadare runs the same tool once, keeps its output under the Sandbox's cache folder (visible to the
-game with or without the Sandbox), and passes it on with ``LOCPATH`` and
-``PRESSURE_VESSEL_GENERATE_LOCALES=0``: the container loads the same files it would have built.
+Nadare runs the same tool once, keeps its output in its own cache folder (the Sandbox shows it
+read-only, so a game cannot change what later launches load, #2722), and passes it on with
+``LOCPATH`` and ``PRESSURE_VESSEL_GENERATE_LOCALES=0``: the container loads the same files it
+would have built.
 
 The files are built with the host's ``localedef``; they are only used when the host's glibc is at
 least the runtime's, because only then does the container run the host's glibc. Anything unknown
@@ -50,7 +51,7 @@ LOCALE_VARS = (
     "LC_TELEPHONE",
     "LC_TIME",
 )
-#: Where the folders live inside the cache folder the Sandbox shares with the game.
+#: Where the folders live inside Nadare's cache folder.
 FOLDER = "pv-locales"
 #: ``pv-locale-gen`` exits 72 when it generated locales (``LOCPATH`` should point there), 0 when
 #: nothing was missing.
@@ -168,6 +169,8 @@ def prepare(
     folder = base / _key(env, tool, host, rt)
     kept = _kept(folder)
     if kept is not None:
+        with contextlib.suppress(OSError):
+            os.utime(folder)  # used now: the start-up sweep removes long unused ones (#2698)
         return kept
     with contextlib.suppress(OSError):
         if folder.is_symlink():

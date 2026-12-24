@@ -11,7 +11,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$(pwd -P)"
 out="${1:-$root/dist}"
-version="$(sed -n 's/^PIN = Pin(version="\([^"]*\)".*/\1/p' src/nadare/core/signin_helper.py)"
+# The pin may span several lines: the first version= from "PIN = Pin(" on.
+version="$(sed -n '/^PIN = Pin(/,/^)/s/.*version="\([^"]*\)".*/\1/p' src/nadare/core/signin_helper.py)"
 [ -n "$version" ] || { echo "could not read the helper version from signin_helper.PIN" >&2; exit 2; }
 venv="${NADARE_SIGNIN_VENV:-${XDG_CACHE_HOME:-$HOME/.cache}/nadare-signin-build/venv}"
 work="${NADARE_SIGNIN_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/nadare-signin-build/work}"

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -24,6 +24,7 @@ from ...core import flatpakfs, gamefolders, graphicsapi, paths, runlog
 from ...core import runners as runners_core
 from ...core.backends import kinds, supports_remake_prefix, supports_remember_me
 from ...core.config import Config, ProfileRemovedElsewhere, as_bool
+from ...core.transfer import speed_limit
 from .. import i18n
 from ..library import profile_title
 from ..main_window_parts import tray
@@ -35,7 +36,19 @@ from .shared import (
     _text_to_env,
 )
 
-APP_SUBTITLE = "Settings that belong to Nadare itself and apply to every game."
+APP_SUBTITLE = "For Nadare and every game in it. Changes are saved as you make them."
+
+#: How long after the last change Nadare's own settings are written.
+APP_SAVE_MS = 400
+
+
+def _own_cover(data: dict[str, Any]) -> str:
+    """The cover the player chose for this game; one that Nadare found is not shown as theirs."""
+    from ...core import artwork
+
+    if artwork.art_source(data).get("cover") != artwork.SOURCE_USER:
+        return ""
+    return str(data.get("cover") or "")
 
 
 class PersistenceMixin:
@@ -45,6 +58,7 @@ class PersistenceMixin:
         """The form's current values, for comparing against the loaded ones."""
         state: dict[str, Any] = {
             "title": self.title.text(),
+            "cover": self.cover.text(),
             "background": self.background.text(),
             "remember": self.remember.isChecked(),
             "language": self.language.currentData(),
@@ -82,6 +96,47 @@ class PersistenceMixin:
     def _has_unsaved_changes(self) -> bool:
         return self._loaded_state is not None and self._loaded_state != self._form_state()
 
+    def _follow_saved_folders(self, data: dict[str, Any]) -> None:
+        """Show the folders a move or relink just saved; every other edit stays unsaved.
+
+        The game's own folders always show the saved place. Any other path that moved along
+        does too, unless the user is editing it: then the typed text stays.
+        """
+        loaded = self._loaded_state
+        if loaded is None:
+            return
+        editors: dict[str, tuple[QLineEdit, str]] = {
+            "cover": (self.cover, _own_cover(data)),
+            "background": (self.background, str(data.get("custom_background") or "")),
+        }
+        for option in self._backend_options(self._backend_kind):
+            editor = self._option_widgets.get(option.key)
+            if option.kind in ("text", "path_dir", "path_file") and isinstance(editor, QLineEdit):
+                editors[option.key] = (editor, str(self._option_value(data, option.key) or ""))
+        for key, (editor, saved) in editors.items():
+            if key in gamefolders.FOLDER_KEYS or editor.text() == loaded.get(key):
+                editor.setText(saved)
+                saved = editor.text()
+            loaded[key] = saved
+
+    def _reload_after_move(self, config: Config, name: str) -> None:
+        """Show ``name`` as saved after its folders changed, without dropping unsaved edits."""
+        if not self._has_unsaved_changes() and not self._pending_art:
+            self.load(config, name)
+            return
+        data = config.profile(name)
+        self._follow_saved_folders(data)
+        self._update_free_hints()
+        self._refresh_backup_row(data)
+        self._refresh_prefix_lock(
+            any(
+                option.key == "prefix" and option.label == "Wine prefix"
+                for option in self._backend_options(self._backend_kind)
+            )
+        )
+        self._show_placement()
+        self._search_reapply_soon()
+
     # ---- load / save -------------------------------------------------------
     def load(self, config: Config, profile: str) -> None:
         """Populate the form from ``config`` for ``profile``."""
@@ -95,7 +150,7 @@ class PersistenceMixin:
             data = config.profile(profile)
 
             self.profile_name.setText(profile)
-            self.heading.setText(f"Settings — {profile_title(profile, data)}")
+            self.heading.setText(f"{profile_title(profile, data)} settings")
             self.title.setText(str(data.get("title") or ""))
             kind = str(data.get("backend") or "")
             self._backend_kind = kind
@@ -108,6 +163,7 @@ class PersistenceMixin:
             if not self._reload_runners(runner_text):
                 self.runner.setEditText(runner_text)
             self._update_runner_behind()
+            self.cover.setText(_own_cover(data))
             self.background.setText(str(data.get("custom_background") or ""))
             self._load_options(kind, data)
             self._update_free_hints()
@@ -139,7 +195,7 @@ class PersistenceMixin:
 
     def _load_app_values(self, config: Config) -> None:
         """Fill the controls that belong to Nadare itself, not to one game."""
-        self.download_speed_limit.setValue(float(config.data.get("download_speed_limit") or 0))
+        self.download_speed_limit.setValue(speed_limit(config.data.get("download_speed_limit")))
         self.libraries_panel.load(config)
         self.disk_space_panel.load(config)
         if self.tabs.currentIndex() == self._app_tab:
@@ -178,8 +234,16 @@ class PersistenceMixin:
             self.tabs.setTabVisible(index, not app_only or index == self._app_tab)
         # Keep Open logs and Report a problem reachable without a game (#2503).
         self.remove_button.setVisible(not app_only)
+        self.art_notice.setVisible(app_only)
         self.report_button.setVisible(True)
         self.logs_button.setVisible(True)
+        # Nadare's own page is a place in the rail, not a step away from a game, and has one tab.
+        self.back.setVisible(not app_only)
+        self.save_button.setVisible(not app_only)
+        self.tabs.tabBar().setVisible(not app_only)
+        # Qt sends the tabs' focus to the tab bar. Hidden, it held Tab in the search box.
+        policy = Qt.FocusPolicy.NoFocus if app_only else Qt.FocusPolicy.TabFocus
+        self.tabs.setFocusPolicy(policy)
 
     def load_app_only(self, config: Config) -> None:
         """Show only Nadare's own settings, for when no game is open."""
@@ -188,9 +252,10 @@ class PersistenceMixin:
             self._config = config
             self._profile = ""
             self._set_app_only(True)
+            self._refused_state = None
             self._pending_art = {}
             self.tabs.setCurrentIndex(self._app_tab)
-            self.heading.setText("Nadare settings")
+            self.heading.setText("Settings")
             self._load_app_values(config)
             self.note.setText(f"Saved in {config.path}\nLogs in {paths.logs_dir()}")
             self.logs_button.setToolTip(str(paths.logs_dir()))
@@ -198,17 +263,62 @@ class PersistenceMixin:
         finally:
             self._search_end_load()
 
+    def _watch_app_controls(self) -> None:
+        """Save Nadare's own settings a moment after a change; a game's wait for Save."""
+        self._app_save = QTimer(self)
+        self._app_save.setSingleShot(True)
+        self._app_save.setInterval(APP_SAVE_MS)
+        self._app_save.timeout.connect(self._save_app_now)
+        #: The values of a save that failed.
+        self._refused_state: dict[str, Any] | None = None
+
+        def later(*_args: Any) -> None:
+            if self._app_only and not self._search_loading:
+                self._app_save.start()
+
+        for switch in (
+            self.check_updates,
+            self.check_notices,
+            self.check_holds,
+            self.inhibit_sleep,
+            self.notify_when_done,
+            self.keep_in_tray,
+            self.hide_uninstalled,
+            self.steam_deck_mode,
+            self.sandbox_steam_runtime,
+        ):
+            switch.toggled.connect(later)
+        for combo in (self.language, self.tray_icon, self.default_monitor, self.gpu):
+            combo.currentIndexChanged.connect(later)
+        self.download_speed_limit.valueChanged.connect(later)
+
+    def _save_app_now(self) -> None:
+        """Write what changed on Nadare's own page, without leaving it."""
+        self._app_save.stop()
+        if self._app_only and self._config is not None and self._has_unsaved_changes():
+            if self._form_state() == self._refused_state:
+                return  # said once; do not repeat the message for the same values
+            if self._write_app_settings():
+                self.app_saved.emit()
+
     def _save_app_only(self) -> None:
+        if self._write_app_settings():
+            self.saved.emit("")
+
+    def _write_app_settings(self) -> bool:
         config = self._config
         try:
             with config.edit_settings() as draft:
                 self._store_app_settings(draft.settings)
         except OSError as exc:
+            # The change is still unsaved; only the automatic save stops until the next change.
+            self._refused_state = self._form_state()
             QMessageBox.critical(self, "Settings", f"Could not save config: {exc}")
-            return
+            return False
         i18n.set_language(config.data["language"])
         self._loaded_state = self._form_state()
-        self.saved.emit("")
+        self._refused_state = None
+        return True
 
     def _store_app_settings(self, settings: dict[str, Any]) -> None:
         """Copy the application controls into a detached settings draft."""
@@ -273,13 +383,15 @@ class PersistenceMixin:
             value = editor.text().strip()
             # An old profile keeps its prefix under the beta alias "wineprefix" (shown in the
             # prefix box), so an unchanged alias value is not a new choice either.
-            saved = data.get(key) or (data.get("wineprefix") if key == "prefix" else None)
+            # Launch also reads both from the older ``extra`` mapping.
+            saved = self._option_value(data, key)
             if not value or value == str(saved or "").strip():
                 continue
             reason = prefixguard.unsafe_reason(
                 value,
                 profiles=self._config.profiles if self._config is not None else None,
                 own=self._profile,
+                as_prefix=key in ("prefix", "wineprefix"),
             )
             if reason:
                 return prefixguard.explain(value, reason)
@@ -392,6 +504,14 @@ class PersistenceMixin:
 
                 from ...core import artwork
 
+                own_cover = artwork.keep_custom_image(
+                    self.cover.text().strip(), self._profile, previous=_own_cover(data)
+                )
+                if own_cover:
+                    artwork.apply(data, own_cover)
+                elif _own_cover(data):  # cleared: back to the game's own
+                    data.pop("cover", None)
+                    artwork.art_source(data).pop("cover", None)
                 if data["custom_background"]:
                     artwork.set_art_source(data, "custom_background", artwork.SOURCE_USER)
                 else:

@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import atomicfile, download, gameversion, paths, updatecheck
+from . import atomicfile, download, feedcache, gameversion, paths, updatecheck
 from .diskspace import human_size
 from .events import Event
 
@@ -195,7 +195,7 @@ CPDD_EN = ExternalTool(
         "1. Nadare downloads CPDD and opens it in its own window.\n"
         "2. In CPDD, choose your language and apply it.\n"
         "3. Close CPDD to come back to Nadare.\n"
-        "4. Press Launch in Nadare as usual. CPDD does not need to be open.\n"
+        "4. Press Play in Nadare as usual. CPDD does not need to be open.\n"
         "CPDD's own Launch game button works too; Nadare then shows CPDD as open until you "
         "close the game and CPDD.\n\n"
         "Open CPDD again only after a game update (the game page says so), to change the "
@@ -212,7 +212,7 @@ CPDD_EN = ExternalTool(
     undo_hint="Open CPDD and choose Restore Japanese",
     partial_hint=(
         "A game update put some Japanese text back. Open CPDD, apply your language again and "
-        "close it, then press Launch."
+        "close it, then press Play."
     ),
     guide_url=LANGUAGE_GUIDE_URL,
     native_dlls=("d3dcompiler_47",),
@@ -671,7 +671,7 @@ def fetch_releases(
     cached = _deserialize_releases(entry.get("releases"), tool)
     stored_etag = entry.get("etag") if isinstance(entry.get("etag"), str) else ""
 
-    if cached and updatecheck._within(entry.get("ok_at"), moment, RELEASES_FRESH_SECONDS):
+    if cached and feedcache.within(entry.get("ok_at"), moment, RELEASES_FRESH_SECONDS):
         log.debug(
             "external %s: using fresh cached release list (%d releases)", tool.id, len(cached)
         )
@@ -928,14 +928,14 @@ class ToolHistory:
         self, tool: ExternalTool, newest: str, *, now: float | None = None
     ) -> tuple[str, ...]:
         """The recorded-bad tags still worth skipping: none once a newer release exists,
-        and none recorded more than :data:`BAD_RECORD_SECONDS` ago."""
+        and none recorded more than :data:`BAD_RECORD_SECONDS` ago or ahead of the clock."""
         if not self.bad:
             return ()
         moment = time.time() if now is None else now
         recent = {
             tag: seen
             for tag, seen in self.bad.items()
-            if moment - self.bad_at.get(tag, 0.0) < BAD_RECORD_SECONDS
+            if feedcache.within(self.bad_at.get(tag, 0.0), moment, BAD_RECORD_SECONDS)
         }
         if not _is_version_tag(tool, newest):
             return tuple(recent)
@@ -1043,7 +1043,10 @@ def mark_crashed_at_start(
         return
     history = load_history(tool, cache_dir)
     bad = dict(history.bad)
-    bad[tag] = newest if _is_version_tag(tool, newest) else tag
+    # An older release tried after a newer one crashed: that newer one is the newest seen, or
+    # this record would not outlast it and the same release would be tried at every press.
+    known = [t for t in (tag, newest, *history.bad.values()) if _is_version_tag(tool, t)]
+    bad[tag] = max(known, key=lambda t: _version_key(t, tool.tag_prefix))
     bad_at = {**history.bad_at, tag: time.time()}
     last_good = "" if history.last_good == tag else history.last_good
     save_history(tool, cache_dir, ToolHistory(last_good=last_good, bad=bad, bad_at=bad_at))
@@ -1254,17 +1257,37 @@ def _state_path(root: Path) -> Path:
     return state_dir / STATE_NAME
 
 
-def _load_all(root: Path) -> dict[str, Any]:
+#: The record lists every file a tool changed, so it can be large; never read only a part of it.
+_STATE_LIMIT = 64 * 1024 * 1024
+
+
+def _load_all(root: Path, *, to_change: bool = False) -> dict[str, Any]:
+    """Every tool's record. ``to_change``: the caller saves it back, so what is on disk must not
+    be lost: a damaged file is renamed aside, and a read error is raised."""
     try:
-        data = json.loads(atomicfile.read_regular_text(_state_path(root)))
-    except (OSError, ValueError, ExternalToolError):
+        path = _state_path(root)
+        data = json.loads(
+            atomicfile.read_regular_text(path, max_bytes=_STATE_LIMIT, whole=True)
+        )
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ExternalToolError):
+        if to_change:
+            raise
+        return {}
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        return data
+    if to_change:
+        kept = atomicfile.keep_aside(path)
+        log.warning("the translation tool record in %s is damaged; kept as %s", root, kept.name)
+    return {}
 
 
 def save_record(root: Path, record: ExternalRecord) -> None:
     path = _state_path(root)
-    data = _load_all(root)
+    data = _load_all(root, to_change=True)
     data[record.tool_id] = {
         "tag": record.tag,
         "exe_sha256": record.exe_sha256,

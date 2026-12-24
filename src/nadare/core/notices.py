@@ -54,7 +54,7 @@ from datetime import date
 from typing import Any
 from urllib.parse import urlparse
 
-from . import atomicfile, download, hosting, indexfetch, paths, sandbox, updatecheck
+from . import download, feedcache, hosting, indexfetch, sandbox, updatecheck
 
 log = logging.getLogger(__name__)
 
@@ -263,7 +263,7 @@ def cached_document(url: str | None = None) -> dict[str, Any] | None:
     url = feed_url() if url is None else url
     if not url.startswith("https://"):
         return None
-    payload = _read_cache(url).get("payload")
+    payload = feedcache.read(CACHE_NAME, url).get("payload")
     return payload if isinstance(payload, dict) else None
 
 
@@ -360,22 +360,6 @@ def _default_fetch(url: str, timeout: int, headers=None) -> tuple[Any, dict]:
     }
 
 
-def _read_cache(url: str) -> dict[str, Any]:
-    try:
-        entry = json.loads((paths.cache_dir() / CACHE_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return entry if isinstance(entry, dict) and entry.get("url") == url else {}
-
-
-def _write_cache(entry: dict[str, Any]) -> None:
-    path = paths.cache_dir() / CACHE_NAME
-    try:
-        atomicfile.write(path, json.dumps(entry), make_parent=True)
-    except OSError:
-        log.debug("could not write the notices cache", exc_info=True)
-
-
 def for_kind(
     items: Iterable[Notice], running: str, kind: str, *, limit: int = MAX_PER_GAME
 ) -> list[Notice]:
@@ -391,10 +375,6 @@ def for_kind(
     found = [x for x in items if kind in x.kinds and applies(x, running, (kind,))]
     found.sort(key=lambda x: -SEVERITIES.index(x.severity))  # stable: feed order kept
     return found[:limit]
-
-
-def _within(stamp: Any, now: float, seconds: float) -> bool:
-    return isinstance(stamp, (int, float)) and 0 <= now - stamp < seconds
 
 
 def load(
@@ -419,13 +399,13 @@ def load(
     if not url.startswith("https://"):
         return []
     now = time.time() if now is None else now
-    entry = _read_cache(url)
+    entry = feedcache.read(CACHE_NAME, url)
     good = entry.get("payload") if isinstance(entry.get("payload"), dict) else None
-    if _within(entry.get("failed_at"), now, BACKOFF_SECONDS):
+    if feedcache.within(entry.get("failed_at"), now, BACKOFF_SECONDS):
         if strict:
             raise OSError("previous fetch failed, waiting before retrying")
         return parse(good, url=url, limit=limit)
-    if good is not None and _within(entry.get("ok_at"), now, fresh_seconds):
+    if good is not None and feedcache.within(entry.get("ok_at"), now, fresh_seconds):
         return parse(good, url=url, limit=limit)
     validators = {"etag": "If-None-Match", "last-modified": "If-Modified-Since"}
     headers = {
@@ -449,13 +429,16 @@ def load(
             raise ValueError("unusable notices document")
     except Exception:  # noqa: BLE001 - a notices feed must never get in the way
         log.debug("notices fetch failed for %s", url, exc_info=True)
-        _write_cache(
-            {**entry, "url": url, "failed_at": now, "payload": good}
+        feedcache.write(
+            CACHE_NAME, {**entry, "url": url, "failed_at": now, "payload": good}
         )
         if strict:
             raise
         return parse(good, url=url, limit=limit)
-    _write_cache({**metadata, "url": url, "ok_at": now, "failed_at": None, "payload": payload})
+    feedcache.write(
+        CACHE_NAME,
+        {**metadata, "url": url, "ok_at": now, "failed_at": None, "payload": payload},
+    )
     return parse(payload, url=url, limit=limit)
 
 

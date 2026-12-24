@@ -185,8 +185,8 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from nadare.core import steamundo
 real = steamundo._read
-def paused(state):
-    snapshot = real(state)
+def paused(state, **kwargs):
+    snapshot = real(state, **kwargs)
     print('snapshot-read', flush=True)
     assert sys.stdin.readline().strip() == 'continue'
     return snapshot

@@ -141,3 +141,22 @@ def test_retire_removes_only_the_retired_profiles_menu_shortcuts(tmp_path):
 
     left = sorted(p.name for p in [*apps.iterdir(), *desk.iterdir()])
     assert left == ["nadare-czn.desktop", "nadare-czn.desktop", "someone-else.desktop"]
+
+
+def test_a_left_over_script_entry_runs_nothing(tmp_path, monkeypatch, capsys):
+    """A settings file from an old version must not start a shell script outside the Sandbox."""
+    from nadare import app
+    from nadare.core import backends
+
+    ran = tmp_path / "ran"
+    script = tmp_path / "run.sh"
+    script.write_text(f"#!/bin/sh\ntouch {ran}\n", encoding="utf-8")
+    cfg_path = tmp_path / "config.json"
+    _write(cfg_path, {"tool": {"backend": "script", "launch_exe": str(script)}})
+
+    assert "script" not in backends.kinds()
+    assert app.run_cli(["-c", str(cfg_path), "launch", "-p", "tool"]) != 0
+    err = capsys.readouterr().err
+    assert "only runs the games it installs itself" in err
+    assert not ran.exists()
+    assert script.exists()

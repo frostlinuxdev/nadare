@@ -24,6 +24,7 @@ from nadare.core import (
     prefixmove,
     process,
     relocate,
+    runlock,
     uninstall_all,
 )
 from nadare.core.config import Config
@@ -64,6 +65,12 @@ def test_the_flatpak_move_waits_for_a_running_install(cfg, tmp_path):
             flatpakmove.move(cfg, home=tmp_path, run=FakeFlatpak())
         assert (folder / "game.exe").exists()
     assert flatpakmove.refusal(cfg, home=tmp_path, run=FakeFlatpak()) is None
+
+
+def test_the_flatpak_move_waits_for_a_game_that_is_starting(cfg, tmp_path):
+    _game(cfg)
+    with runlock.one_play("pgr"):
+        assert flatpakmove.refusal(cfg, home=tmp_path, run=FakeFlatpak())
 
 
 # ---- the full uninstall --------------------------------------------------------------------

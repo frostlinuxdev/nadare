@@ -127,7 +127,7 @@ def test_a_grouped_card_shows_the_game_name_and_how_many_versions(qapp):
     try:
         card = page._cards["direct-gfl2"]
         assert card.title_label.text() == "Girls' Frontline 2"
-        assert "2 versions" in card.delivery_label.text()
+        assert "2 versions" in card._meta
         assert card.activated is not None
         seen = []
         card.activated.connect(seen.append)

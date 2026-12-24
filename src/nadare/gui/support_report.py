@@ -7,6 +7,7 @@ import contextlib
 import logging
 from collections.abc import Mapping
 from datetime import date
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +23,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..core import atomicfile, logview
-from . import i18n
+from ..core import atomicfile, logview, report
+from . import i18n, waiting
 from .copy_feedback import flash_copied
 
 log = logging.getLogger(__name__)
@@ -151,7 +152,7 @@ class ReportDialog(QDialog):
         flash_copied(self.copy_button)
 
     def _save_bundle(self) -> None:
-        label = self.profile or "system"
+        label = report.shared_game(self.profile) if self.profile else "system"
         suggested = str(Path.home() / f"nadare-diagnostics-{label}-{date.today().isoformat()}.zip")
         path, _ = QFileDialog.getSaveFileName(
             self,
@@ -166,18 +167,20 @@ class ReportDialog(QDialog):
             if isinstance(self._config, Mapping)
             else ([self.profile] if self.profile else [])
         )
+        write = partial(
+            logview.diagnostic_bundle,
+            profiles,
+            self._logs_dir,
+            path,
+            profile=self.profile or None,
+            redact=True,
+            game_folders=self._game_folders,
+            report_text=self.text.toPlainText(),
+            config=self._config,
+            config_path=self._config_path,
+        )
         try:
-            logview.diagnostic_bundle(
-                profiles,
-                self._logs_dir,
-                path,
-                profile=self.profile or None,
-                redact=True,
-                game_folders=self._game_folders,
-                report_text=self.text.toPlainText(),
-                config=self._config,
-                config_path=self._config_path,
-            )
+            waiting.run(self, i18n.tr("Saving the logs…"), write)
         except OSError as exc:
             QMessageBox.critical(
                 self,
@@ -186,7 +189,7 @@ class ReportDialog(QDialog):
             )
 
     def _save(self) -> None:
-        label = self.profile or "system"
+        label = report.shared_game(self.profile) if self.profile else "system"
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save report",

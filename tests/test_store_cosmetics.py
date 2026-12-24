@@ -79,14 +79,14 @@ def test_the_version_count_ignores_the_filters(qapp, dispose):
     page.resize(1400, 900)
     page.show()
     qapp.processEvents()
-    assert "2 versions" in _gfl2_card(page).delivery_label.text()
+    assert "2 versions" in _gfl2_card(page)._meta
     # (Both GFL2 builds are Verified since the launcher kinds were retired, so a tier filter
     # cannot hide one of them any more; the search below is the case that can.)
     # A search that keeps one build still shows the whole game, not that build alone.
     page.tier_filter.setCurrentText("All tiers")
     page.search.setText("haoplay")
     qapp.processEvents()
-    assert "2 versions" in _gfl2_card(page).delivery_label.text()
+    assert "2 versions" in _gfl2_card(page)._meta
 
 
 # ---- the unofficial notice is shown whole, not clipped under its heading -------------------

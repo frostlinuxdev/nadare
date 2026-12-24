@@ -239,22 +239,22 @@ def test_a_row_the_page_hides_during_a_search_stays_hidden_after_clear(page):
 
 def test_a_directly_hidden_row_stays_hidden_after_clear(page):
     # The page shows this row itself, then hides it while the search already hid it.
-    page._set_widget_visible(page.move_to_flatpak_button, True)
-    assert _shown(page, page.move_to_flatpak_button)
+    page._set_widget_visible(page.move_button, True)
+    assert _shown(page, page.move_button)
     page.search.setText("discord")
-    assert not _shown(page, page.move_to_flatpak_button)
-    page._set_widget_visible(page.move_to_flatpak_button, False)
+    assert not _shown(page, page.move_button)
+    page._set_widget_visible(page.move_button, False)
     page.search.clear()
-    assert not _shown(page, page.move_to_flatpak_button)
+    assert not _shown(page, page.move_button)
 
 
 def test_a_direct_page_show_during_a_search_is_filtered_until_clear(page):
     page.search.setText("discord")
     assert _shown(page, page.discord_button)
-    page._set_widget_visible(page.move_to_flatpak_button, True)
-    assert not _shown(page, page.move_to_flatpak_button)
+    page._set_widget_visible(page.move_button, True)
+    assert not _shown(page, page.move_button)
     page.search.clear()
-    assert _shown(page, page.move_to_flatpak_button)
+    assert _shown(page, page.move_button)
 
 
 def test_showing_runner_behind_during_a_search_is_filtered_until_clear(page):
@@ -541,7 +541,7 @@ def test_a_disk_space_row_matches_when_a_category_collapses(page):
 
 
 def test_a_row_hidden_then_shown_by_the_page_during_a_search_comes_back(page):
-    button = page.move_to_flatpak_button
+    button = page.restore_defaults
     form, row = _form_row(page, button)
     page._set_widget_visible(button, True)
     page.search.setText("discord")
@@ -656,7 +656,7 @@ def test_tab_order_reaches_the_first_row_of_the_game_and_app_tabs(qapp, tmp_path
         page.tabs.tabBar().setFocus()
         qapp.processEvents()
         QTest.keyClick(page.tabs.tabBar(), Qt.Key.Key_Tab)
-        assert QApplication.focusWidget() is page.download_speed_limit
+        assert page.tabs.widget(2).isAncestorOf(QApplication.focusWidget())
     finally:
         page.close()
         page.deleteLater()

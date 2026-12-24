@@ -45,7 +45,10 @@ NOT_INSTALLED = Status(state="not_installed", version=None, running=False, messa
 
 def _badge(page, name):
     card = page._cards[name]
-    return card.badge.text() if card._has_state_line else ""
+    if card._has_state_line:
+        return card.badge.text()
+    # A game that is not installed has no badge: the line under its name says so.
+    return "NOT INSTALLED" if card._meta == "Not installed" else ""
 
 
 def test_an_install_shows_installing_over_the_not_installed_probe(page):
@@ -78,7 +81,7 @@ def test_the_busy_state_survives_a_rebuild_and_reaches_pinned_and_recent(page):
     page._shown = None  # force the full rebuild a config change would do
     page.refresh(profiles)
     assert _badge(page, "ark") == "UPDATING"
-    fav = page._favourite_cards["ark"]
+    fav = page._cards["ark"]
     assert fav._has_state_line and fav.badge.text() == "UPDATING"
     tile = next(t for t in page.recent_tiles if t.profile == "ark")
     assert tile.badge.text() == "UPDATING"

@@ -72,11 +72,11 @@ def test_the_banner_ends_the_backend_sentence_before_the_notice(qapp, tmp_path):
     try:
         view.set_profile("endfield", {"title": "Arknights: Endfield"})
         view.set_status(
-            Status(state="not_installed", message="Arknights: Endfield is not installed yet")
+            Status(state="not_installed", message="The game folder is empty")
         )
         view.set_unfinished_removal([str(tmp_path / "install")])
         text = view.detail_label.text()
-        assert "not installed yet. Uninstall did not finish" in text, text
+        assert "The game folder is empty. Uninstall did not finish" in text, text
     finally:
         view.deleteLater()
         qapp.processEvents()

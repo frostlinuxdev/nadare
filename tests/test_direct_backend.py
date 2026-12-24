@@ -617,6 +617,7 @@ def test_both_gfl2_direct_pages_say_which_build_they_are_and_name_the_other():
     haoplay = backends.page_notice("direct-gfl2-haoplay")
     assert darkwinter and "Darkwinter" in darkwinter[0] and "Haoplay" in darkwinter[0]
     assert haoplay and "Haoplay" in haoplay[0] and "Darkwinter" in haoplay[0]
+    assert darkwinter[0].startswith("Darkwinter") and haoplay[0].startswith("Haoplay")
     assert darkwinter[1].startswith("https://") and haoplay[1].startswith("https://")
 
 

@@ -293,7 +293,6 @@ def test_kinds_are_sorted_and_unique() -> None:
         "stove-czn",
         "wine",
         "steam",
-        "script",
         "arknights-yostar",
         "stellasora-yostar",
     ):

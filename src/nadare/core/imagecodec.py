@@ -36,6 +36,10 @@ class ImageCodec(Protocol):
 
     def argb_square(self, source: Path, size: int) -> list[int] | None: ...
 
+    def logo_card(self, data: bytes, top: str, bottom: str) -> bytes | None: ...
+
+    def size(self, source: Path) -> tuple[int, int] | None: ...
+
     def close(self, timeout: float) -> bool: ...
 
 
@@ -139,6 +143,18 @@ def to_png(content: bytes) -> bytes | None:
         return None
 
 
+def size(source: Path) -> tuple[int, int] | None:
+    """Width and height of the image at ``source`` in pixels, or ``None``."""
+    codec = _codec
+    if codec is None or codec.closed:
+        return None
+    try:
+        return codec.size(source)
+    except Exception as exc:  # noqa: BLE001 - closing for exit, or an odd image
+        log.debug("no image size from %s: %s", source, exc)
+        return None
+
+
 def argb_square(source: Path, size: int) -> list[int] | None:
     """The centre square of ``source`` scaled to ``size``, as ``size * size`` ARGB pixels.
 
@@ -152,4 +168,19 @@ def argb_square(source: Path, size: int) -> list[int] | None:
         return codec.argb_square(source, size)
     except Exception as exc:  # noqa: BLE001 - closing for exit, or an odd image
         log.debug("no icon pixels from %s: %s", source, exc)
+        return None
+
+
+def logo_card(content: bytes, top: str, bottom: str) -> bytes | None:
+    """The logo ``content`` whole on an upright 2:3 card shaded ``top`` to ``bottom``, as PNG.
+
+    ``None`` without a codec, once it is closed, or when ``content`` is no image.
+    """
+    codec = _codec
+    if codec is None or codec.closed:
+        return None
+    try:
+        return codec.logo_card(content, top, bottom)
+    except Exception as exc:  # noqa: BLE001 - closing for exit, or an odd image
+        log.debug("no logo card: %s", exc)
         return None

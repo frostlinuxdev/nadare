@@ -37,6 +37,7 @@ def qapp():
 def published(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setattr(signin_helper, "PIN", PUBLISHED)
+    monkeypatch.setattr(signin_helper, "_answers", {}, raising=False)
     monkeypatch.setattr(signin_helper, "_module_available", lambda: False)
     # nor is the desktop's own web engine, whatever this machine has installed
     monkeypatch.setattr(signin_helper, "system_window", lambda: None)
@@ -64,15 +65,66 @@ def test_only_games_that_need_it_use_the_window():
 
 
 @pytest.mark.parametrize("answer", ["download", "paste"])
-def test_the_answer_is_saved_and_not_asked_again(qapp, tmp_path, monkeypatch, answer):
+def test_the_answer_is_saved_once_a_sign_in_worked(qapp, tmp_path, monkeypatch, answer):
+    """#2573: until then it holds for this sign-in only, and no save can write it down."""
     config = _config(tmp_path, "direct-mongil")
     asked = []
     monkeypatch.setattr(offer, "ask_download", lambda parent: asked.append(1) or answer)
     assert offer.confirm_signin(None, config, "p0") is True
-    assert config.data[signin_helper.CHOICE_KEY] == answer
+    assert signin_helper.CHOICE_KEY not in config.data
+    assert signin_helper.wanted(config.data, profile="p0") is (answer == "download")
+
+    offer.signin_ended(config, "p0", ok=True)
+
     assert Config.load(config.path).data[signin_helper.CHOICE_KEY] == answer  # saved to disk
     assert offer.confirm_signin(None, config, "p0") is True
     assert asked == [1]
+
+
+@pytest.mark.parametrize("answer", ["download", "paste"])
+def test_a_sign_in_that_did_not_work_asks_again(qapp, tmp_path, monkeypatch, answer):
+    config = _config(tmp_path, "direct-mongil")
+    asked = []
+    monkeypatch.setattr(offer, "ask_download", lambda parent: asked.append(1) or answer)
+    for _ in range(2):
+        assert offer.confirm_signin(None, config, "p0") is True
+        offer.signin_ended(config, "p0", ok=False)
+        assert signin_helper.CHOICE_KEY not in config.data
+        assert not signin_helper.wanted(config.data, profile="p0")
+    assert asked == [1, 1]
+
+
+def test_a_sign_in_that_asked_nothing_changes_no_saved_answer(qapp, tmp_path):
+    config = _config(tmp_path, "direct-mongil")
+    offer.save_choice(config, "paste")
+    offer.signin_ended(config, "p0", ok=False)
+    offer.signin_ended(config, "p0", ok=True)
+    assert config.data[signin_helper.CHOICE_KEY] == "paste"
+
+
+def test_one_games_answer_does_not_count_for_another(qapp, tmp_path, monkeypatch):
+    config = _config(tmp_path, "direct-mongil", "direct-mongil")
+    monkeypatch.setattr(offer, "ask_download", lambda parent: "download")
+    assert offer.confirm_signin(None, config, "p0") is True
+    assert not signin_helper.wanted(config.data, profile="p1")
+    offer.signin_ended(config, "p1", ok=True)
+    assert signin_helper.CHOICE_KEY not in config.data
+
+
+@pytest.mark.parametrize(
+    ("handler", "args", "ok"),
+    [("_on_succeeded", (0,), True), ("_on_failed", ("no",), False), ("_on_cancelled", (), False)],
+)
+def test_the_window_reports_how_the_sign_in_ended(monkeypatch, handler, args, ok):
+    from types import SimpleNamespace
+
+    from nadare.gui.main_window import MainWindow
+
+    ended = []
+    monkeypatch.setattr(offer, "signin_ended", lambda c, p, *, ok: ended.append((p, ok)))
+    window = SimpleNamespace(config=None, _closing=True)  # also when the window is closing
+    getattr(MainWindow, handler)(window, "p0", "login", *args)
+    assert ended == [("p0", ok)]
 
 
 def test_closing_the_question_does_not_sign_in(qapp, tmp_path, monkeypatch):

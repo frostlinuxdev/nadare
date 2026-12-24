@@ -15,6 +15,7 @@ from ...core.eta import format_eta, format_speed
 from ...core.events import Event
 from ...core.exitcode import STOPPED_EXIT_CODES, crash_signal, play_time
 from ...core.winecrash import WineCrash
+from ..i18n import tr
 
 #: User-facing operation names used in dialogs (never the raw operation id).
 OPERATION_TITLES = {
@@ -159,8 +160,18 @@ class BusyMixin:
     """Mixin for :class:`GameView`; see the module text."""
 
     # ---- lifecycle ---------------------------------------------------------
-    def set_busy(self, operation: str, *, waiting_crash_shown: bool = False) -> None:
-        """Mark ``operation`` as running and start the elapsed clock."""
+    def set_busy(
+        self,
+        operation: str,
+        *,
+        waiting_crash_shown: bool = False,
+        started_at: float | None = None,
+    ) -> None:
+        """Mark ``operation`` as running and start the elapsed clock.
+
+        ``started_at`` (``time.monotonic``) is for a page that comes back to an operation
+        already running: its clock goes on instead of starting again.
+        """
         resumed = self._paused_op is not None
         self._paused_op = None
         self._failed_op = None
@@ -193,7 +204,8 @@ class BusyMixin:
             self._launch_sandboxed = self._sandbox_active  # kept for the box after the end
         self._primary_grace_until = time.monotonic() + _CANCEL_GRACE_S
         self.news_frame.setVisible(False)
-        self._started_at = time.time()
+        self._sync_news_strip()
+        self._started_at = time.monotonic() if started_at is None else started_at
         self._last_step_at = 0.0
         self._download_finished = False
         # Remove and the third-party tools send no progress events: show the busy animation,
@@ -202,7 +214,7 @@ class BusyMixin:
         self.progress.setVisible(operation != "launch")
         self.progress.setValue(0)
         self.step_label.setText(
-            "Playing"
+            tr("Starting…")
             if operation == "launch"
             else "Removing…"
             if operation == "remove"
@@ -212,7 +224,7 @@ class BusyMixin:
         )
         if resumed:
             self._append_line("resumed", "status")
-        self.elapsed_label.setText("·  0:00")
+        self._tick()
         self._set_badge(
             "running" if operation == "launch" else _BUSY_STATES.get(operation, "installing"), ""
         )
@@ -280,7 +292,7 @@ class BusyMixin:
         # Preparation (runner download, prefix setup) is not play time: count from the
         # last phase step, which a launch emits right before it starts the game.
         since = self._last_step_at or self._started_at
-        elapsed = time.time() - since if since else 0.0
+        elapsed = time.monotonic() - since if since else 0.0
         # A background refresh ending must not drop a pause on this page.
         if operation not in BACKGROUND:
             self._paused_op = None
@@ -297,6 +309,7 @@ class BusyMixin:
         if kept_result:
             self.step_label.setText(kept_result)
         self.news_frame.setVisible(self._news_shown)
+        self._sync_news_strip()
         self._timer.stop()
         self._hide_qr()
         self._tick()
@@ -568,6 +581,7 @@ class BusyMixin:
         self._busy_op = None
         self._clear_busy_progress()
         self.news_frame.setVisible(self._news_shown)
+        self._sync_news_strip()
         self._timer.stop()
         self._hide_qr()
         self._restore_badge()
@@ -582,6 +596,7 @@ class BusyMixin:
         self._busy_op = None
         self._clear_busy_progress()
         self.news_frame.setVisible(self._news_shown)
+        self._sync_news_strip()
         self._timer.stop()
         self._hide_qr()
         self._restore_badge()
@@ -604,6 +619,7 @@ class BusyMixin:
         self._busy_op = None
         self._clear_busy_progress()
         self.news_frame.setVisible(self._news_shown)
+        self._sync_news_strip()
         self._timer.stop()
         self._hide_qr()
         self._restore_badge()
@@ -623,9 +639,9 @@ class BusyMixin:
     def _tick(self) -> None:
         if not self._started_at:
             return
-        elapsed = int(time.time() - self._started_at)
+        elapsed = int(time.monotonic() - self._started_at)
         minutes, seconds = divmod(elapsed, 60)
-        self.elapsed_label.setText(f"·  {minutes}:{seconds:02d}")
+        self.elapsed_label.setText(f"{minutes}:{seconds:02d}")
 
     # ---- events ------------------------------------------------------------
     def append_event(self, event: Event) -> None:
@@ -640,6 +656,8 @@ class BusyMixin:
             self.progress.setVisible(False)
         if self._busy_op == "launch" and kind == "game_running":
             self._game_seen = True
+            # The last start step is over; the clock beside this line counts on.
+            self.step_label.setText(tr("Time since start"))
         if self._busy_op == "launch" and kind == "log":
             self._wine_crash.feed(event.message or "")
             if (
@@ -674,7 +692,7 @@ class BusyMixin:
             # Only a step that says so can be skipped, and only until the next step or the end.
             self.skip_button.setHidden(not (kind == "step" and (event.data or {}).get("skippable")))
         if kind == "step":
-            self._last_step_at = time.time()
+            self._last_step_at = getattr(event, "at", 0.0) or time.monotonic()
             self.step_label.setText(event.message or "")
             data = event.data or {}
             # A step after a finished download is work with no percentage of its own

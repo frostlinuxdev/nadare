@@ -312,7 +312,7 @@ CACHE_FILES = {
     "tof": ("direct-tof", ("ToF_setup.exe",)),
     "strinova": ("direct-strinova", ("Strinova_Launcher_setup.exe",)),
     "shim": ("direct-endfield", ("Games.exe", "suspend_start.exe")),
-    "pso-backup": ("direct-endfield", ("vulkan_pso_cache.bin",)),
+    "pso-backup": ("direct-endfield", ("vulkan_pso_cache.bin", "vulkan_pso_cache.bin.returned")),
 }
 
 

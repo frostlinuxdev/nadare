@@ -228,6 +228,7 @@ def test_czn_uses_only_a_whole_copy_of_the_tested_runner(tmp_path, monkeypatch, 
     monkeypatch.setattr(runners, "pinned_tag", lambda *_a: "GE-Proton11-7")
     _runner(tmp_path, name, whole=whole)
     mixin = RunnerMixin()
+    mixin.ctx = SimpleNamespace(profile={})
     mixin._runners_dir = lambda: tmp_path
 
     found = mixin._installed_pinned("ge")

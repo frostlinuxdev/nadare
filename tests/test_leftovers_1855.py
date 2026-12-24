@@ -56,12 +56,12 @@ def _shown(page: SettingsPage, widget) -> bool:
 def test_fetched_artwork_refilters_an_active_search(page, qapp, tmp_path):
     cover = tmp_path / "zyxwcover" / "cover.png"
     page.search.setText("zyxwcover")
-    assert not _shown(page, page.background)
+    assert not _shown(page, page.cover)
 
     page._on_art_fetched("sample", {"cover": str(cover)})
     qapp.processEvents()
 
-    assert _shown(page, page.background)
+    assert _shown(page, page.cover)
     assert not page.search_empty.isVisibleTo(page)
 
 

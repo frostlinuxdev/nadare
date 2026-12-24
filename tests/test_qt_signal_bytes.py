@@ -32,13 +32,6 @@ def _args(signal) -> list[str]:
     return signal.signatures[0].rstrip(")").split("(")[-1].split(",")
 
 
-def test_runner_cleanup_freed_bytes():
-    """Deleting four 1.5 GiB runners reported a wrapped "freed" figure."""
-    from nadare.gui.main_window import MainWindow
-
-    assert _args(MainWindow.runner_cleanup_done)[1] == "PyQt_PyObject"
-
-
 def test_runners_dialog_size(qapp):
     from nadare.gui.runners_dialog import _Worker
 

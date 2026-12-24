@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
 from collections.abc import Mapping
@@ -19,19 +18,11 @@ FLATPAK_INFO = Path("/.flatpak-info")
 #: The Freedesktop runtime ships newer, incompatible sonames (and no Kerberos).
 PROTON_LIBS = Path("/app/lib/nadare-proton")
 
-#: ``flatpak-spawn --env=K=V`` values land in the *host* process table, which
-#: every local user can read; variables whose names look like credentials are
-#: therefore refused rather than leaked.
-_SECRET_ENV = re.compile(
-    r"(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE"
-    r"|API_?KEY|ACCESS_KEY|PRIVATE_KEY|SECRET_KEY|SESSION_KEY)(?:_|$)",
-    re.IGNORECASE,
-)
-
 
 def _reject_secret_env(env: Mapping[str, str]) -> None:
+    """Reject credentials that would appear in the host process table as --env values."""
     for key in env:
-        if _SECRET_ENV.search(key):
+        if process.is_secret_name(key) or key.upper() == "PASSWORD_STORE_DIR":
             raise ValueError(
                 f"refusing to pass {key!r} to the host: flatpak-spawn env values "
                 "are exposed in the world-readable host process table"

@@ -43,7 +43,6 @@ def test_an_idle_installed_game_shows_no_empty_panels(view):
     assert view.progress_frame.isHidden()
     assert view.detail_label.isHidden()
     assert view.badge.isHidden()
-    assert view.kicker.isHidden()
 
 
 def test_output_appears_with_the_first_line_folded(view):
@@ -77,7 +76,7 @@ def test_a_waiting_install_shows_the_queue_line(view):
 
 
 def test_state_badges_other_than_ready_stay_visible(view):
-    for state in ("error", "not_installed", "running", "checking"):
+    for state in ("error", "not_installed", "checking"):
         view.set_status(Status(state, message="x"))
         assert not view.badge.isHidden(), state
     view.set_status(Status("installed"))
@@ -90,12 +89,12 @@ def test_a_status_message_shows_the_detail_line(view):
     assert view.detail_label.text() == "boom"
 
 
-def test_the_kicker_only_says_now_playing(view):
+def test_the_button_alone_says_the_game_runs(view):
     view.set_status(Status("running", running=True))
-    assert not view.kicker.isHidden()
-    assert view.kicker.text() == "NOW PLAYING"
+    assert view.primary.text() == "PLAYING"
+    assert view.badge.isHidden()
     view.set_status(Status("installed"))
-    assert view.kicker.isHidden()
+    assert view.primary.text() != "PLAYING"
 
 
 @pytest.mark.parametrize("kind,hidden", [("steam", True), ("wine", True), ("stove-czn", False)])
@@ -107,10 +106,6 @@ def test_self_evident_backend_labels_are_hidden(qapp, kind, hidden):
     finally:
         widget.deleteLater()
         qapp.processEvents()
-
-
-def test_a_fresh_page_shows_no_kicker_before_any_status_is_known(view):
-    assert view.kicker.isHidden()
 
 
 @pytest.mark.parametrize("operation", ["install", "update", "repair"])

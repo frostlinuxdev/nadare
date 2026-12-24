@@ -238,7 +238,7 @@ def test_figures_read_for_another_installed_version_are_not_shown(tmp_path, monk
 def test_the_update_size_line_says_both_numbers():
     assert gamefacts.update_size_line(
         {"update_download_bytes": 5 * GB, "update_disk_bytes": 20 * GB}
-    ) == ("Update: about 4.7 GiB download, 19 GiB free needed.")
+    ) == ("Update: about 4.7 GiB download, 20 GiB free needed during the update.")
 
 
 def test_a_download_only_update_names_only_the_download():
@@ -308,7 +308,7 @@ def test_the_game_page_shows_the_update_size(_one_qapplication):
     try:
         text = page.detail_label.text()
         assert "4.7 GiB download" in text, text
-        assert "19 GiB free needed" in text, text
+        assert "20 GiB free needed" in text, text
         assert page.detail_label.isVisible()
     finally:
         page._timer.stop()

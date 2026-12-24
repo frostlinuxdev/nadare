@@ -142,7 +142,7 @@ def test_apply_on_a_never_started_install_says_start_the_game_once(setup):
         patchops.apply(backend, spec.id)
     message = str(caught.value)
     assert "another build" not in message
-    assert "Launch" in message
+    assert "Press Play" in message
     assert "once" in message
     assert fetched == []
     assert not (backend.root / "Data/table.r").exists()
@@ -159,7 +159,7 @@ def test_a_pinned_build_with_an_unreadable_install_build_still_says_launch_once(
     with pytest.raises(backends.BackendError) as caught:
         patchops.apply(backend, spec.id)
     assert "another build" not in str(caught.value)
-    assert "Launch" in str(caught.value)
+    assert "Press Play" in str(caught.value)
     assert fetched == []
 
 

@@ -41,6 +41,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("nadare/core/logview.py", "bundle"): "writes a streamed zip bundle",
     ("nadare/core/logview.py", "diagnostic_bundle"): "writes a streamed diagnostic zip bundle",
     ("nadare/core/nativedll.py", "_copy_if_different"): "copies a large runtime DLL binary",
+    ("nadare/core/psoguard.py", "_copy_into"): "copies a large shader cache (about 190 MB)",
     ("nadare/core/railrepo.py", "_download_file"): "downloads a streamed archive file",
     (
         "nadare/core/sevenzip.py",

@@ -44,7 +44,7 @@ def view():
 
 def _played(view, seconds: float) -> None:
     view.set_busy("launch")
-    view._last_step_at = time.time() - seconds
+    view._last_step_at = time.monotonic() - seconds
 
 
 @pytest.mark.parametrize("code", [-11, -6, -7, -4, -8, 139, 134, 135, 132, 136])
@@ -74,3 +74,21 @@ def test_a_quick_failed_launch_is_still_a_failed_launch(view):
     _played(view, 2)
     view.finish("launch", 1)
     assert view.shown and "did not finish" in view.shown[0][1]
+
+
+@pytest.mark.parametrize("jump", [-7200, 7200])
+def test_a_corrected_clock_does_not_change_the_elapsed_time(view, monkeypatch, jump):
+    """The desktop may correct the time during a launch or a download."""
+    view.set_busy("launch")
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + jump)
+    view._tick()
+    assert view.elapsed_label.text() in ("0:00", "0:01")
+
+
+def test_a_corrected_clock_does_not_hide_a_failed_launch(view, monkeypatch):
+    view.set_busy("launch")
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 7200)
+    view.finish("launch", 1)
+    assert view.shown

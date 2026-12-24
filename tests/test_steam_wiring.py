@@ -246,11 +246,11 @@ def test_a_loader_only_vulkan_probe_is_not_trusted_as_the_gpus_version(monkeypat
             self.loader_only = loader_only
 
     monkeypatch.setattr(graphics, "vulkan_info", lambda: Info("1.2.170", True))
-    assert steam_wiring._vulkan_version() is None
+    assert steam_wiring.steamglue.gpu_vulkan_version() is None
     monkeypatch.setattr(graphics, "vulkan_info", lambda: Info("1.2.170", False))
-    assert steam_wiring._vulkan_version() == "1.2.170"
+    assert steam_wiring.steamglue.gpu_vulkan_version() == "1.2.170"
     monkeypatch.setattr(graphics, "vulkan_info", lambda: Info("1.4.305", True))
-    assert steam_wiring._vulkan_version() is None
+    assert steam_wiring.steamglue.gpu_vulkan_version() is None
 
 
 def test_steam_and_vulkan_are_read_off_the_gui_thread_by_default(qapp, tmp_path):
@@ -391,7 +391,7 @@ class _Edges:
             return Done()
 
         monkeypatch.setattr(steam_wiring.webview2, "ensure", fake_ensure)
-        monkeypatch.setattr(steam_wiring.subprocess, "run", fake_run)
+        monkeypatch.setattr(steam_wiring.process, "run", fake_run)
 
 
 def test_the_webview2_install_runs_in_the_games_own_prefix_with_the_pinned_hash(

@@ -47,16 +47,16 @@ def test_the_play_button_sits_in_the_bottom_right_corner(app, monkeypatch, kind,
     widget = _tile(kind)
     widget.resize_tile(round(300 * scale))
     play = widget.play_button.geometry()
-    inset = theme.scaled(8)
-    assert play.width() == play.height() == theme.scaled(32)
-    # The scaled 8 px inset from the right and the bottom edges, as on every tile.
-    assert widget.width() - play.right() - 1 == inset
-    assert widget.height() - play.bottom() - 1 == inset
+    # The poster is taller than the tile, so its button is larger; both keep an even inset.
+    side, inset = (44, 10) if kind == "card" else (32, 8)
+    picture = widget.art.height() if kind == "card" else widget.height()
+    assert play.width() == play.height() == theme.scaled(side)
+    assert widget.width() - play.right() - 1 == theme.scaled(inset)
+    assert picture - play.bottom() - 1 == theme.scaled(inset)
 
 
-@pytest.mark.parametrize("kind", ["card", "tile"])
-def test_the_name_ends_before_the_play_button_when_it_shows(app, kind):
-    widget = _tile(kind)
+def test_the_name_ends_before_the_play_button_when_it_shows(app):
+    widget = _tile("tile")
     widget.resize_tile(300)
     name = _name(widget)
     resting = name.geometry()
@@ -85,9 +85,19 @@ def test_the_name_ends_before_the_play_button_when_it_shows(app, kind):
     assert name.text() == resting_text
 
 
-@pytest.mark.parametrize("kind", ["card", "tile"])
-def test_a_short_name_is_not_cut_when_the_button_shows(app, kind):
-    widget = _tile(kind, "Arknights")
+def test_a_poster_s_name_is_under_the_art_and_never_moves(app):
+    widget = _tile("card")
+    widget.resize_tile(300)
+    resting = widget.title_label.geometry()
+    assert resting.top() >= widget.art.height()
+    _hover(widget)
+    assert not widget.play_button.isHidden()
+    assert not widget.play_button.geometry().intersects(resting)
+    assert widget.title_label.geometry() == resting
+
+
+def test_a_short_name_is_not_cut_when_the_button_shows(app):
+    widget = _tile("tile", "Arknights")
     widget.resize_tile(300)
     name = _name(widget)
     _hover(widget)

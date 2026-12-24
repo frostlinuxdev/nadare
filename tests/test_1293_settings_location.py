@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import os
 
+from _gui_settle import settle
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from pathlib import Path
@@ -201,6 +203,7 @@ def test_change_location_offers_a_copy_found_elsewhere(rig, qapp, monkeypatch):
 
     monkeypatch.setattr(SettingsPage, "_choose_found_copy", choose)
     rig.page.change_location_button.click()
+    settle()
     _settle(qapp)
     assert offered == [[real]]
     saved = _saved(rig)
@@ -219,6 +222,7 @@ def test_change_location_with_nothing_on_disk_replans_in_a_library(rig, qapp, mo
     rig.picks.append(lib)
     _load(rig, qapp)
     rig.page.change_location_button.click()
+    settle()
     _settle(qapp)
     home = lib.resolve() / "Nadare" / "Brown Dust 2"
     saved = _saved(rig)
@@ -244,6 +248,7 @@ def test_change_location_records_the_new_folders_as_nadares(rig, qapp, monkeypat
     rig.picks.append(lib)
     _load(rig, qapp)
     rig.page.change_location_button.click()
+    settle()
     _settle(qapp)
     home = lib.resolve() / "Nadare" / "Brown Dust 2"
     saved = _saved(rig)
@@ -258,6 +263,7 @@ def test_change_location_into_a_picked_nadare_folder_means_its_library(rig, qapp
     rig.picks.append(picked)
     _load(rig, qapp)
     rig.page.change_location_button.click()
+    settle()
     _settle(qapp)
     want = (rig.tmp / "Big").resolve() / "Nadare" / "Brown Dust 2" / "install"
     assert _saved(rig)["install_dir"] == str(want)
@@ -271,6 +277,7 @@ def test_change_location_with_files_in_the_folder_uses_move(rig, qapp, monkeypat
     monkeypatch.setattr(SettingsPage, "_move_prefix", lambda self: moved.append(self._profile))
     _load(rig, qapp)
     rig.page.change_location_button.click()
+    settle()
     _settle(qapp)
     assert moved == ["bd2"]
 
@@ -286,6 +293,7 @@ def test_change_location_cannot_replan_a_missing_recorded_game(rig, qapp, monkey
     monkeypatch.setattr(SettingsPage, "_choose_library", lambda *args: str(library))
     _load(rig, qapp)
     rig.page.change_location_button.click()
+    settle()
     _settle(qapp)
     assert any("Folder missing" in text for text in rig.shown)
     assert _saved(rig)["install_dir"] == str(game / "install")
@@ -298,5 +306,6 @@ def test_cancelling_change_location_changes_nothing(rig, qapp, monkeypatch):
     monkeypatch.setattr(SettingsPage, "_choose_library", lambda self, c, t, s: None)
     _load(rig, qapp)
     rig.page.change_location_button.click()
+    settle()
     _settle(qapp)
     assert json.dumps(_saved(rig), sort_keys=True) == before

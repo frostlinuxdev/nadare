@@ -45,7 +45,7 @@ def test_documented_fallback_order_per_slot(slot, tmp_path, monkeypatch):
         page = StorePage()
         try:
             _FetchArt("direct-wuwa", profile["title"], page._art_signals).run()
-            assert calls == ["wide", "tile", "cover"]
+            assert calls == ["cover", "wide", "tile"]
         finally:
             page.deleteLater()
     else:

@@ -58,6 +58,11 @@ _IMPORTANT_PREFIXES = ("[step]", "[error", "[warn", "error:", "[end]", "[status]
 _GENERATED_ID = re.compile(r".+-[0-9a-f]{6}")
 
 
+def is_generated_id(name: str) -> bool:
+    """Whether ``name`` looks like a folder name :func:`game_id` made from another name."""
+    return _GENERATED_ID.fullmatch(name) is not None
+
+
 def game_id(profile: str) -> str:
     """A folder name for ``profile`` that is safe on every filesystem.
 
@@ -406,7 +411,8 @@ class RunLog:
                 except OSError as exc:
                     if not process.flock_unavailable(exc):
                         pass
-            self._stream = os.fdopen(fd, "a", encoding="utf-8")
+            # A folder name that is not UTF-8 is written escaped: a log line never stops Play.
+            self._stream = os.fdopen(fd, "a", encoding="utf-8", errors="backslashreplace")
             self.path = path
             self.started_monotonic = time.monotonic()
 
@@ -599,26 +605,6 @@ def current_run() -> RunContext | None:
     return _CURRENT_RUN.get()
 
 
-def bind_run(rl: RunLog) -> contextvars.Token[RunContext | None]:
-    """Bind ``rl`` as the active run context in the current thread/context."""
-    ctx = RunContext(
-        profile=rl.profile,
-        game_id=game_id(rl.profile),
-        operation=rl.operation,
-        run_id=rl.run_id,
-        writer=rl,
-    )
-    return _CURRENT_RUN.set(ctx)
-
-
-def reset_run(token: contextvars.Token[RunContext | None]) -> None:
-    """Restore the previous run context."""
-    try:
-        _CURRENT_RUN.reset(token)
-    except ValueError:
-        _CURRENT_RUN.set(None)
-
-
 def submit(
     executor: ThreadPoolExecutor,
     fn: Callable[..., Any],
@@ -770,7 +756,6 @@ __all__ = [
     "RunContext",
     "RunLog",
     "background_log_path",
-    "bind_run",
     "build_kind",
     "current_run",
     "game_id",
@@ -779,7 +764,6 @@ __all__ = [
     "mask_log_line",
     "operation_of",
     "prune_game",
-    "reset_run",
     "run_log_path",
     "run_order",
     "run_state",

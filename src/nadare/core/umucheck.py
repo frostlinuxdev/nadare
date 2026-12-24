@@ -160,4 +160,26 @@ def refuse_if_changed(
                     (Path(base) / f".repair-{rt.name}").unlink(missing_ok=True)
 
 
-__all__ = ["ENTRY_POINT", "UMU_ADDED", "listed_names", "problems", "refuse_if_changed"]
+def sandboxed_run(env: Mapping[str, str]) -> umuplatform.SandboxedRun:
+    """Note a sandboxed run for every runtime the Sandbox lets it write to (#2719).
+
+    That is the runtime it starts from and umu's default places, which are bound as well.
+    """
+    roots = umu.shared_runtime_roots()
+    data_home = env.get("XDG_DATA_HOME", "")
+    if os.path.isabs(data_home):
+        roots.append(Path(data_home) / "umu")
+    base = env.get("UMU_FOLDERS_PATH", "")
+    if os.path.isabs(base):
+        roots.append(Path(base) / "umu")
+    return umuplatform.SandboxedRun(rt for root in dict.fromkeys(roots) for rt in _runtimes(root))
+
+
+__all__ = [
+    "ENTRY_POINT",
+    "UMU_ADDED",
+    "listed_names",
+    "problems",
+    "refuse_if_changed",
+    "sandboxed_run",
+]

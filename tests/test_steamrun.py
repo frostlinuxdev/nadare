@@ -284,7 +284,7 @@ def test_the_installer_command_without_umu_is_a_proton_run_and_says_so(tmp_path,
 
 
 def test_the_installer_command_gets_the_filtered_launch_environment(tmp_path):
-    """Neither an unrelated host name nor a credential-looking one reaches the installer."""
+    """An installer outside the Sandbox inherits unknown names and drops credentials."""
     base = process.build_env(base={
         "DISPLAY": ":0", "UNRELATED": "host-only", "WINE_SECRET": "hunter2",
         "PATH": ".:/usr/bin",
@@ -295,7 +295,7 @@ def test_the_installer_command_gets_the_filtered_launch_environment(tmp_path):
         client_path=tmp_path / "Steam", args=["setup.exe"], base_env=base,
     )
     assert env["DISPLAY"] == ":0"
-    assert "UNRELATED" not in env
+    assert env["UNRELATED"] == "host-only"
     assert "WINE_SECRET" not in env
     assert "." not in env["PATH"].split(":")
 

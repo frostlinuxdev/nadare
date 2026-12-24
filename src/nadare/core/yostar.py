@@ -14,11 +14,8 @@ plain, normalised manifest. This module is the client half:
 
 Yostar ships no binary diffs, so changed files are re-downloaded whole.  The
 download itself already lands in ``<dest>.part`` and is renamed atomically after
-verification.  The crash-safe update journal in :mod:`nadare.core.journal` is
-*not* used here: it is designed for patch transactions that overwrite existing
-files while keeping rollback copies, whereas a whole-file, resumable,
-idempotent sync can simply re-fetch anything a crash left behind.  Wrapping it
-would double disk I/O (backup + copy per file) without adding safety.
+verification.  No rollback copies are kept: a whole-file, resumable, idempotent
+sync can simply re-fetch anything a crash left behind.
 
 No salt is ever read, stored or logged by this module; :func:`signature` and
 :func:`authorization_header` are shared with the CI generator only.
@@ -811,7 +808,12 @@ def check_base_url(manifest: Manifest, allowed_hosts: set[str] | None = None) ->
 
     The one host rule :func:`sync` and :func:`to_plan` both apply: https on a trusted host
     (:func:`base_url_trusted`), and a loopback base only from a local manifest."""
-    parsed_base = urllib.parse.urlparse(manifest.base_url)
+    try:
+        parsed_base = urllib.parse.urlparse(manifest.base_url)
+    except ValueError as exc:
+        raise ManifestRefused(
+            f"refusing a malformed download address: {manifest.base_url!r}"
+        ) from exc
     base_host = parsed_base.hostname
     if not base_url_trusted(manifest.base_url, allowed_hosts):
         if parsed_base.scheme != "https" and (base_host or "").lower() not in _LOOPBACK_HOSTS:
@@ -895,7 +897,11 @@ def base_url_trusted(url: str, allowed_hosts: set[str] | None = None) -> bool:
     hosts where plain http is allowed for local test servers.  The hostname
     must then satisfy :func:`host_allowed`.
     """
-    parsed = urllib.parse.urlparse(url or "")
+    try:
+        parsed = urllib.parse.urlparse(url or "")
+        parsed.port  # noqa: B018 - raises for a port that is not a number
+    except ValueError:
+        return False
     if parsed.username or parsed.password:
         return False
     hostname = (parsed.hostname or "").lower()
@@ -1217,6 +1223,7 @@ def _sync(
             # Only a regular part no larger than the file is resumed; download drops the rest.
             if stat.S_ISREG(info.st_mode) and info.st_size <= entry.size:
                 pending_bytes -= info.st_size
+        diskspace.check_file_sizes(root, ((entry.path, entry.size) for entry in todo))
         diskspace.check_space(root, max(0, pending_bytes))
     if not todo:
         say(

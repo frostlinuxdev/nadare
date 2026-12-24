@@ -25,6 +25,7 @@ from . import hosting, indexfetch
 
 if TYPE_CHECKING:
     from .directdl import Plan
+    from .events import Cancel
 
 log = logging.getLogger(__name__)
 
@@ -125,7 +126,9 @@ def pin_from_bytes(
     return ArchivePin(block_size, (part,), publisher_md5)
 
 
-def verify_file(path: Path, part: PinPart, block_size: int) -> None:
+def verify_file(
+    path: Path, part: PinPart, block_size: int, *, cancel: Cancel | None = None
+) -> None:
     """Check ``path`` against ``part`` one block at a time, raising :class:`PinError`."""
     try:
         size = path.stat().st_size
@@ -140,6 +143,8 @@ def verify_file(path: Path, part: PinPart, block_size: int) -> None:
     try:
         with open(path, "rb") as fh:
             while block := fh.read(block_size):
+                if cancel is not None:
+                    cancel.raise_if_cancelled()
                 wanted = next(expected, None)
                 if wanted is None or hashlib.sha256(block).digest() != wanted:
                     raise PinError(f"{path.name} does not match the published checksum list")
@@ -190,7 +195,11 @@ def is_safe_pin_url(url: Any) -> bool:
     """True for https, or http on loopback: the only URLs a pin may carry."""
     if not isinstance(url, str):
         return False
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        parsed.port  # noqa: B018 - raises for a port that is not a number
+    except ValueError:
+        return False
     if parsed.scheme == "https":
         return True
     return parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}

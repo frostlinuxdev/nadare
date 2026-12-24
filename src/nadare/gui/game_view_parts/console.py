@@ -48,6 +48,8 @@ class ConsoleMixin:
         self.output_head.setVisible(has_content)
         self.console.setVisible(self._console_expanded and has_content)
         self.console_toggle.setText("Hide output" if self._console_expanded else "Show output")
+        self.progress_output.setText(self.console_toggle.text())
+        self._sync_first_screen()
 
     def _clear_console(self) -> None:
         self.console.clear()

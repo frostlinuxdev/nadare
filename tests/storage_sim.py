@@ -422,8 +422,6 @@ def act_import_move(ctx: dict, cfg: Config, a: tuple) -> dict:
     name = _pick(cfg, index)
     if name is None:
         return {"skipped": "no profiles"}
-    if not importmove.movable(cfg, name):
-        return {"skipped": "not a movable import"}
     try:
         move = importmove.plan(cfg, name, ctx["world"].path(lib))
     except relink.RelinkError as exc:
@@ -496,9 +494,16 @@ def act_restart(ctx: dict, cfg: Config, a: tuple) -> dict:
             for t in journal["trees"]
             if isinstance(t, dict) and t.get("destination") and t.get("source")
         ]
+    records = [
+        record for profile in fresh.profiles.values()
+        if isinstance(record := profile.get(relocate.MOVE_IN_PROGRESS), dict)
+    ]
+    # A copy no game was pointed at yet, with its original still in place.
+    unused_copies = [(r["to"], r["from"]) for r in records if Path(r["from"]).is_dir()]
     with fresh.locked():
         if libraries.backfill(fresh):
             fresh.save()
+        importmove.forget_if_recorded(fresh)  # as the window does after the save
     finished = []
     for name, old, new in relocate.pending_originals(fresh):
         outcome = relocate.remove_original(old, new)
@@ -507,7 +512,7 @@ def act_restart(ctx: dict, cfg: Config, a: tuple) -> dict:
                 fresh.save()
         finished.append((old, new, outcome.removed))
     ctx["cfg"] = fresh
-    return {"finished": finished, "put_back": put_back}
+    return {"finished": finished, "put_back": put_back, "unused_copies": unused_copies}
 
 
 ACTIONS = {
@@ -653,6 +658,13 @@ def _check(
                 # An interrupted import-move put a renamed folder back (phase 3).
                 _under(f, Path(dst)) and arrived(f, Path(dst), Path(src))
                 for dst, src in result.get("put_back", [])
+            ) or any(
+                # The unused copy of a killed Move (#2651): the original has the same file.
+                _under(f, Path(dst)) and (
+                    arrived(f, Path(dst), Path(src))
+                    or Path(f).name in folderproof.MARKER_NAMES
+                )
+                for dst, src in result.get("unused_copies", [])
             )
             if not ok:
                 v.append(Violation("restart deleted a file", f))

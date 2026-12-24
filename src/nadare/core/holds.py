@@ -19,12 +19,10 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
-import hashlib
 import json
 import logging
 import os
 import re
-import tempfile
 import threading
 import time
 from collections.abc import Mapping
@@ -33,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
-from . import atomicfile, hosting, indexfetch, notices, paths, process, releasesig, updatecheck
+from . import atomicfile, hosting, indexfetch, notices, paths, process, signeddoc, updatecheck
 
 log = logging.getLogger(__name__)
 
@@ -48,8 +46,6 @@ BACKOFF_SECONDS = 3600
 MAX_HOLDS = 20
 MAX_REASON = 280
 MAX_BYTES = 64 * 1024
-MAX_BODY = 64 * 1024
-MAX_SIGNATURE = 16 * 1024
 _ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _KIND_RE = re.compile(r"[a-z0-9-]{1,48}")
 
@@ -133,26 +129,14 @@ def parse(document: Any, *, url: str = "") -> list[Hold]:
 
 def _verified(envelope: Any) -> tuple[dict[str, Any], str]:
     """Check and return the signed body and its sha256, before any field is used."""
-    if not isinstance(envelope, dict):
-        raise ValueError("missing signed body")
-    body, signature = envelope.get("body"), envelope.get("signature")
-    if not isinstance(body, str) or len(body.encode()) > MAX_BODY:
-        raise ValueError("invalid body")
-    if not isinstance(signature, str) or len(signature) > MAX_SIGNATURE:
-        raise ValueError("invalid signature")
-    payload = body.encode("utf-8")
-    with tempfile.TemporaryDirectory(prefix="nadare-hold-signature-") as folder:
-        target = Path(folder) / "holds.json"
-        target.write_bytes(payload)
-        releasesig.verify_detached(target, signature)
-    document = json.loads(body)
+    document, digest = signeddoc.open_envelope(envelope)
     if not isinstance(document, dict) or type(document.get("version")) is not int:
         raise ValueError("invalid holds document")
     if document["version"] != 1 or not isinstance(document.get("holds"), list):
         raise ValueError("invalid holds document")
     if type(document.get("serial")) is not int or document["serial"] < 1:
         raise ValueError("invalid serial")
-    return document, hashlib.sha256(payload).hexdigest()
+    return document, digest
 
 
 def serial_path() -> Path:

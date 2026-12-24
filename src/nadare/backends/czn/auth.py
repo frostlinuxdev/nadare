@@ -113,6 +113,10 @@ TERMS_AGREE_VIEWAREA = "SVC_AG"
 RT_SIGNIN_DENIED_CODE = "44006"
 
 
+#: Failed status questions in a row that end the wait for the QR scan.
+MAX_UNANSWERED_POLLS = 5
+
+
 def _check_code(data: dict, what: str) -> None:
     """Raise unless the STOVE envelope ``code`` is success (``0``/absent).
 
@@ -506,8 +510,18 @@ class StoveAuth:
         event("qr", png=str(png_path) if png_path else None, url=url, timeout=timeout_s)
         deadline = time.time() + timeout_s
         last = None
+        unanswered = 0
         while time.time() < deadline:
-            st = self.qr_status(sess)
+            try:
+                st = self.qr_status(sess)
+            except RequestException:
+                # Only a question: a short gap must not throw away the code being scanned.
+                unanswered += 1
+                if unanswered >= MAX_UNANSWERED_POLLS:
+                    raise
+                time.sleep(2)
+                continue
+            unanswered = 0
             value = st.get("value")
             if not isinstance(value, dict):
                 value = {}

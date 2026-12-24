@@ -56,6 +56,7 @@ ALLOWED: dict[tuple[str, str], str] = {
         "src still in place means nothing is moved or deleted but the proven partial"
     ),
     ("nadare/core/importmove.py", "_source_ids"): IN_PROCESS + " (plan; run() stamps)",
+    ("nadare/core/importmove.py", "_undo"): IN_PROCESS + " (the same run's own journal entry)",
     ("nadare/core/importmove.py", "_stamp_sources"): (
         "fallback for a source that cannot take a marker: such a tree is never adopted or "
         "removed by a recovery"

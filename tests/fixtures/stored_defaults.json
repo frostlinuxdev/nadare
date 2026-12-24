@@ -45,8 +45,6 @@
  "backend.hbr-yostar.sandbox_default": true,
  "backend.launcher-nikke.default_display": "x11",
  "backend.launcher-nikke.sandbox_default": true,
- "backend.script.default_display": null,
- "backend.script.sandbox_default": false,
  "backend.steam.default_display": null,
  "backend.steam.sandbox_default": false,
  "backend.stellasora-yostar.default_display": "x11",
@@ -84,6 +82,7 @@
  "top.own_games_retired": false,
  "top.sandbox_broad_seen": [],
  "top.sidebar_hide_uninstalled": false,
+ "top.sidebar_names": false,
  "top.steam_deck_mode": true,
  "top.telemetry": false,
  "top.wine_binary_migrated": false

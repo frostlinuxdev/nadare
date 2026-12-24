@@ -33,7 +33,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import atomicfile, ownerlease, paths, process, sandbox
+from . import atomicfile, ownerlease, paths, process, pvlocales, sandbox
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +51,14 @@ _RUNNER_ASSET = re.compile(r"^[^.].*\.tar\.(?:xz|gz|zst)(?:\.part)?$")
 #: The Sandbox's link relay folder; b24 named it without the pid.
 _LINK_RELAY = re.compile(r"^nadare-links-(?:(\d+)-)?[A-Za-z0-9_]+$")
 _OWNER_MARKER = ".nadare-owner-pid"
+#: The sign-in helper's install folder: its download (about 160 MB) and the unpacked files.
+_HELPER_INSTALL = re.compile(r"^\.install-[a-z0-9_]{8}$")
+#: Locales compiled for the Steam Runtime (:mod:`pvlocales`): one in the making, one kept.
+_LOCALES_NEW = re.compile(r"^\.new-[a-z0-9_]{8}$")
+_LOCALES_KEPT = re.compile(r"^[0-9a-f]{20}$")
+#: A runtime, glibc or locale change makes a new folder; the old one goes when no launch
+#: used it for this long (#2698).
+_LOCALES_UNUSED = 60 * 24 * 3600
 #: umu's runtime download folder: ``TemporaryDirectory(prefix=".")`` = "." + 8 tempfile chars.
 _UMU_TEMP = re.compile(r"^\.[a-z0-9_]{8}$")
 #: Everything umu puts in that folder: the archive, its unpacked tree, the runtime it replaced.
@@ -177,6 +185,30 @@ def _sweep_unpacks(runners: Path, now: float, min_age: float, result: Result) ->
         _remove(entry, st, result)
 
 
+def _sweep_helper_installs(helpers: Path, now: float, min_age: float, result: Result) -> None:
+    for entry in _entries(helpers):
+        st = _lstat(entry) if _HELPER_INSTALL.match(entry.name) else None
+        if st is None or not stat.S_ISDIR(st.st_mode) or not _old(st, now, min_age):
+            continue
+        if ownerlease.may_remove(entry, unknown_min_age=min_age, now=now):
+            _remove(entry, st, result)
+
+
+def _sweep_locales(cache: Path, now: float, min_age: float, result: Result) -> None:
+    # Earlier versions kept them in the folder a sandboxed game can write (#2722).
+    earlier = _entries(cache / "sandbox-cache" / pvlocales.FOLDER)
+    for entry in [*_entries(cache / pvlocales.FOLDER), *earlier]:
+        if _LOCALES_NEW.match(entry.name):
+            age = min_age
+        elif _LOCALES_KEPT.match(entry.name):
+            age = max(min_age, _LOCALES_UNUSED)
+        else:
+            continue
+        st = _lstat(entry)
+        if st is not None and stat.S_ISDIR(st.st_mode) and _old(st, now, age):
+            _remove(entry, st, result)
+
+
 def _sweep_link_relays(temp: Path, now: float, min_age: float, result: Result) -> list[Path]:
     before = len(result.removed)
     for entry in _entries(temp):
@@ -247,11 +279,15 @@ def sweep(
     *, now: float | None = None, min_age: float = MIN_AGE, temp_dir: Path | None = None
 ) -> Result:
     """Remove Nadare's crash leftovers; never raises. Returns what was removed."""
+    from . import signin_helper
+
     result = Result()
     when = time.time() if now is None else now
     steps = (
         lambda: _sweep_cache(paths.cache_dir(), when, min_age, result),
         lambda: _sweep_unpacks(paths.runners_dir(), when, min_age, result),
+        lambda: _sweep_helper_installs(signin_helper.root(), when, min_age, result),
+        lambda: _sweep_locales(paths.cache_dir(), when, min_age, result),
         lambda: _sweep_link_relays(
             Path(temp_dir) if temp_dir is not None else _system_temp(),
             when,

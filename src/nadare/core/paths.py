@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import posixpath
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -226,3 +227,17 @@ def real(value: str | os.PathLike[str]) -> Path:
 def inside(path: Path, folder: Path) -> bool:
     """True when ``path`` is ``folder`` or lies below it (lexically; resolve first if needed)."""
     return path == folder or folder in path.parents
+
+
+def same_file_as_any(root: Path, info: os.stat_result, names: Iterable[str]) -> bool:
+    """True when one of ``names`` under ``root`` is the file ``info`` describes.
+
+    On a drive that ignores case, ``Data/A.pak`` and ``data/a.pak`` are one file.
+    """
+    for name in names:
+        try:
+            if os.path.samestat(os.lstat(root / name), info):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False

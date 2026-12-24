@@ -628,7 +628,7 @@ def test_the_notice_gives_the_steps_before_the_risks():
     notice = TOOL.notice
     steps = notice.index("1. ")
     assert steps < notice.index("closed-source")
-    assert "Press Launch in Nadare" in notice
+    assert "Press Play in Nadare" in notice
     assert "CPDD does not need to be open" in notice
     assert "Restore Japanese" in notice
 

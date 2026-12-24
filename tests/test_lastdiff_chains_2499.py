@@ -223,3 +223,21 @@ def test_short_second_download_preserves_original_until_sync(chain, tmp_path, mo
     directdl.sync(plan, tmp_path)
     assert server.requests == [_path(FIRST), _path(END)]
     assert (tmp_path / "game").read_bytes() == END
+
+
+def test_the_log_does_not_count_files_that_were_already_right(chain, tmp_path):
+    plan, _server = chain
+    files = tuple(dataclasses.replace(plan.files[0], path=p) for p in ("game", "same", "missing"))
+    rows = tuple(
+        dataclasses.replace(row, path=f.path) for f in files for row in lastdiff.rows_of(plan)
+    )
+    plan = dataclasses.replace(plan, files=files, extra={lastdiff.EXTRA_KEY: rows})
+    (tmp_path / "same").write_bytes(END)
+    said = []
+    lastdiff.update(plan, tmp_path, "Game", emit=lambda event: said.append(event.message))
+    assert "Game: patched 1 of 2 changed file(s); the rest download in full" in said
+
+    (tmp_path / "missing").write_bytes(END)
+    said.clear()
+    lastdiff.update(plan, tmp_path, "Game", emit=lambda event: said.append(event.message))
+    assert not [line for line in said if "changed file(s)" in line]

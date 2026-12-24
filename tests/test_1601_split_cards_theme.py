@@ -33,7 +33,8 @@ ROOT = Path(__file__).resolve().parent.parent
 # (the urls embed the checkout path, which differs between machines).
 # Updated on purpose for the solid PLAYING state and the hero meta greys (#2427).
 # The predownload text action adds keyboard focus and hover styles (#2583).
-STYLESHEET_SHA256 = "af4828377c2282197f1806276fa89c3aa6b0c09b401a7ea937c3c18886e3a4eb"
+# Navy surfaces, thin blue lines and the wide sidebar's labels (after b43).
+STYLESHEET_SHA256 = "aab4a5c6aa65bbfcfc0afeb6bfaeacb0def79e75c282787f1d0682f31313c15d"
 
 MOVED_TO_CARDS = (
     "FlowLayout",
@@ -42,7 +43,6 @@ MOVED_TO_CARDS = (
     "GameCard",
     "AddGameCard",
     "RecentTile",
-    "CARD_SCALE",
     "NEW_DAYS",
     "RECENT_MAX",
     "TILE_WIDTH",

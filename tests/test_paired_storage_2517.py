@@ -390,12 +390,11 @@ def test_split_prefix_uses_only_the_default_library(tmp_path, monkeypatch):
         "free_bytes",
         lambda p: sizes["default"] if Path(p).is_relative_to(default) else 20 * 1024**3,
     )
-    assert pairedstorage.suggest_prefix_library(cfg) == (default, True)
+    assert pairedstorage.check_prefix_library(default, is_default=True) is None
 
     # The Default library too small: no other library is used instead (#2544).
     sizes["default"] = 100 * 1024**2
     assert pairedstorage.check_prefix_library(default, is_default=True) is not None
-    assert pairedstorage.suggest_prefix_library(cfg) is None
 
 
 def test_sandbox_binds_both_split_paths_without_exposing_parent_libraries(tmp_path, monkeypatch):

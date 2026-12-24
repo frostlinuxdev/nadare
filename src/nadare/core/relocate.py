@@ -20,7 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import diskspace, folderproof, pairedstorage, prefixmove, storage
+from . import diskspace, folderproof, fstype, pairedstorage, prefixmove, process, storage
+from .backends import BackendError
 from .events import Cancel
 
 #: Left free on the destination disk besides the size of the copy.
@@ -78,6 +79,19 @@ def _summary(root: Path) -> tuple[int, int, int, int, int]:
                 size += info.st_size
                 newest = max(newest, info.st_mtime_ns)
     return files, dirs, links, size, newest
+
+
+def check_file_sizes(src: Path, folder: Path) -> None:
+    """Refuse to copy ``src`` to ``folder`` when a file is too big for that drive (FAT32)."""
+    if fstype.max_file_size(folder) is None:
+        return
+    try:
+        sizes = [(name, info[0]) for name, info in _inventory(src).items()]
+        diskspace.check_file_sizes(folder, sizes)
+    except BackendError as exc:
+        raise RelocateError(str(exc)) from exc
+    except OSError as exc:
+        raise RelocateError(f"Could not read {src}: {exc}") from exc
 
 
 def _inventory(root: Path) -> dict[str, tuple[int, int]]:
@@ -151,7 +165,7 @@ def _copy(
                 continue  # FIFO, socket or device: opening it could block forever
             # #2517 The checkpoint already wrote this marker. Never truncate it, even
             # briefly. The read-back digest still has to match the source.
-            if current == str(src) and name == folderproof.marker_name("move") and target.exists():
+            if current == str(src) and name in folderproof.MARKER_NAMES and target.exists():
                 with open(path, "rb") as reader:
                     digests[name] = hashlib.file_digest(reader, "sha256").hexdigest()
                 done += os.lstat(path).st_size
@@ -203,6 +217,50 @@ def _remove_partial(partial: Path) -> None:
     shutil.rmtree(partial, onexc=make_writable)
 
 
+def discard_copy(path: Path, role: str, proof: Mapping[str, Any]) -> bool:
+    """Delete a copy that is still the recorded folder; ``True`` when it is gone (#2517).
+
+    The opened folder is checked, so a path swap cannot redirect the delete, and its marker
+    goes last, so a delete that is stopped can go on at the next start.
+    """
+    from . import removal  # removal reaches relocate through other modules: import late
+
+    try:
+        with removal.pinned_tree(path) as tree:
+            # The final component must be a directory for O_NOFOLLOW, not the fd link.
+            if not folderproof.matches(f"{tree.handle}/.", role, proof):
+                return False
+            outcome = tree.delete(keep_marker=folderproof.marker_name(role), unlock=True)
+            return not (outcome.mounts or outcome.leftovers or os.path.lexists(path))
+    except OSError:
+        return False
+
+
+def discard_unstarted_partial(partial: Path, role: str, token: str) -> bool:
+    """Remove a partial that holds nothing but this move's own marker (#2650).
+
+    That is what a stop between making the folder and recording it leaves. Only marker files
+    are unlinked and the folder goes with a plain ``rmdir``, so a folder with anything else in
+    it stays, whoever made it.
+    """
+    from . import removal  # removal reaches relocate through other modules: import late
+
+    marker = folderproof.marker_name(role)
+    try:
+        with removal.pinned_tree(partial) as tree:
+            names = os.listdir(tree.handle)
+            if any(n != marker and not folderproof.is_unfinished_marker(n, role) for n in names):
+                return False
+            if marker in names and folderproof.read_token(f"{tree.handle}/.", role) != token:
+                return False
+            for name in names:
+                os.unlink(tree.handle / name)
+            os.rmdir(partial)
+            return True
+    except OSError:
+        return False
+
+
 def move_tree(
     src: Path,
     dst: Path,
@@ -211,9 +269,14 @@ def move_tree(
     progress: Callable[[int, int], None] | None = None,
     journal: dict[str, Any] | None = None,
     checkpoint: Callable[[], None] | None = None,
-    on_partial: Callable[[Path], None] | None = None,
+    on_partial: Callable[[Path], bool | None] | None = None,
 ) -> Moved:
-    """Move ``src`` to ``dst`` (which must not exist yet)."""
+    """Move ``src`` to ``dst`` (which must not exist yet).
+
+    ``on_partial`` gets the empty folder of a copy to another disk before any file is in it.
+    When a later step fails, the caller removes that folder; returning ``False`` leaves the
+    removal here.
+    """
     src, dst = Path(src), Path(dst)
     _check(src, dst)
     if journal is not None:
@@ -253,6 +316,7 @@ def move_tree(
             f"{diskspace.human_size(size + SPACE_MARGIN)}, "
             f"{diskspace.human_size(free)} free."
         )
+    check_file_sizes(src, dst.parent)
     try:
         # Only now: a Move refused for space must not leave an empty <library>/Nadare (#1366).
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -271,9 +335,8 @@ def move_tree(
         created = True
         partial_identity = _identity(partial)
         if on_partial is not None:
-            on_partial(partial)
             # #2517 From this checkpoint the journal owns mount-aware cleanup on failure.
-            created = False
+            created = on_partial(partial) is False
         if journal is not None:
             record_partial(journal, partial)
             if checkpoint is not None:
@@ -309,7 +372,17 @@ def move_tree(
         os.rename(partial, dst)
     except BaseException as exc:
         if created and partial_identity is not None and _identity(partial) == partial_identity:
-            _remove_partial(partial)  # only the copy this call made
+            # Only the copy this call made. A recorded one keeps its marker to the end: a stop
+            # during this clean-up then leaves a folder the next start still knows (#2674).
+            proof = None
+            if journal is not None:
+                proof = folderproof.record_of(
+                    _record_id(journal, "partial_id"), journal.get("token")
+                )
+            if proof is None:
+                _remove_partial(partial)
+            else:
+                discard_copy(partial, "move", proof)
         if isinstance(exc, OSError):
             raise RelocateError(f"Could not copy {src}: {exc}") from exc
         raise
@@ -372,15 +445,34 @@ def _file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _marked_ns(old: Path) -> int | None:
+    """When Nadare marked ``old`` as an original, by its own drive's clock; ``None`` unmarked."""
+    try:
+        return os.lstat(old / folderproof.marker_name("original")).st_ctime_ns
+    except OSError:
+        return None
+
+
+def _changed_since_marked(path: Path, marked: int | None) -> bool:
+    # The change time: a restored backup can bring back an old modification time, not this.
+    return marked is not None and os.lstat(path).st_ctime_ns > marked + _COARSE_NS
+
+
 def _same_contents(old: Path, new: Path) -> bool:
     """Whether every file the copy has not rewritten since still holds the original's bytes.
 
     After a crash or power cut the copy can have the right names, sizes and times and still
-    have lost its data (#2594). A copy with a newer time was written by the game: not compared.
+    have lost its data (#2594). A copy with a newer time was written by the game: not compared,
+    unless the original was written to as well after Nadare marked it (#2668). Neither is then the
+    other's older version.
     """
     before, after = _stamps(old), _stamps(new)
-    return before.keys() == after.keys() and all(
-        after[name][1] > before[name][1] + _COARSE_NS
+    marked = _marked_ns(old)
+    return before.keys() <= after.keys() and all(
+        (
+            after[name][1] > before[name][1] + _COARSE_NS
+            and not _changed_since_marked(old / name, marked)
+        )
         or _file_digest(old / name) == _file_digest(new / name)
         for name in before
     )
@@ -448,8 +540,8 @@ def remove_original(
     Call it only once the profile points at ``new``. The original goes only while ``new``
     still matches it file for file (names, kinds and sizes); overlapping folders and a link
     as the original are refused. ``recheck`` also compares the contents: for a clean-up left from
-    an earlier run, whose copy was checked before a crash (#2594). Mounted drives inside ``old``
-    are left alone and reported.
+    an earlier run, whose copy was checked before a crash (#2594), and lets the original have
+    fewer files than the copy. Mounted drives inside ``old`` are left alone and reported.
     Never raises: the game already runs from ``new``, so a refusal only leaves a copy behind.
     """
     from . import removal  # removal reaches relocate through other modules: import late
@@ -468,9 +560,15 @@ def remove_original(
         ):
             return OriginalRemoval(False, "The two folders overlap, so nothing was removed.")
         links = _links(new)
+        stamps, new_stamps, old_links, new_links = _stamps(old), _stamps(new), _links(old), links
+        if recheck:
+            # An earlier run may have been stopped while it deleted the original: what is left
+            # of it has to be in the copy, not the other way round.
+            new_stamps = {name: new_stamps[name] for name in stamps if name in new_stamps}
+            new_links = {name: links[name] for name in old_links if name in links}
         if (
-            not _same_files(_stamps(old), _stamps(new))
-            or _links(old) != links
+            not _same_files(stamps, new_stamps)
+            or old_links != new_links
             or (recheck and not _same_contents(old, new))
         ):
             return OriginalRemoval(
@@ -478,7 +576,7 @@ def remove_original(
             )
         escaping = [
             name
-            for name, text in _links(old).items()
+            for name, text in old_links.items()
             if not os.path.isabs(text) and not _stays_inside(old / name, text, real_old)
         ]
         if escaping:
@@ -505,18 +603,15 @@ def remove_original(
         # The copy's bytes may still be only in memory: a power cut after the delete would
         # leave neither (storage review round 2, C1).
         os.sync()
-        if paired_proofs is None:
-            outcome = removal._rmtree_safely(old)
-        else:
+        with removal.pinned_tree(old) as tree:
             # #2517 Either drive could change during comparison or the disk flush.
-            original, copied = paired_proofs
-            with removal.pinned_tree(old) as tree:
-                if not (
-                    folderproof.matches(f"{tree.handle}/.", "original", original)
-                    and folderproof.matches(new, "move", copied)
-                ):
-                    return OriginalRemoval(False)
-                outcome = tree.delete()
+            if paired_proofs is not None and not (
+                folderproof.matches(f"{tree.handle}/.", "original", paired_proofs[0])
+                and folderproof.matches(new, "move", paired_proofs[1])
+            ):
+                return OriginalRemoval(False)
+            # The mark goes last: the next start only goes on with a folder that has it.
+            outcome = tree.delete(keep_marker=folderproof.marker_name("original"))
     except OSError as exc:
         return OriginalRemoval(False, f"Could not remove {old}: {exc}")
     if outcome.mounts or outcome.leftovers:
@@ -598,7 +693,9 @@ def _game_places(profile: Mapping[str, Any]) -> list[Path]:
 
 
 def pending_originals(config: Any) -> list[tuple[str, Path, Path]]:
-    """``(profile, old, new)`` still to delete, only where ``new`` is where the game lives.
+    """``(profile, old, new)`` to delete now, only where ``new`` is where the game lives.
+
+    One whose copy is on an unplugged drive is left for a later start.
 
     The record is in the config, which anyone can edit: an entry whose copy is not the game's
     own prefix, game folder or game folder home is never acted on.
@@ -608,7 +705,22 @@ def pending_originals(config: Any) -> list[tuple[str, Path, Path]]:
         for name, profile in config.profiles.items()
         if isinstance(profile, Mapping)
         for old, new in _pending_for_profile(profile)
+        if not drive_away(new)
     ]
+
+
+def originals_left(profile: Mapping[str, Any]) -> list[Path]:
+    """Originals a Move has not deleted yet, for an Uninstall that forgets their record."""
+    entries = profile.get(PENDING_ORIGINALS)
+    found = []
+    for entry in entries if isinstance(entries, list) else []:
+        proof = _proven(entry)
+        if proof is None:
+            continue
+        old = Path(os.path.expanduser(entry[0]))
+        if folderproof.matches(old, "original", proof) or drive_away(old):
+            found.append(old)
+    return found
 
 
 def _pending_for_profile(
@@ -640,6 +752,17 @@ def _pending_for_profile(
     return found
 
 
+def drive_away(*folders: Path) -> bool:
+    """Whether one of ``folders`` is missing because its drive is not there now.
+
+    A pending original waits for both drives: a missing folder alone does not say that the
+    original was deleted, or that the copy is lost.
+    """
+    return any(
+        not os.path.lexists(folder) and storage._drive_looks_gone(folder) for folder in folders
+    )
+
+
 def remove_paired_original(
     profile: Mapping[str, Any], old: Path, new: Path, *, recheck: bool = False
 ) -> OriginalRemoval:
@@ -651,7 +774,10 @@ def remove_paired_original(
 
 
 def prune_pending_originals(profile: dict[str, Any]) -> bool:
-    """Drop entries whose original is gone (or damaged ones); ``True`` when it changed."""
+    """Drop entries whose original is gone (or damaged ones); ``True`` when it changed.
+
+    An original on an unplugged drive is not gone: its entry stays until the drive is back.
+    """
     entries = profile.get(PENDING_ORIGINALS)
     if entries is None:
         return False
@@ -659,10 +785,10 @@ def prune_pending_originals(profile: dict[str, Any]) -> bool:
     if isinstance(entries, list):
         for entry in entries:
             # Entries without the folder's proof (b25 and older) are never acted on: drop them.
-            if (
-                _proven(entry) is not None
-                and os.path.lexists(os.path.expanduser(entry[0]))
-            ):
+            if _proven(entry) is None:
+                continue
+            old = Path(os.path.expanduser(entry[0]))
+            if os.path.lexists(old) or drive_away(old):
                 kept.append(list(entry))
     if kept:
         if kept == entries:
@@ -780,6 +906,57 @@ def record_partial(record: dict[str, Any], partial: Path) -> None:
     record["partial_id"] = list(identity)
 
 
+def _in_use(profiles: Mapping[str, Any], folder: Path) -> bool:
+    """Whether any game's settings name ``folder`` or a place in or above it."""
+    from . import relink  # relink imports this module
+
+    for profile in profiles.values():
+        if not isinstance(profile, Mapping):
+            continue
+        for key in ("install_dir", "prefix", "wineprefix"):
+            text = profile.get(key)
+            if not isinstance(text, str) or not text.strip():
+                continue
+            try:
+                used, real = relink._absolute(text).resolve(), folder.resolve()
+            except (OSError, RuntimeError, ValueError):
+                return True  # unknown means used
+            if used == real or used in real.parents or real in used.parents:
+                return True
+    return False
+
+
+def _holds_nothing_new(copy: Path, original: Path) -> bool:
+    """Whether every file and link in ``copy`` is also in ``original``, unchanged (#2651).
+
+    A copy keeps the file dates, so size and date tell. Some file systems store dates in steps
+    of two seconds.
+    """
+    try:
+        for current, names, filenames in os.walk(copy, followlinks=False, onerror=_walk_error):
+            rel = Path(current).relative_to(copy)
+            for name in (*names, *filenames):
+                if current == str(copy) and folderproof.is_own_mark(name):
+                    continue
+                ours, theirs = Path(current, name), original / rel / name
+                mine, other = os.lstat(ours), os.lstat(theirs)
+                if stat.S_IFMT(mine.st_mode) != stat.S_IFMT(other.st_mode):
+                    return False
+                if stat.S_ISLNK(mine.st_mode):
+                    if os.readlink(ours) != os.readlink(theirs):
+                        return False
+                elif stat.S_ISREG(mine.st_mode):
+                    if mine.st_size != other.st_size or (
+                        abs(mine.st_mtime_ns - other.st_mtime_ns) > 2_000_000_000
+                    ):
+                        return False
+                elif not stat.S_ISDIR(mine.st_mode):
+                    return False
+    except (OSError, RelocateError):
+        return False
+    return True
+
+
 def finish_interrupted_moves(profiles: Mapping[str, Any]) -> list[str]:
     """Recover only with recorded directory identities; ambiguity preserves files and record.
 
@@ -795,6 +972,8 @@ def finish_interrupted_moves(profiles: Mapping[str, Any]) -> list[str]:
             if record is not None:
                 profile.pop(MOVE_IN_PROGRESS, None)
             continue
+        if process.operation_in_progress(name):
+            continue  # another Nadare is still moving it: nothing was interrupted
         src_text, dst_text = record.get("from"), record.get("to")
         if not all(isinstance(t, str) and t.strip() and "\x00" not in t
                    for t in (src_text, dst_text)):
@@ -810,19 +989,40 @@ def finish_interrupted_moves(profiles: Mapping[str, Any]) -> list[str]:
         token = record.get("token")
         present = _identity(src)
         if present == source_id:
-            # The game still uses src; this branch only forgets the record. The one thing it
-            # deletes, the partial copy, needs its proof.
+            # The game still uses src; this branch forgets the record. The copy, unfinished or
+            # finished, goes only on its proof; a finished one also has to match the original.
             partial = dst.with_name(dst.name + PARTIAL_SUFFIX)
             partial_id = _record_id(record, "partial_id")
             if partial_id is not None and folderproof.matches(
                 partial, "move", folderproof.record_of(partial_id, token)
             ):
-                _remove_partial(partial)
+                if not discard_copy(partial, "move", folderproof.record_of(partial_id, token)):
+                    # Its marker and this record stay, so the next start tries again (#2674).
+                    notes.append(f"{name}: could not remove all of its unfinished copy {partial}")
+                    continue
                 notes.append(f"{name}: removed its verified unfinished copy at {partial}")
+            elif (
+                partial_id is None
+                and folderproof.valid_token(token)
+                and discard_unstarted_partial(partial, "move", token)
+            ):
+                notes.append(f"{name}: removed the empty folder of an interrupted Move")
             elif os.path.lexists(partial):
                 notes.append(f"{name}: unverified folder at {partial} was kept.")
-            if dst.exists():
+            copy_proof = folderproof.record_of(partial_id, token)
+            if (
+                folderproof.matches(dst, "move", copy_proof)
+                and folderproof.matches(src, "move", folderproof.record_of(source_id, token))
+                and not _in_use(profiles, dst)
+                and _holds_nothing_new(dst, src)
+                and discard_copy(dst, "move", copy_proof)
+            ):
+                # Stopped after the copy got its final name, before the game was pointed at it.
+                notes.append(f"{name}: removed the copy of an interrupted Move at {dst}")
+            elif dst.exists():
                 notes.append(f"{name}: a copy may be at {dst}; the game still uses {src}.")
+            # Always a note: without one the caller does not save, and the record comes back.
+            notes.append(f"{name}: cleared the record of an interrupted Move")
             profile.pop(MOVE_IN_PROGRESS, None)
             continue
         copied_id = _record_id(record, "partial_id")

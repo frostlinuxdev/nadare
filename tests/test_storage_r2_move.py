@@ -37,13 +37,13 @@ def test_the_copy_is_flushed_to_disk_before_the_original_goes(tmp_path, monkeypa
     monkeypatch.setattr(relocate.os, "sync", lambda: order.append("sync"))
     from nadare.core import removal
 
-    real = removal._rmtree_safely
+    real = removal.PinnedTree.delete
 
-    def rm(path, *a, **k):
+    def rm(tree, **k):
         order.append("delete")
-        return real(path, *a, **k)
+        return real(tree, **k)
 
-    monkeypatch.setattr(removal, "_rmtree_safely", rm)
+    monkeypatch.setattr(removal.PinnedTree, "delete", rm)
     assert relocate.remove_original(old, new).removed
     assert order == ["sync", "delete"]
 

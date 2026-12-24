@@ -136,12 +136,6 @@ def _versions(raw: bytes, version: str) -> tuple[str, ...]:
     return chain if all(_VERSION.fullmatch(v) for v in chain) else ()
 
 
-def parse_verlist_prev(raw: bytes, version: str) -> str | None:
-    """Return the version immediately before the requested release."""
-    versions = _versions(raw, version)
-    return versions[-2] if len(versions) > 1 else None
-
-
 def _parse_md5list(
     raw: bytes, *, file_base: str, patch_base: str | None = None
 ) -> tuple[tuple[directdl.RemoteFile, ...], int, tuple[PatchEntry, ...]]:

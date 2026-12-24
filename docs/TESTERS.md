@@ -143,7 +143,7 @@ Install 32-bit Vulkan on your distro if the check above fails:
 
 ## 3. First run
 
-1. Open the **Store** (first item in the sidebar, also behind **+ Add game**), pick **Chaos Zero Nightmare** and press **Install**; accept the default prefix.
+1. Open the **Store** (in the sidebar, also behind **+ Add game**), pick **Chaos Zero Nightmare** and press **Install**; accept the default prefix.
 2. Log in by scanning the QR code **shown by your own Nadare window**.
 3. Install. The first install fetches the Proton runner (~320 MB), WebView2 (~215 MB) and the STOVE client files (~270 MB); the game then downloads its own data on first launch.
 
@@ -167,7 +167,7 @@ Open an issue at
 Tick off what you can; a one-line note per item is plenty:
 
 - [ ] Install finishes, then **Log in** (QR) works
-- [ ] **Launch** opens the game and you reach the lobby
+- [ ] **Play** opens the game and you reach the lobby
 - [ ] **Stop** closes the game and its helpers (nothing left in `ps`)
 - [ ] Quit Nadare, start it again: still logged in (needs a keyring; `nadare doctor`
       prints a `keyring:` line explaining why if not)

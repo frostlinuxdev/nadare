@@ -21,7 +21,7 @@ import re
 
 from .. import directdl
 from ..gameversion import version_older
-from . import Fetch, default_fetch, kuro, wuwa
+from . import Fetch, default_fetch, kuro, overrides, wuwa
 
 log = logging.getLogger(__name__)
 
@@ -68,9 +68,11 @@ def _bundle_version(fetch: Fetch | None) -> str | None:
     return str(version) if version else None
 
 
-def _resolve_bundle(fetch: Fetch | None, *, predownload: bool) -> directdl.Plan | None:
+def _resolve_bundle(
+    fetch: Fetch | None, *, predownload: bool, url: str = BUNDLE_INDEX_URL
+) -> directdl.Plan | None:
     plan = kuro.resolve_bundle(
-        BUNDLE_INDEX_URL,
+        url,
         game_tag="pgr",
         exe=EXE,
         tier=_BUNDLE,
@@ -105,6 +107,17 @@ def resolve_legacy(fetch: Fetch | None = None, token: str | None = None) -> dire
 
 
 def resolve(fetch: Fetch | None = None, token: str | None = None) -> directdl.Plan:
+    source = overrides.lookup("pgr")
+    if source and source.reader == "kuro-token":
+        legacy = kuro.resolve_game(
+            source.url, game_tag="pgr", exe=EXE, fetch=source.fetcher(fetch), refused_hint=_HINT
+        )
+        assert legacy is not None
+        return _guard_version(legacy, fetch)
+    if source:
+        plan = _resolve_bundle(source.fetcher(fetch), predownload=False, url=source.url)
+        assert plan is not None
+        return plan
     try:
         plan = _resolve_bundle(fetch, predownload=False)
     except _BUNDLE_ERRORS as exc:
@@ -112,7 +125,10 @@ def resolve(fetch: Fetch | None = None, token: str | None = None) -> directdl.Pl
     else:
         assert plan is not None  # only a predownload can be absent
         return plan
-    legacy = resolve_legacy(fetch, token)
+    return _guard_version(resolve_legacy(fetch, token), fetch)
+
+
+def _guard_version(legacy: directdl.Plan, fetch: Fetch | None) -> directdl.Plan:
     offered = _bundle_version(fetch)
     if offered and version_older(legacy.version, offered):
         # PGR has no reader for a folder's own version, so an imported newer folder has no
@@ -148,6 +164,13 @@ def resolve_predownload(
     fetch: Fetch | None = None, token: str | None = None
 ) -> directdl.Plan | None:
     """The next version when Kuro offers a predownload window, else ``None``."""
+    source = overrides.lookup("pgr")
+    if source:
+        if source.reader == "kuro-token":
+            return kuro.resolve_game(
+                source.url, game_tag="pgr", exe=EXE, fetch=source.fetcher(fetch), predownload=True
+            )
+        return _resolve_bundle(source.fetcher(fetch), predownload=True, url=source.url)
     try:
         return _resolve_bundle(fetch, predownload=True)
     except _BUNDLE_ERRORS as exc:

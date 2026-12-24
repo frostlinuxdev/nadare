@@ -557,7 +557,7 @@ class TestStatusKeyringCache:
         calls = {"n": 0}
         orig = core_secrets.SecretStore.get
 
-        def flaky(self, profile):
+        def flaky(self, profile, **_kw):
             calls["n"] += 1
             if calls["n"] == 1:
                 raise core_secrets.SecretStoreError("locked")

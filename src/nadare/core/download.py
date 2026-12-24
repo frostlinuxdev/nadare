@@ -75,6 +75,7 @@ _FATAL_WRITE_ERRNOS = frozenset(
         errno.ENOSPC,
         errno.EACCES,
         errno.EROFS,
+        errno.EFBIG,  # over the drive's file size limit (FAT32: 4 GiB)
         getattr(errno, "EDQUOT", errno.ENOSPC),
     }
 )
@@ -630,8 +631,9 @@ def http_open(
         )
         err.before_send = False
         raise err from scrub_exception(exc)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        err = DownloadError(f"cannot reach {public_url(url)}: {exc}")
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+        # HTTPException: the other side did not speak HTTP (a SOCKS proxy, a captive portal).
+        err = DownloadError(f"cannot reach {public_url(url)}: {exc}{_proxy_hint(url)}")
         if isinstance(send_state, dict) and send_state.get("tracked"):
             err.before_send = not send_state["sent"]
         raise err from scrub_exception(exc)
@@ -644,13 +646,7 @@ def _pool_can_serve(url: str) -> bool:
     straight to the origin, so those downloads keep the urllib path.
     """
     scheme, host = urllib.parse.urlparse(url).scheme, urllib.parse.urlparse(url).hostname or ""
-    try:
-        proxied = bool(urllib.request.getproxies().get(scheme)) and not (
-            urllib.request.proxy_bypass(host)
-        )
-    except ValueError:
-        proxied = False
-    return not proxied or _proxy_for(scheme, host) is not None
+    return not _proxy_configured(scheme, host) or _proxy_for(scheme, host) is not None
 
 
 def _open_pooled(
@@ -2771,14 +2767,33 @@ class HttpClientPool:
                 pass
 
 
+def proxy_url(scheme: str, host: str) -> str:
+    """The proxy the environment names for ``scheme``/``host`` ("" for a direct connection).
+
+    The one rule for which proxy applies: ``http_proxy``/``https_proxy``/``no_proxy``, like
+    urllib. ``ALL_PROXY`` is not used by downloads.
+    """
+    try:
+        value = urllib.request.getproxies().get(scheme)
+        return "" if not value or urllib.request.proxy_bypass(host) else value
+    except ValueError:
+        return ""
+
+
 def _proxy_configured(scheme: str, host: str) -> bool:
     """Whether the environment names any proxy (of any type) for ``scheme``/``host``."""
-    try:
-        return bool(urllib.request.getproxies().get(scheme)) and not urllib.request.proxy_bypass(
-            host
-        )
-    except ValueError:
-        return False
+    return bool(proxy_url(scheme, host))
+
+
+def _proxy_hint(url: str) -> str:
+    """What to say after a failed request when its proxy setting names a SOCKS proxy."""
+    parts = urllib.parse.urlsplit(url)
+    if not proxy_url(parts.scheme, parts.hostname or "").lower().startswith("socks"):
+        return ""
+    return (
+        f" ({parts.scheme}_proxy names a SOCKS proxy, which Nadare cannot use: "
+        "set it to the proxy's http:// address)"
+    )
 
 
 def _proxy_for(scheme: str, host: str) -> tuple[str, int, dict[str, str]] | None:
@@ -2788,9 +2803,8 @@ def _proxy_for(scheme: str, host: str) -> tuple[str, int, dict[str, str]] | None
     Returns ``(proxy_host, proxy_port, proxy_headers)``.
     """
     try:
-        proxies = urllib.request.getproxies()
-        value = proxies.get(scheme)
-        if not value or urllib.request.proxy_bypass(host):
+        value = proxy_url(scheme, host)
+        if not value:
             return None
         parsed = urllib.parse.urlparse(value if "//" in value else f"http://{value}")
         if parsed.scheme != "http" or not parsed.hostname:
@@ -2986,7 +3000,3 @@ def stream_download(
         return StreamResult(destination, done, resumed)
     finally:
         response.close()
-
-
-#: Convenience alias used by runner/backends that want a callable.
-DownloadFn = Callable[..., DownloadResult]

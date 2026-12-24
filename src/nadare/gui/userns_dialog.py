@@ -97,21 +97,23 @@ class UsernsDialog(QDialog):
         self.copy_button.clicked.connect(self._copy_command)
         footer.addWidget(self.copy_button)
 
+        self.close_button = QPushButton("Close")
+        self.close_button.setObjectName("GhostButton")
+        self.close_button.clicked.connect(self.accept)
+        footer.addWidget(self.close_button)
+
         self.fix_button = QPushButton("Fix it")
+        self.fix_button.setObjectName("Primary")
         self.fix_button.setDefault(True)
         self.fix_button.clicked.connect(self._start_fix)
         self.fix_button.setVisible(userns.can_fix())
         footer.addWidget(self.fix_button)
 
         self.retry_button = QPushButton(_RETRY_LABELS.get(retry_op or "", _RETRY_DEFAULT))
+        self.retry_button.setObjectName("Primary")
         self.retry_button.clicked.connect(self._retry)
         self.retry_button.hide()
         footer.addWidget(self.retry_button)
-
-        self.close_button = QPushButton("Close")
-        self.close_button.setObjectName("GhostButton")
-        self.close_button.clicked.connect(self.accept)
-        footer.addWidget(self.close_button)
 
         layout.addLayout(footer)
         self._fit_height()

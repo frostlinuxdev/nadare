@@ -21,7 +21,7 @@ import re
 import shutil
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import atomicfile, diskspace, sandbox, steamtools, vcredist, webview2
@@ -325,19 +325,6 @@ def game_running(
     return bool(running_blockers(app_id, None, proc_root=proc_root, run=run))
 
 
-def _blockers_message(hits: list[Running]) -> str:
-    if hits[0].what == "unknown":
-        return (
-            "Nadare could not check whether the game is running (the Flatpak's process "
-            "listing failed), so the prefix cannot be changed. Try again."
-        )
-    what = "the game" if hits[0].what == "game" else "a wineserver for this prefix"
-    return (
-        f"{what} is still running (PID {hits[0].pid}), so the prefix cannot be changed. "
-        "Close the game (and Steam, if it keeps it open) and try again."
-    )
-
-
 # ---- backup ------------------------------------------------------------
 
 
@@ -402,203 +389,23 @@ def make_backup(prefix: Path, dest: Path) -> Backup:
         raise BackendError(f"could not back up the prefix to {dest}: {exc}") from exc
     return Backup(source=prefix, dest=dest, size_bytes=size)
 
-
-# ---- plan / run --------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Step:
-    action: str  # "backup" | "install"
-    text: str
-    installer: str | None = None
-
-
-@dataclass(frozen=True)
-class FixPlan:
-    app_id: str
-    game: str
-    library: Path
-    prefix: Path
-    prerequisites: tuple[Prerequisite, ...]
-    missing: tuple[str, ...]
-    fix_key: str
-    backup: Path
-    backup_size: int
-    steps: tuple[Step, ...]
-    warnings: tuple[str, ...] = field(default_factory=tuple)
-
-    @property
-    def complete(self) -> bool:
-        return not self.missing
-
-
-def plan_fix(
-    app_id: str | int,
-    *,
-    steamapps_dirs: Iterable[Path] | None = None,
-    proc_root: str | os.PathLike[str] = "/proc",
-) -> FixPlan:
-    """Work out everything the fix would do, without changing anything.
-
-    Only the row's own ``needs`` are fixed; other missing prerequisites are
-    reported (in ``prerequisites``) but not installed, because the fix table
-    says what the tested fix is.  Raises :class:`BackendError` for an unknown
-    or unverified game, a missing game/prefix, or a running game.
-    """
-    row = fix_for(app_id)
-    if row is None:
-        raise BackendError(f"no known fix for Steam app {app_id}")
-    if not row.verified:
-        raise BackendError(
-            f"the fix for {row.game} (app {row.app_id}) is not verified yet"
-            + (f" ({row.note})" if row.note else "")
-            + "; it is listed only as an expectation"
-        )
-    location = locate(row.app_id, steamapps_dirs=steamapps_dirs)
-    blockers = running_blockers(row.app_id, location.prefix, proc_root=proc_root)
-    if blockers:
-        raise BackendError(_blockers_message(blockers))
-
-    prerequisites = check_prerequisites(location.prefix)
-    present = {item.key: item.present for item in prerequisites}
-    missing = tuple(key for key in row.needs if not present.get(key, False))
-    warnings = tuple(
-        f"{item.label} is missing but is not part of this game's fix"
-        for item in prerequisites
-        if not item.present and item.key not in row.needs
-    )
-    if missing:
-        fix_key = "-".join(missing)
-        backup = plan_backup(location.prefix.parent, row.app_id, fix_key)
-        size = prefix_size(location.prefix)
-        steps = [
-            Step("backup", f"Back up the prefix to {backup} ({size} bytes)"),
-            *(
-                Step("install", f"Install {_LABELS[key]} into the prefix", installer=key)
-                for key in missing
-            ),
-        ]
-    else:
-        fix_key = ""
-        backup = plan_backup(location.prefix.parent, row.app_id, "nothing")
-        size = 0
-        steps = []
-    return FixPlan(
-        app_id=row.app_id,
-        game=row.game,
-        library=location.library,
-        prefix=location.prefix,
-        prerequisites=tuple(prerequisites),
-        missing=missing,
-        fix_key=fix_key,
-        backup=backup,
-        backup_size=size,
-        steps=tuple(steps),
-        warnings=warnings,
-    )
-
-
-@dataclass(frozen=True)
-class FixResult:
-    ok: bool
-    line: str
-    backups: tuple[Path, ...]
-    installed: tuple[str, ...]
-    failed: str | None = None
-
-
-def run_fix(
-    plan: FixPlan,
-    *,
-    run_installer: Callable[[Path, str], object],
-    backup_fn: Callable[[Path, Path], Backup] = make_backup,
-    emit: Callable[[str], None] | None = None,
-) -> FixResult:
-    """Back up the prefix, then run each installer; stop at the first failure.
-
-    ``run_installer(prefix, key)`` is injected (the real one downloads and
-    runs the installer on a private display).  It may raise or return a
-    non-zero exit code; both stop the run.  The result carries a plain line
-    for the UI and never removes a backup.
-    """
-
-    def report(message: str) -> None:
-        if emit is not None:
-            emit(message)
-
-    if plan.complete:
-        line = f"{plan.game}: nothing to do; the fix is already in place."
-        report(line)
-        return FixResult(True, line, (), ())
-
-    dest = plan.backup
-    if dest.exists() or dest.is_symlink():
-        # A backup appeared between planning and running: never overwrite it.
-        dest = plan_backup(dest.parent, plan.app_id, plan.fix_key)
-    report(f"{plan.game}: backing up the prefix to {dest} ({plan.backup_size} bytes)…")
-    try:
-        backup = backup_fn(plan.prefix, dest)
-    except Exception as exc:  # noqa: BLE001 - reported as a plain line
-        line = f"{plan.game}: could not back up the prefix ({exc}); nothing was changed."
-        report(line)
-        return FixResult(False, line, (), (), "backup")
-
-    installed: list[str] = []
-    for step in plan.steps:
-        if step.action != "install" or step.installer is None:
-            continue
-        key = step.installer
-        label = _LABELS.get(key, key)
-        report(f"{plan.game}: installing {label}…")
-        try:
-            code = run_installer(plan.prefix, key)
-        except Exception as exc:  # noqa: BLE001 - reported as a plain line
-            line = (
-                f"{plan.game}: failed while installing {label} ({exc}). "
-                f"The prefix backup is at {backup.dest}."
-            )
-            report(line)
-            return FixResult(False, line, (backup.dest,), tuple(installed), key)
-        if isinstance(code, int) and code != 0:
-            line = (
-                f"{plan.game}: failed while installing {label} (installer exit code {code}). "
-                f"The prefix backup is at {backup.dest}."
-            )
-            report(line)
-            return FixResult(False, line, (backup.dest,), tuple(installed), key)
-        installed.append(key)
-
-    names = ", ".join(_LABELS.get(key, key) for key in installed)
-    line = (
-        f"{plan.game}: fixed; installed {names}. "
-        f"The prefix backup is at {backup.dest} (kept until you delete it)."
-    )
-    report(line)
-    return FixResult(True, line, (backup.dest,), tuple(installed))
-
-
 __all__ = [
     "FIXES",
     "KEY_VCREDIST",
     "KEY_WEBVIEW2",
     "PREREQUISITE_KEYS",
     "Backup",
-    "FixPlan",
-    "FixResult",
     "FixRow",
     "GameLocation",
     "Prerequisite",
     "Running",
-    "Step",
     "check_prerequisites",
     "find_library",
     "fix_for",
     "locate",
     "make_backup",
     "plan_backup",
-    "plan_fix",
     "prefix_size",
-    "run_fix",
     "running_blockers",
     "steamapps_dirs",
 ]

@@ -57,7 +57,7 @@ def shortcut_appid(exe: str, app_name: str) -> int:
     ``exe`` is the ``Exe`` value as written to ``shortcuts.vdf`` (already quoted) and
     ``app_name`` its ``AppName``; the high bit marks an id as non-Steam.
     """
-    return zlib.crc32((str(exe) + str(app_name)).encode()) | 0x80000000
+    return zlib.crc32((str(exe) + str(app_name)).encode("utf-8", "surrogateescape")) | 0x80000000
 
 
 def write_grid(shortcuts_vdf: str | Path, appid: int, art: Mapping[str, Path | None]) -> list[Path]:

@@ -15,9 +15,10 @@ from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
 
 from nadare.core import backends, diskspace
 from nadare.core.config import Config
+from nadare.gui.dialog_layout import reflow
 from nadare.gui.main_window import MainWindow
 from nadare.gui.notice import AccountNoticeDialog
-from nadare.gui.quick_install import QuickInstallDialog, _reflow
+from nadare.gui.quick_install import QuickInstallDialog
 
 DNA = "direct-dna"  # unofficial notice + an account notice + a multi-GB download
 PLAIN = "stellasora-yostar"  # unofficial notice + a multi-GB download
@@ -76,7 +77,7 @@ def test_dna_first_install_is_one_sheet_with_all_three_parts(sheet):
     assert "Download: about 2 GiB." in text  # the download size, not the space stub
     assert "100 GiB free" in text  # free space on the target
     assert "Nadare is an unofficial launcher" in text
-    assert _reflow(backends.get(DNA).account_notice) in text
+    assert reflow(backends.get(DNA).account_notice) in text
     assert dialog.install_button.text() == "Install"
     assert dialog.install_button.isDefault()
     assert dialog.cancel_button.text() == "Cancel"
@@ -110,7 +111,7 @@ def test_store_dna_uses_one_sheet_and_records_both_acceptances(sheet):
     win._store_install(DNA)
 
     assert len(dialogs) == 1
-    assert _reflow(backends.get(DNA).account_notice) in _text(dialogs[0])
+    assert reflow(backends.get(DNA).account_notice) in _text(dialogs[0])
     profile = next(p for p in cfg.profiles if cfg.profiles[p]["backend"] == DNA)
     saved = Config.load(cfg.path)
     assert saved.profile(profile)["accept_account_notice"] is True
@@ -264,9 +265,9 @@ def test_the_account_notice_flows_as_paragraphs_in_the_wide_sheet(qapp):
     dialog.deleteLater()
 
 
-def test_reflow_keeps_list_items_on_their_own_lines():
+def testreflow_keeps_list_items_on_their_own_lines():
     text = "Steps:\n- one\n  more\n- two\n1. three"
-    assert _reflow(text) == "Steps:\n- one more\n- two\n1. three"
+    assert reflow(text) == "Steps:\n- one more\n- two\n1. three"
 
 
 def _use_bpsr_hints(monkeypatch):

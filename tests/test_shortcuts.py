@@ -20,7 +20,7 @@ def test_slug_cases() -> None:
 
 def test_desktop_entry_quotes_profile_and_argv() -> None:
     text = shortcuts.desktop_entry('my "game"', "My Game", ["/opt/my games/nadare"])
-    assert 'Exec="/opt/my games/nadare" launch -p "my \\"game\\""' in text
+    assert 'Exec="/opt/my games/nadare" launch -p "my \\\\"game\\\\""' in text
     assert 'X-Nadare-Profile=my "game"' in text
     assert "Type=Application" in text
     assert "Categories=Game;" in text

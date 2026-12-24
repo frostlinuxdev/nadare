@@ -137,3 +137,39 @@ def test_osu_version_is_none_when_reading_fails_midway(tmp_path, monkeypatch, no
 
     monkeypatch.setattr(squashfs._Image, "read", broken)
     assert native._read_appimage_version(image) is None
+
+
+def test_a_zstd_block_cannot_grow_past_its_cap():
+    zstandard = pytest.importorskip("zstandard")
+    image = squashfs._Image.__new__(squashfs._Image)
+    image.compressor = squashfs._ZSTD
+    packed = zstandard.ZstdCompressor().compress(bytes(8192))
+    assert image._inflate(packed, 8192) == bytes(8192)
+    # The frame names its own size, and that must not win over the cap.
+    with pytest.raises(squashfs.SquashfsError):
+        image._inflate(zstandard.ZstdCompressor().compress(bytes(8193)), 8192)
+
+
+@pytest.mark.parametrize("sections_at", [2**64 - 1, 2**63 - 1, 2**40])
+def test_a_payload_offset_outside_the_file_is_an_error(tmp_path, sections_at):
+    head = bytearray(264)
+    head[:6] = b"\x7fELF\x02\x01"
+    head[0x28:0x30] = sections_at.to_bytes(8, "little")
+    path = tmp_path / "osu.AppImage"
+    path.write_bytes(head)
+    with pytest.raises(squashfs.SquashfsError):
+        squashfs.read_member(path, "usr/bin/sq.version")
+    assert native._read_appimage_version(path) is None
+
+
+def test_an_image_that_claims_to_be_huge_is_an_error(tmp_path):
+    path = fake_appimage(tmp_path / "osu.AppImage")
+    data = bytearray(path.read_bytes())
+    start = squashfs.appimage_offset(path)
+    data[start + 32 : start + 48] = ((2**63 - 1) & ~0xFFFF).to_bytes(8, "little") + (
+        2**64 - 1
+    ).to_bytes(8, "little")
+    data[start + 64 : start + 72] = (2**63 - 1).to_bytes(8, "little")
+    path.write_bytes(data)
+    with pytest.raises(squashfs.SquashfsError):
+        squashfs.read_member(path, "usr/bin/sq.version")

@@ -15,7 +15,6 @@ try:  # pragma: no cover - only when PyQt6 is missing
 except Exception:  # noqa: BLE001
     pytest.skip("PyQt6 is not importable in this interpreter", allow_module_level=True)
 
-from nadare.backends.script import ScriptBackend
 from nadare.backends.steam import SteamBackend
 from nadare.core.backends import Status, supports_update
 from nadare.core.config import Config
@@ -59,25 +58,21 @@ def test_a_second_copy_of_a_catalog_game_is_refused(tmp_path, qapp):
     assert one["prefix"] == first_prefix
 
 
-def test_script_and_steam_are_not_installable(tmp_path):
-    script = ScriptBackend(make_context(tmp_path, "script", {}))
+def test_a_steam_profile_is_not_installable(tmp_path):
     steam = SteamBackend(make_context(tmp_path, "steam", {}))
     # Missing required keys are a configuration error, not a healthy "not installed".
-    assert script.status().state == "error"
-    assert script.status().data.get("can_install") is False
     assert steam.status().state == "error"
     assert steam.status().data.get("can_install") is False
 
 
 def test_generic_backends_do_not_support_update():
     assert supports_update("wine") is False
-    assert supports_update("script") is False
     assert supports_update("steam") is False
     assert supports_update("arknights-yostar") is True
 
 
 def test_installed_generic_profile_disables_update(qapp):
-    for kind in ("wine", "script", "steam"):
+    for kind in ("wine", "steam"):
         view = GameView()
         view.set_profile("p", {"backend": kind, "title": "P"})
         view.set_status(Status("installed"))

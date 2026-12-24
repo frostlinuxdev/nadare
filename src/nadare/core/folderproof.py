@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import re
 import secrets
 import stat
 from collections.abc import Mapping
@@ -52,6 +53,16 @@ def marker_name(role: str) -> str:
     if role not in ROLES:
         raise ValueError(f"unknown folder proof role {role!r}")
     return _PREFIX + role
+
+
+def is_unfinished_marker(name: str, role: str) -> bool:
+    """Whether ``name`` is the temporary file :func:`stamp` was writing when it was stopped."""
+    return re.fullmatch(re.escape(marker_name(role)) + r"\.[0-9a-f]{8}\.tmp", name) is not None
+
+
+def is_own_mark(name: str) -> bool:
+    """Whether ``name`` is a marker of any role, finished or not."""
+    return name in MARKER_NAMES or any(is_unfinished_marker(name, role) for role in ROLES)
 
 
 def new_token() -> str:
@@ -248,6 +259,8 @@ def record_of(pair: object, token: object) -> dict[str, Any] | None:
 
 def clear(path: str | os.PathLike, role: str) -> None:
     """Remove ``role``'s marker from ``path`` if it is there (best effort, never raises)."""
+    if role not in ROLES:
+        return
     try:
         dir_fd = _open_dir(path)
     except (OSError, ValueError):

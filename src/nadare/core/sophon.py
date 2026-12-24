@@ -33,7 +33,7 @@ from typing import Any
 from . import atomicfile, diskspace, paths
 from . import download as download_module
 from .download import DownloadError
-from .events import Cancel, Cancelled, Emitter, Event, emitter
+from .events import Cancel, Cancelled, CombinedCancel, Emitter, Event, emitter
 from .runlog import ContextThreadPoolExecutor as ThreadPoolExecutor
 from .scratch import clear_scratch
 
@@ -189,22 +189,6 @@ class SophonPackage:
     patch: Callable[[str], PatchSource | None] | None = field(
         default=None, compare=False, repr=False
     )
-
-
-class _CombinedCancel:
-    """Cancellation from either the caller or the sync-local stop token."""
-
-    def __init__(self, user: Cancel | None, local: Cancel) -> None:
-        self._user = user
-        self._local = local
-
-    @property
-    def cancelled(self) -> bool:
-        return self._local.cancelled or (self._user is not None and self._user.cancelled)
-
-    def raise_if_cancelled(self) -> None:
-        if self.cancelled:
-            raise Cancelled("sync cancelled")
 
 
 # ---------------------------------------------------------------------------
@@ -427,8 +411,8 @@ def _marker_path(pkg: SophonPackage, root: Path) -> Path:
 def is_done(pkg: SophonPackage, root: Path) -> bool:
     marker = _marker_path(pkg, root)
     try:
-        return marker.read_text(encoding="utf-8") == pkg.manifest_id
-    except OSError:
+        return atomicfile.read_regular_text(marker) == pkg.manifest_id
+    except (OSError, UnicodeError):
         return False
 
 
@@ -683,6 +667,9 @@ def _cleanup_stale_files(
     if protected is None:
         return False
     keep = set(current) | protected
+    spellings: dict[str, list[str]] = {}
+    for name in keep:
+        spellings.setdefault(name.lower(), []).append(name)
     complete = True
     parents: set[Path] = set()
     for relative in previous:
@@ -710,6 +697,8 @@ def _cleanup_stale_files(
                 # retry from the union ledger rather than delete something unknown.
                 complete = False
                 continue
+            if paths.same_file_as_any(root, info, spellings.get(relative.lower(), ())):
+                continue  # a file that stays: only the case of its name changed (#2812)
             if (
                 stat.S_ISREG(info.st_mode)
                 and changed_after is not None
@@ -822,10 +811,10 @@ def retire_packages(root: Path, pattern: str, keep: Iterable[str]) -> list[str]:
 
 #: Attempts per request before an error fails the install (the CDN drops a connection now and then).
 _ATTEMPTS = 4
-#: Attempts to fetch and decode a manifest when a CDN edge returns damaged bytes.
-_MANIFEST_ATTEMPTS = 3
-#: Base backoff in seconds between manifest refetch attempts.
-_MANIFEST_BACKOFF = 0.5
+#: Attempts to fetch a manifest or a chunk when a CDN edge returns damaged bytes.
+_DAMAGED_ATTEMPTS = 3
+#: Base backoff in seconds between those attempts.
+_DAMAGED_BACKOFF = 0.5
 #: Largest manifest body accepted (compressed); a real one is under ~30 MB.
 _MAX_MANIFEST_BYTES = 256 << 20
 #: Largest decompressed manifest accepted (a manifest is a few MB of paths).
@@ -979,11 +968,11 @@ def _load_manifest(
 ) -> list[FileEntry]:
     lowered = _lowered_exclusions(pkg)
     last: _ManifestDamaged | None = None
-    for attempt in range(_MANIFEST_ATTEMPTS):
+    for attempt in range(_DAMAGED_ATTEMPTS):
         if cancel is not None:
             cancel.raise_if_cancelled()
         if attempt:
-            download_module.wait(download_module.retry_delay(_MANIFEST_BACKOFF, attempt), cancel)
+            download_module.wait(download_module.retry_delay(_DAMAGED_BACKOFF, attempt), cancel)
             if cancel is not None:
                 cancel.raise_if_cancelled()
         body = _fetch_bytes(pool, pkg.manifest_url, _MAX_MANIFEST_BYTES, cancel)
@@ -1167,13 +1156,30 @@ def chunk_url(pkg: SophonPackage, chunk: Any) -> str:
     return f"{pkg.chunk_url}/{chunk.name}{pkg.chunk_suffix}"
 
 
+def _fetch_checked(
+    pool: download_module.HttpClientPool, pkg: SophonPackage, chunk: ChunkEntry, cancel: Any
+) -> tuple[bytes, bytes]:
+    """``chunk`` from the network, as sent and unpacked. One that arrives damaged is asked
+    for again: it must not end a download of tens of GB (#2814)."""
+    url = chunk_url(pkg, chunk)
+    limit = max(chunk.csize, chunk.size) + (1 << 16)
+    attempt = 1
+    while True:
+        body = _fetch_bytes(pool, url, limit, cancel)
+        try:
+            return body, _verify_chunk_body(chunk, body)
+        except SophonError as exc:
+            if attempt >= _DAMAGED_ATTEMPTS:
+                raise
+            log.info("fetching a chunk again: %s", exc)
+        download_module.wait(download_module.retry_delay(_DAMAGED_BACKOFF, attempt), cancel)
+        attempt += 1
+
+
 def _fetch_chunk(
     pool: download_module.HttpClientPool, pkg: SophonPackage, chunk: ChunkEntry, cancel: Any
 ) -> bytes:
-    body = _fetch_bytes(
-        pool, chunk_url(pkg, chunk), max(chunk.csize, chunk.size) + (1 << 16), cancel
-    )
-    return _verify_chunk_body(chunk, body)
+    return _fetch_checked(pool, pkg, chunk, cancel)[1]
 
 
 def _fetch_chunk_cached(
@@ -1366,7 +1372,7 @@ def sync_package(
             output_path: Path,
             old_path: Path | None,
             matched: set[ChunkEntry],
-            combined: _CombinedCancel,
+            combined: CombinedCancel,
         ) -> None:
             output_relative = entry.path + ".nadare-new" if old_path is not None else entry.path
             output_path = _target_path(root, output_relative)
@@ -1386,7 +1392,7 @@ def sync_package(
             old_path: Path | None,
             chunks: tuple[ChunkEntry, ...],
             matched: set[ChunkEntry],
-            combined: _CombinedCancel,
+            combined: CombinedCancel,
         ) -> None:
             with open(output_path, "r+b") as output:
                 old_file = open(old_path, "rb") if old_path is not None else None
@@ -1424,7 +1430,7 @@ def sync_package(
             if not task_items:
                 return
             stop = Cancel()
-            combined = _CombinedCancel(cancel, stop)
+            combined = CombinedCancel(cancel, stop)
             errors: list[BaseException] = []
             limit = max(1, min(workers, _MAX_WORKERS, len(task_items)))
             with ThreadPoolExecutor(
@@ -1459,6 +1465,9 @@ def sync_package(
         # New files can be written in place: there is no old copy to protect,
         # and keeping the final path lets an interrupted first install resume.
         fresh_entries = [entry for entry in files if entry.path not in existing]
+        diskspace.check_file_sizes(
+            root, ((entry.path, entry.size) for entry in files if entry.path not in unchanged)
+        )
         if fresh_entries:
             diskspace.check_space(root, sum(entry.size for entry in fresh_entries))
             diskspace.check_files(root, len(fresh_entries))
@@ -1653,6 +1662,8 @@ def predownload_package(
 
         to_fetch: dict[str, ChunkEntry] = {}
         for name, chunk in needed.items():
+            if cancel is not None:
+                cancel.raise_if_cancelled()  # the cache can hold tens of GB (#2813)
             if _read_cached_chunk(cache / name, chunk) is None:
                 to_fetch[name] = chunk
 
@@ -1663,7 +1674,7 @@ def predownload_package(
         downloaded = 0
         if to_fetch:
             stop = Cancel()
-            combined = _CombinedCancel(cancel, stop)
+            combined = CombinedCancel(cancel, stop)
             done = 0
             last = -1
             last_time = 0.0
@@ -1683,15 +1694,9 @@ def predownload_package(
                     current = done
                 download_module._emit_progress(say, "download", current, total)
 
-            def fetch(chunk: ChunkEntry, token: _CombinedCancel) -> int:
+            def fetch(chunk: ChunkEntry, token: CombinedCancel) -> int:
                 token.raise_if_cancelled()
-                body = _fetch_bytes(
-                    pool,
-                    chunk_url(pkg, chunk),
-                    max(chunk.csize, chunk.size) + (1 << 16),
-                    token,
-                )
-                _verify_chunk_body(chunk, body)
+                body, _data = _fetch_checked(pool, pkg, chunk, token)
                 token.raise_if_cancelled()
                 _store_chunk(cache, chunk, body)
                 add_progress(len(body))

@@ -318,3 +318,20 @@ def test_czn_logout_removes_the_sealed_copy_even_without_a_keyring_collection(
     assert sealed.unseal("token:default") is None
     if collection is False:
         assert keyring_.calls == 0  # a keyring call would pop a new-keyring dialog
+
+
+def test_a_damaged_sealed_copy_reads_as_none_and_the_keyring_answers(tmp_path, creds, keyring_):
+    store = _store(tmp_path)
+    store.set("czn", "tok-1")
+    path = next(sealed.folder().iterdir())
+    path.write_bytes(b"\xff\xfe\x00 not text")
+    assert store.get("czn") == "tok-1"
+
+
+def test_a_link_in_place_of_the_sealed_copy_is_not_followed(tmp_path, creds):
+    assert sealed.seal("acc", "tok-1")
+    path = sealed.path_for("acc")
+    elsewhere = tmp_path / "elsewhere"
+    path.rename(elsewhere)
+    path.symlink_to(elsewhere)
+    assert sealed.unseal("acc") is None

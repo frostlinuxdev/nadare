@@ -377,13 +377,13 @@ def test_tab_skips_scroll_frames_and_reaches_library_search(tmp_path, qapp):
         window.activateWindow()
         window.library_button.setFocus()
         reached = []
-        for _ in range(4):
+        for _ in range(5):
             QTest.keyClick(window, Qt.Key.Key_Tab)
             qapp.processEvents()
             focus = qapp.focusWidget()
             reached.append(focus.objectName() if focus else "")
-        # Library -> Downloads -> Settings -> search; the header now owns Add a game.
-        assert "LibrarySearch" in reached[:3]
+        # Library -> Store -> Downloads -> Settings -> search; the header now owns Add a game.
+        assert reached.index("LibrarySearch") == 3
         assert "LibraryAdd" in reached
         assert not any("Scroll" in name for name in reached)
     finally:

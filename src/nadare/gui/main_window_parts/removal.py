@@ -71,12 +71,7 @@ class RemovalMixin:
         """
         if sip.isdeleted(self) or profile not in self.config.profiles:
             return
-        if profile in self._busy:
-            QMessageBox.information(
-                self,
-                "Remove game",
-                f"{self._game_title(profile)} is busy. Stop it first, then remove it.",
-            )
+        if self._removal_waits(profile):
             return
         title = str(self.config.profiles[profile].get("title") or profile)
         data_dir = paths.profiles_dir() / profile
@@ -226,6 +221,10 @@ class RemovalMixin:
                 )
                 if answer != QMessageBox.StandardButton.Yes:
                     return
+            # The questions may have been open for long: an automatic update can have started
+            # behind them, or another Nadare removed the game.
+            if profile not in self.config.profiles or self._removal_waits(profile):
+                return
             self._remove_game(
                 profile,
                 delete_data.isChecked(),
@@ -236,6 +235,18 @@ class RemovalMixin:
             # Parented to the window, the box would otherwise stay alive (hidden) after the
             # dialog closes and pile up; let the event loop reap it.
             box.deleteLater()
+
+    def _removal_waits(self, profile: str) -> bool:
+        """Say so and return True while other work on ``profile`` is running."""
+        predownloads = getattr(self, "predownloads", None)
+        if profile not in self._busy and not (predownloads and predownloads.is_busy(profile)):
+            return False
+        QMessageBox.information(
+            self,
+            "Remove game",
+            f"{self._game_title(profile)} is busy. Stop it first, then remove it.",
+        )
+        return True
 
     def _remove_game(
         self,
@@ -254,19 +265,21 @@ class RemovalMixin:
         # as unfinished and can be finished (audit 11-30, #2010).
         try:
             with self.config.locked():
+                earlier = None
                 if profile in self.config.profiles:
-                    removal.record_pending(self.config, profile, delete_trees or ())
+                    earlier = removal.record_pending(self.config, profile, delete_trees or ())
                 try:
                     self.config.save()
                 except OSError:
-                    removal.clear_pending(self.config, profile)
+                    removal.clear_pending(self.config, profile, earlier)
                     raise
         except OSError as exc:
             title = self._game_title(profile)
-            self._set_side_status(f"Could not remove {title}: {exc}")
+            self._say_error(f"Could not remove {title}: {exc}")
             QMessageBox.critical(self, "Remove game", f"Could not save config: {exc}")
             return
 
+        self._earlier_removals[profile] = earlier  # put back when this one is refused
         self._busy[profile] = "remove"
         if profile == self._current_profile:
             # The page says REMOVING… instead of offering its button again (round 3: a retired
@@ -328,6 +341,7 @@ class RemovalMixin:
         self._remember_notice.pop(profile, None)
         self._remember_watching.discard(profile)
         self._remember_pending.discard(profile)
+        self._earlier_removals.pop(profile, None)
         save_error = ""
         if not getattr(result, "profile_kept", False):
             with self.config.locked():  # a worker's save must not land between these
@@ -343,20 +357,23 @@ class RemovalMixin:
                     self.config.profiles.update(before)
                     self.config.data["active_profile"] = before_active
                     save_error = str(exc)
-            if save_error:
-                QMessageBox.critical(self, "Remove game", f"Could not save config: {save_error}")
         warnings = list(getattr(result, "warnings", []) or [])
+        # A removal can take minutes: only leave the page when it is this game's own (#2808).
+        own_page = profile == self._current_profile
         self.refresh_library()
-        self.show_library()
+        if own_page:
+            self.show_library()
         kept = getattr(result, "profile_kept", False)
         if save_error:
-            self._set_side_status(f"Could not remove {title}: {save_error}")
+            self._say_error(f"Could not remove {title}: {save_error}")
         else:
             self._set_side_status(
                 f"{title} was kept (some files could not be deleted)"
                 if kept
                 else f"Removed {title}"
             )
+        if save_error:  # after the pages are right: the box waits for the user (#2809)
+            QMessageBox.critical(self, "Remove game", f"Could not save config: {save_error}")
         if warnings:
             QMessageBox.warning(self, "Remove game", "\n".join(warnings))
         if not kept and not save_error:
@@ -365,14 +382,19 @@ class RemovalMixin:
             after_removal(self, self.config, removed_kind)
 
     def _forget_pending_removal(self, profile: str) -> None:
-        """Nothing was deleted: the record saved before the worker started is not true."""
+        """Nothing was deleted: the record saved before the worker started is not true.
+
+        One an earlier, cut-off Uninstall left is, and comes back.
+        """
         from ...core import removal
 
+        earlier = self._earlier_removals.pop(profile, None)
         try:
             with self.config.locked():
-                if "removal_pending" not in (self.config.profiles.get(profile) or {}):
+                current = self.config.profiles.get(profile) or {}
+                if not earlier and "removal_pending" not in current:
                     return
-                removal.clear_pending(self.config, profile)
+                removal.clear_pending(self.config, profile, earlier)
                 self.config.save()
         except OSError:
             # Kept on disk: the game page lists only recorded folders that still exist, and
@@ -391,6 +413,6 @@ class RemovalMixin:
             self._forget_pending_removal(profile)
             self._restore_paused_page(profile)
         title = self._game_title(profile)
-        self._set_side_status(f"Could not remove {title}")
+        self._say_error(f"Could not remove {title}")
         self.refresh_library()
         QMessageBox.critical(self, "Remove game", f"Could not remove {title}: {message}")

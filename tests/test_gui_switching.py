@@ -73,7 +73,7 @@ def test_switch_replays_snapshots_without_busy_or_cancel(tmp_path, qapp):
         assert not any(text.startswith("CHECKING") for text in texts), texts
         assert busy_calls == [], "background status must not put the page into busy"
         # The page is actionable immediately from the snapshot.
-        assert window.game.primary.text() == "LAUNCH"
+        assert window.game.primary.text() == "PLAY"
         assert window.game.primary.isEnabled()
     finally:
         window.close()

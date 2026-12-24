@@ -473,7 +473,7 @@ class CznBackend(
 
     def _installed_number(self) -> int | None:
         try:
-            value = json.loads(self.upf().read_text())["local_version"]
+            value = gameversion.read_upf(self.upf())["local_version"]
         except Exception:
             return None
         return value if isinstance(value, int) and not isinstance(value, bool) else None
@@ -570,7 +570,7 @@ class CznBackend(
         number = self._installed_number()
         version = None
         try:
-            version = "v" + str(json.loads(self.upf().read_text())["local_version"])
+            version = "v" + str(gameversion.read_upf(self.upf())["local_version"])
         except Exception:
             pass
         published = self._read_published() if installed else None
@@ -601,6 +601,7 @@ class CznBackend(
                 "login_required": installed and not logged_in,
                 "session": session,
                 "prefix": str(self.prefix()),
+                "exe": str(self.shield()) if installed else "",
                 "installed": installed,
                 "can_repair": installed,
                 "renderer": self._renderer or "",

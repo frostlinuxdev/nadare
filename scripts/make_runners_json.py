@@ -22,6 +22,9 @@ To publish a pin for one family while keeping the others, pass the current body
 with ``--previous``. For a signed rollback, add ``--rollback``: the epoch becomes
 the previous epoch plus one and the replaced tag is recorded in ``previous_tag``.
 
+``--game KIND`` writes a build for one game instead of the family's pin, ``--hold`` keeps that
+game on exactly this build, and ``--drop-game KIND`` removes a game's entry.
+
 See docs/RUNNER-INDEX.md.
 """
 
@@ -45,7 +48,8 @@ if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
 from nadare.core import releasesig, updatecheck  # noqa: E402
-from nadare.core.runnerindex import plain_file_name, version_key  # noqa: E402
+from nadare.core.gameversion import base_version  # noqa: E402
+from nadare.core.runnerindex import game_kinds, plain_file_name, version_key  # noqa: E402
 from nadare.core.runners import RUNNERS  # noqa: E402
 
 TAG_RE = re.compile(r"[A-Za-z0-9._-]{1,100}")
@@ -150,21 +154,56 @@ def _make_row(args: argparse.Namespace) -> dict:
         if not TAG_RE.fullmatch(args.previous_tag):
             raise ManifestError(f"invalid --previous-tag {args.previous_tag!r}")
         row["previous_tag"] = args.previous_tag
+    if args.from_version:
+        if base_version(args.from_version) is None:
+            raise ManifestError(f"invalid --from-version {args.from_version!r}")
+        row["from_version"] = args.from_version
+    if args.hold:
+        row["hold"] = True
+    if args.needs_family:
+        row["needs_family"] = True
     return row
+
+
+def _check_game(args: argparse.Namespace) -> None:
+    """Refuse game options the app would reject or silently skip."""
+    if args.drop_game and (args.game or args.tag or args.archive):
+        raise ManifestError("--drop-game takes no tag, archive or --game")
+    if not args.drop_game and not (args.tag and args.archive):
+        raise ManifestError("a tag and its archive are required")
+    if (args.hold or args.from_version or args.needs_family) and not args.game:
+        raise ManifestError("--hold, --from-version and --needs-family need --game")
+    if args.game and args.game not in game_kinds():
+        raise ManifestError(f"unknown game {args.game!r}; have: {', '.join(sorted(game_kinds()))}")
+
+
+def _drop_game(previous: dict, args: argparse.Namespace) -> dict:
+    """The per-game part without this game's entry for ``--family``."""
+    games = {kind: dict(rows) for kind, rows in (previous.get("games") or {}).items()}
+    if args.family not in games.get(args.drop_game, {}):
+        raise ManifestError(f"--previous has no {args.family} entry for {args.drop_game!r}")
+    del games[args.drop_game][args.family]
+    return {kind: rows for kind, rows in games.items() if rows}
 
 
 def build_body(args: argparse.Namespace) -> dict:
     if args.family not in RUNNERS:
         raise ManifestError(f"unknown runner family {args.family!r}")
+    _check_game(args)
     previous = _previous_body(args.previous)
-    prior_row = (previous.get("runners") or {}).get(args.family)
+    if args.game:
+        if not previous:
+            raise ManifestError("--game needs --previous: a file must keep its family pins")
+        prior_row = (previous.get("games") or {}).get(args.game, {}).get(args.family)
+    else:
+        prior_row = (previous.get("runners") or {}).get(args.family)
     if args.rollback and not previous:
         raise ManifestError("--rollback needs --previous so the replaced tag is known")
-    row = _make_row(args)
-    if args.rollback and not row.get("previous_tag"):
+    row = {} if args.drop_game else _make_row(args)
+    if args.rollback and not args.drop_game and not row.get("previous_tag"):
         prior_tag = prior_row.get("tag") if isinstance(prior_row, dict) else None
         if not isinstance(prior_tag, str):
-            raise ManifestError("--rollback found no previous tag for this family")
+            raise ManifestError("--rollback found no previous tag for this family or game")
         row["previous_tag"] = prior_tag
     if args.epoch is None:
         if not previous:
@@ -179,8 +218,15 @@ def build_body(args: argparse.Namespace) -> dict:
                 f"--epoch {epoch} must be higher than the previous epoch {previous['epoch']}"
             )
     runners = dict(previous.get("runners") or {})
-    runners[args.family] = row
-    return {"epoch": epoch, "runners": runners}
+    games = {kind: dict(rows) for kind, rows in (previous.get("games") or {}).items()}
+    if args.drop_game:
+        games = _drop_game(previous, args)
+    elif args.game:
+        games.setdefault(args.game, {})[args.family] = row
+    else:
+        runners[args.family] = row
+    body = {"epoch": epoch, "runners": runners}
+    return {**body, "games": games} if games else body
 
 
 def write_body(path: Path, body: dict) -> None:
@@ -207,8 +253,19 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Write a runners.json body; signing and publishing stay manual.",
     )
-    p.add_argument("tag", help="tested runner tag, as it appears in the archive name")
-    p.add_argument("archive", help="the downloaded x86_64 archive to hash")
+    p.add_argument("tag", nargs="?", default="",
+                   help="tested runner tag, as it appears in the archive name")
+    p.add_argument("archive", nargs="?", default="", help="the downloaded x86_64 archive to hash")
+    p.add_argument("--game", default="", metavar="KIND",
+                   help="write a build for this one game (its backend kind, like direct-wuwa)")
+    p.add_argument("--from-version", default="",
+                   help="with --game: use the build from this installed game version on")
+    p.add_argument("--hold", action="store_true",
+                   help="with --game: keep the game on exactly this build, even an older one")
+    p.add_argument("--needs-family", action="store_true",
+                   help="with --game: warn players who run the game on another runner family")
+    p.add_argument("--drop-game", default="", metavar="KIND",
+                   help="remove this game's entry for --family; needs --previous")
     p.add_argument("--family", default="dwproton", choices=sorted(RUNNERS))
     p.add_argument("--epoch", type=int, default=None,
                    help="manifest epoch; must increase for every publication")
@@ -240,15 +297,23 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     output = Path(args.output).expanduser()
     write_body(output, body)
-    row = body["runners"][args.family]
+    if args.drop_game:
+        row = None
+    elif args.game:
+        row = body["games"][args.game][args.family]
+    else:
+        row = body["runners"][args.family]
     floor = RUNNERS[args.family].tested
-    if floor and version_key(row["tag"]) < version_key(floor[0]):
+    if row and floor and not args.hold and version_key(row["tag"]) < version_key(floor[0]):
         print(
             f"warning: {row['tag']} is older than Nadare's built-in pin {floor[0]}; "
             "clients with this floor ignore the entry for this family",
             file=sys.stderr,
         )
-    print(f"wrote {output} ({row['size']} bytes, sha256 {row['sha256']})")
+    if row:
+        print(f"wrote {output} ({row['size']} bytes, sha256 {row['sha256']})")
+    else:
+        print(f"wrote {output} without the {args.family} entry for {args.drop_game}")
     print("This script signs and publishes nothing. Sign the body by hand with the release key")
     print(f"({releasesig.RELEASE_KEY.fingerprint}):")
     print(

@@ -33,44 +33,43 @@ def _row(qapp, status):
     return row
 
 
+def _dimmed(row) -> bool:
+    return row.icon.opacity < GameRow("other", "Other").icon.opacity
+
+
 def test_a_game_reported_not_installed_is_dimmed(qapp):
     row = _row(qapp, Status(state="not_installed"))
-    assert row.title_label.property("dim") == "true"
-    assert row.icon.graphicsEffect() is not None
+    assert _dimmed(row)
 
 
 def test_an_installed_or_running_game_is_not_dimmed(qapp):
     for state in ("installed", "running"):
         row = _row(qapp, Status(state=state))
-        assert row.title_label.property("dim") == "false"
-        assert row.icon.graphicsEffect() is None
+        assert not _dimmed(row)
 
 
 def test_an_update_available_game_is_not_dimmed(qapp):
     row = _row(qapp, Status(state="not_installed", data={"update_available": True}))
-    assert row.title_label.property("dim") == "false"
+    assert not _dimmed(row)
 
 
 def test_a_game_with_no_status_yet_is_not_dimmed(qapp):
     row = _row(qapp, None)
-    assert row.title_label.property("dim") == "false"
+    assert not _dimmed(row)
 
 
 def test_a_game_going_from_not_installed_to_installed_loses_the_dim(qapp):
     row = _row(qapp, Status(state="not_installed"))
     row.set_state(Status(state="installed"))
-    assert row.title_label.property("dim") == "false"
-    assert row.icon.graphicsEffect() is None
+    assert not _dimmed(row)
 
 
-def test_the_stylesheet_has_a_dim_rule_for_the_title():
-    assert 'QLabel#GameRowTitle[dim="true"]' in theme.STYLESHEET
-
-
-def test_an_installed_title_is_brighter_than_a_not_installed_one():
-    sheet = theme.STYLESHEET
-    assert f"QLabel#GameRowTitle {{ color: {theme.TEXT_SOFT};" in sheet
-    assert 'QLabel#GameRowTitle[dim="true"] { color: #566073; }' in sheet
+def test_the_open_game_is_lit_even_when_it_is_not_installed(qapp):
+    row = _row(qapp, Status(state="not_installed"))
+    row.set_active(True)
+    assert row.icon.opacity == 1.0
+    row.set_active(False)
+    assert _dimmed(row)
 
 
 def test_a_plain_text_box_is_themed_not_left_white():
@@ -83,10 +82,9 @@ def test_a_paused_or_interrupted_update_is_not_dimmed(qapp):
     row = _row(
         qapp, Status(state="not_installed", data={"incomplete": True, "update_interrupted": True})
     )
-    assert row.title_label.property("dim") == "false"
-    assert row.icon.graphicsEffect() is None
+    assert not _dimmed(row)
 
 
 def test_an_interrupted_first_install_is_still_dimmed(qapp):
     row = _row(qapp, Status(state="not_installed", data={"incomplete": True}))
-    assert row.title_label.property("dim") == "true"
+    assert _dimmed(row)

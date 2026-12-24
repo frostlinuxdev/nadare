@@ -43,19 +43,21 @@ STEAM_HOSTS = (
     "shared.cloudflare.steamstatic.com",
 )
 _EPIC = ("cdn2.unrealengine.com",)
+_HOYO_EVENTS = ("act-webstatic.hoyoverse.com",)
 
 #: The hosts each game's index art may be served from. Anything else is dropped.
 ALLOWED_HOSTS: dict[str, tuple[str, ...]] = {
-    "direct-genshin": _EPIC,
-    "direct-hsr": _EPIC,
+    # Store posters stay on old versions; the games' own event pages have current ones.
+    "direct-genshin": (*_EPIC, *_HOYO_EVENTS),
+    "direct-hsr": (*_EPIC, *_HOYO_EVENTS),
     "direct-hi3": _EPIC,
     # No store page yet: HoYoPlay's own launcher art (#2270).
     "direct-petit-planet": ("launcher-webstatic.hoyoverse.com", "fastcdn.hoyoverse.com"),
-    "direct-zzz": STEAM_HOSTS,
+    "direct-zzz": (*STEAM_HOSTS, *_HOYO_EVENTS),
     "direct-wuwa": STEAM_HOSTS,
     "direct-pgr": STEAM_HOSTS,
     "direct-gfl2": STEAM_HOSTS,
-    "direct-gfl2-haoplay": STEAM_HOSTS,
+    "direct-gfl2-haoplay": (*STEAM_HOSTS, "res.17996cdn.net"),
     "direct-endfield": STEAM_HOSTS,
     "direct-dna": STEAM_HOSTS,
     "direct-r1999": STEAM_HOSTS,
@@ -70,14 +72,16 @@ ALLOWED_HOSTS: dict[str, tuple[str, ...]] = {
     "direct-bd2": ("www.browndust2.com",),
     "direct-mongil": ("sgimage.netmarble.com",),
     "stove-czn": ("static-pubcomm.onstove.com",),
-    "arknights-yostar": ("webusstatic.yo-star.com",),
+    "arknights-yostar": ("webusstatic.yo-star.com", "launcher-pkg-ark-en.yo-star.com"),
     "hbr-yostar": ("webusstatic.yo-star.com", "launcher-pkg-hbr-en.yo-star.com"),
     "azurpromilia-jp-yostar": (
         "webusstatic.yo-star.com",
         "launcher-pkg-azupro-jp.yo-star.com",
+        # The game's own site, which has the upright picture.
+        "webstatic.jimi-global.com",
     ),
     # The publisher's site key art (#1979).
-    "direct-silverpalace": ("s.elementagames.com",),
+    "direct-silverpalace": ("s.elementagames.com", "silverpalace.elementagames.com"),
     # Official osu! assets (#2127).
     "native-osu": ("assets.ppy.sh", "osu.ppy.sh"),
 }

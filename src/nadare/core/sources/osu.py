@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from .. import atomicfile, paths
+from .. import atomicfile, feedcache, paths
 from ..directdl import DirectError
 from ..events import Cancelled
 from ..runners import GITHUB_API, github_asset_host_allowed
@@ -101,10 +101,6 @@ def parse(document: Any) -> Release:
     )
 
 
-def _within(stamp: Any, now: float, seconds: float) -> bool:
-    return isinstance(stamp, (int, float)) and 0 <= now - stamp < seconds
-
-
 def _read_cache() -> dict[str, Any] | None:
     try:
         entry = json.loads((paths.cache_dir() / CACHE_NAME).read_text(encoding="utf-8"))
@@ -157,7 +153,8 @@ def resolve(fetch: Fetch | None = None, *, now: float | None = None) -> Release:
     now = time.time() if now is None else now
     entry = _read_cache()
     cached = _cached_release(entry)
-    if cached is not None and _within(entry.get("ok_at") if entry else None, now, FRESH_SECONDS):
+    ok_at = entry.get("ok_at") if entry else None
+    if cached is not None and feedcache.within(ok_at, now, FRESH_SECONDS):
         return cached
     try:
         payload = (fetch or default_fetch)(RELEASES_URL, {"Accept": "application/vnd.github+json"})

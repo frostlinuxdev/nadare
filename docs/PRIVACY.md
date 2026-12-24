@@ -23,7 +23,8 @@ Turn them off in *Settings → Nadare (all games)*: *Check for launcher and game
 | sign in | the publisher (see Signing in) | the account data the official launcher sends, including a device key for CZN and Mongil. |
 | get a Proton, GE or DW runner, or let Nadare set up umu-run | GitHub Releases (`github.com` and its download hosts) | a pinned, checksummed build; also fetched in the background at start when the update check is on. |
 | launch with umu-run for the first time | Valve (`repo.steampowered.com`) | umu-run's download of the Steam Runtime. |
-| need cover art (first view, or `fetch-art`) | the project's curated list, then publisher pages, the Steam store and CDN (`store.steampowered.com`, `steamstatic.com`), SteamGridDB (`steamgriddb.com`, with your own API key) and AniList (`anilist.co`) | the game's title or Steam app id. |
+| need cover art (first view, `fetch-art`, or a newer cover for a library game at start) | the project's curated list, then publisher pages, the Steam store and CDN (`store.steampowered.com`, `steamstatic.com`), SteamGridDB (`steamgriddb.com`, with your own API key) and AniList (`anilist.co`) | the game's title or Steam app id. |
+| have games in the library | Apple's App Store lookup (`itunes.apple.com`) and its picture hosts (`mzstatic.com`), or `osu.ppy.sh` for osu!, about once a week | the lookup asks about every game Nadare knows, not only yours; then the icons of your games are downloaded. |
 | start the Flatpak when a new release is out | `flatpak.nadare.app` | a request for one small file that names the newest Flatpak build. |
 | install a missing Flatpak graphics driver | Flathub (`flathub.org`) | the usual Flatpak install requests. |
 | apply an optional translation patch (Azur Promilia: CPDD or torikushiii) | the author's GitHub release page (`github.com`), and `api.nuget.org` for `d3dcompiler_47.dll` when the game has none in its files or cache | the tool, checked against the release's checksums; the DLL is about 2 MB, checked against a pinned size and SHA-256. |
@@ -51,7 +52,7 @@ Links Nadare only opens in your browser when you click them — the community Di
 - **Blue Protocol: Star Resonance**: `playbpsr.com`
 - **Chaos Zero Nightmare**: `onstove.com`
 - **osu!**: `ppy.sh` (osu! itself, after launch; Nadare only downloads the AppImage from GitHub)
-- **Heaven Burns Red (EN), Azur Promilia (JP), Arknights, Stella Sora**: `yo-star.com`, `arknights.global`, `stellasora.global`
+- **Heaven Burns Red (EN), Azur Promilia (JP), Arknights, Stella Sora**: `yo-star.com`, `arknights.global`, `stellasora.global`; `jimi-global.com` (Azur Promilia's cover picture)
 - **NIKKE**: `nikke-en.com`, `playerinfinite.com`, `jupiterlauncher.com`
 - **Silver Palace**: `elementagames.com`, `silverpalacegame.com` (the publisher's CDN: Nadare downloads the game files from there)
 

@@ -57,7 +57,7 @@ def test_only_files_kuro_retired_are_found(disk):
     fetch = _fetcher({"3.7.2": ["Client/Content/Paks/old1.pak"],
                       "3.7.1": ["Client/Content/HD/old2.pak"]}, seen)
     plan = _plan([_entry("3.7.1"), _entry("3.7.2"), _entry("3.6.0")])
-    found = kuropatch.retired_on_disk(plan, disk, fetch)
+    found = kuropatch.retired_scan(plan, disk, fetch).names
     assert sorted(found) == ["Client/Content/HD/old2.pak", "Client/Content/Paks/old1.pak"]
     # Newest lists first; it stops once every leftover is explained or the lists run out.
     assert seen[:2] == [f"{ROOT}p/3.7.2.json", f"{ROOT}p/3.7.1.json"]
@@ -68,7 +68,7 @@ def test_mods_saved_data_state_and_unexplained_files_stay(disk):
         "Client/Content/Paks/~mods/mymod.pak", "Client/Saved/Resources/x.dat",
         f"{directdl.STATE_DIR}/state.json",
     ]}, [])
-    found = kuropatch.retired_on_disk(plan=_plan([_entry("3.7.2")]), root=disk, fetch=fetch)
+    found = kuropatch.retired_scan(plan=_plan([_entry("3.7.2")]), root=disk, fetch=fetch).names
     assert found == ()
 
 
@@ -77,14 +77,14 @@ def test_nothing_left_over_fetches_nothing(tmp_path):
     (root / "Client/Content/Paks").mkdir(parents=True)
     (root / "Client/Content/Paks/a.pak").write_bytes(b"x")
     seen: list[str] = []
-    assert kuropatch.retired_on_disk(_plan([_entry("3.7.2")]), root, _fetcher({}, seen)) == ()
+    assert kuropatch.retired_scan(_plan([_entry("3.7.2")]), root, _fetcher({}, seen)).names == ()
     assert seen == []
 
 
 def test_at_most_a_few_lists_are_read(disk):
     seen: list[str] = []
     entries = [_entry(f"3.{minor}.0") for minor in range(20)]
-    kuropatch.retired_on_disk(_plan(entries), disk, _fetcher({}, seen))
+    kuropatch.retired_scan(_plan(entries), disk, _fetcher({}, seen))
     assert len(seen) == kuropatch.MAX_CLEANUP_LISTS
 
 
@@ -94,13 +94,13 @@ def test_a_broken_list_is_skipped(disk):
             raise directdl.DirectError("404")
         return json.dumps({"deleteFiles": ["Client/Content/Paks/old1.pak"]}).encode()
 
-    found = kuropatch.retired_on_disk(_plan([_entry("3.7.2"), _entry("3.7.1")]), disk, fetch)
+    found = kuropatch.retired_scan(_plan([_entry("3.7.2"), _entry("3.7.1")]), disk, fetch).names
     assert found == ("Client/Content/Paks/old1.pak",)
 
 
 def test_a_game_without_kuro_lists_finds_nothing(disk):
     plan = directdl.Plan(game_tag="bd2", version="2", files=())
-    assert kuropatch.retired_on_disk(plan, disk, _fetcher({}, [])) == ()
+    assert kuropatch.retired_scan(plan, disk, _fetcher({}, [])).names == ()
 
 
 def test_linked_folders_are_not_walked(disk, tmp_path):
@@ -109,4 +109,4 @@ def test_linked_folders_are_not_walked(disk, tmp_path):
     (outside / "victim.pak").write_bytes(b"precious")
     (disk / "Client/Content/Linked").symlink_to(outside)
     fetch = _fetcher({"3.7.2": ["Client/Content/Linked/victim.pak"]}, [])
-    assert kuropatch.retired_on_disk(_plan([_entry("3.7.2")]), disk, fetch) == ()
+    assert kuropatch.retired_scan(_plan([_entry("3.7.2")]), disk, fetch).names == ()

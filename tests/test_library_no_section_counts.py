@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Library section headers carry only their title (the counts added nothing).
 
-No "N games", "N pinned" or "last played ..." text on the right of CONTINUE PLAYING, FAVOURITES,
-INSTALLED/LIBRARY or NOT INSTALLED.
+No "N games", "N pinned" or "last played ..." text on the right of Installed (or All games)
+and Not installed.
 """
 
 from __future__ import annotations
@@ -70,8 +70,6 @@ def test_section_headers_show_only_their_title(page, qapp):
     page.show()
     qapp.processEvents()
     sections = {
-        "recent": page.recent_section,
-        "favourites": page.favourites_section,
         "grid": page.grid_section,
         "rest": page.not_installed_section,
     }

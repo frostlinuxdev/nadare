@@ -20,6 +20,26 @@ from urllib.parse import urlsplit
 from .events import Event
 
 
+def speed_limit(value: object) -> float:
+    """The saved download limit in MB/s; 0 (no limit) for a value that is no usable number."""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        return 0.0
+    return number if math.isfinite(number) and number > 0 else 0.0
+
+
+#: Shortest sleep of a reader that waits for budget. The budget holds a tenth of a second of
+#: traffic, so a quarter of that loses no speed; without it every waiting connection wakes about
+#: a thousand times a second to lock and read the shared file (over a full CPU core).
+_MIN_PAUSE = 0.025
+
+
+def _pause(needed: float) -> float:
+    """How long to sleep until ``needed`` seconds of budget may have come in."""
+    return min(0.1, max(_MIN_PAUSE, needed))
+
+
 class TokenBucket:
     """One small burst budget shared by every HTTP reader; MB means 1,000,000 bytes."""
 
@@ -79,12 +99,7 @@ class TokenBucket:
             handle.truncate()
 
     def set_limit(self, mb_s):
-        try:
-            value = float(mb_s)
-        except (ValueError, TypeError):
-            value = 0.0
-        if not math.isfinite(value) or value < 0:
-            value = 0.0
+        value = speed_limit(mb_s)
         with self._condition:
             if self.path is not None:
                 try:
@@ -128,7 +143,7 @@ class TokenBucket:
                             remaining -= used
                             state[:] = [state[0], tokens - used, now]
                         if remaining:
-                            self._condition.wait(min(0.1, remaining / rate))
+                            self._condition.wait(_pause(remaining / rate))
                         continue
                     except OSError:
                         self.path = None  # the file went away; keep the in-memory rate
@@ -142,7 +157,7 @@ class TokenBucket:
                 remaining -= used
                 self._tokens -= used
                 if remaining:
-                    self._condition.wait(min(0.1, remaining / rate))
+                    self._condition.wait(_pause(remaining / rate))
 
 
 limiter = TokenBucket()

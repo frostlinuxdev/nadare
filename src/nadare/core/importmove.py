@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import folderproof, libraries, pending, relink, relocate, removal
+from . import folderproof, libraries, pending, process, relink, relocate, removal
 from .events import Cancel
 
 log = logging.getLogger(__name__)
@@ -85,7 +85,8 @@ def _write_journal(
             {
                 "key": key, "source": str(source), "destination": str(destination),
                 # A copy to another disk leaves the original: the next start removes the copy
-                # only when it is still this very folder (#1400).
+                # only when it is still this very folder (#1400). Written before the first
+                # file is copied; the folder keeps its identity when it gets its final name.
                 **({"copy_id": copies[key]} if key in copies else {}),
                 **({"source_id": sources[key]} if key in sources else {}),
                 **({"token": move.tokens[key]} if key in move.tokens else {}),
@@ -177,6 +178,7 @@ def _recover_move(config, name: str, library: str | Path) -> ImportMove | None:
     trees: list[tuple[str, Path, Path]] = []
     done: list[str] = []
     copies: dict[str, list[int]] = {}
+    partials: dict[str, list[int]] = {}
     sources: dict[str, list[int]] = {}
     tokens: dict[str, str] = {}
     for item in raw_trees:
@@ -223,6 +225,8 @@ def _recover_move(config, name: str, library: str | Path) -> ImportMove | None:
                 copies[str(key)] = copy_id
         elif not source.is_dir():
             return None  # neither half is there: not a move this journal can finish
+        elif copy_id is not None:
+            partials[str(key)] = copy_id
         trees.append((str(key), source, destination))
     inside_text = journal.get("install_inside")
     inside = Path(inside_text) if isinstance(inside_text, str) and inside_text else None
@@ -237,6 +241,7 @@ def _recover_move(config, name: str, library: str | Path) -> ImportMove | None:
         copies=copies,
         sources=sources,
         tokens=tokens,
+        partials=partials,
     )
 
 
@@ -263,31 +268,8 @@ class ImportMove:
     sources: dict[str, list[int]] = field(default_factory=dict)
     #: Each tree's marker token (folderproof), written into the source before it moved.
     tokens: dict[str, str] = field(default_factory=dict)
-
-
-def movable(config, name: str) -> bool:
-    """Whether ``name`` is an import :func:`plan` could move (the library is checked later).
-
-    Add Game offers the move only then (#1372 phase 2c): a game Nadare recorded a folder for,
-    or an import whose prefix or game folder is missing, is never offered one.
-    """
-    profile = config.profiles.get(name)
-    if not isinstance(profile, dict):
-        return False
-    if relink.managed_home(profile) is not None or profile.get("owned_dirs"):
-        return False
-    prefix_text = str(profile.get("prefix") or "")
-    if not prefix_text:
-        return False
-    prefix = relink._absolute(prefix_text)
-    if not prefix.is_dir() or not relink._has_drive_c(prefix):
-        return False
-    install_text = str(profile.get("install_dir") or "")
-    if install_text:
-        install = relink._absolute(install_text)
-        if relink._under(install, prefix) is None and not install.is_dir():
-            return False
-    return True
+    #: Unfinished copies an earlier, killed run recorded: ``{key: [dev, ino]}`` (#2651).
+    partials: dict[str, list[int]] = field(default_factory=dict)
 
 
 def plan(config, name: str, library: str | Path) -> ImportMove:
@@ -392,6 +374,9 @@ def run(
     progress: Callable[[int, int], None] | None = None,
 ) -> list[relocate.Moved]:
     """Move every folder; on any failure put the ones already moved back, then re-raise."""
+    for key, source, destination in move.trees:
+        if key not in move.done:  # before the sources get new marks
+            _discard_partial(move, key, source, destination)
     move = _stamp_sources(move)
     try:
         _write_journal(move, move.copies, claim=True)
@@ -399,7 +384,7 @@ def run(
         raise relocate.RelocateError(
             f"Could not record the move before starting it: {exc}"
         ) from exc
-    done: list[tuple[Path, Path, relocate.Moved]] = []
+    done: list[tuple[Path, Path, relocate.Moved, list[int] | None]] = []
     results: list[relocate.Moved] = []
     copies: dict[str, list[int]] = {}
     try:
@@ -408,8 +393,21 @@ def run(
                 # A killed earlier run already finished this tree; finish the rest.
                 results.append(relocate.Moved(renamed=True, kept_old=None))
                 continue
-            result = relocate.move_tree(source, destination, cancel=cancel, progress=progress)
-            done.append((source, destination, result))
+
+            def record_partial(partial: Path, key: str = key) -> bool:
+                proof = (
+                    folderproof.stamp(partial, "import", move.tokens[key])
+                    if key in move.tokens else None
+                )
+                if proof is not None:
+                    copies[key] = [proof.dev, proof.ino]
+                    _write_journal(move, {**move.copies, **copies})
+                return False  # move_tree still removes it when the copy fails
+
+            result = relocate.move_tree(
+                source, destination, cancel=cancel, progress=progress, on_partial=record_partial
+            )
+            done.append((source, destination, result, move.sources.get(key)))
             results.append(result)
             if result.kept_old is not None:
                 identity = relocate._identity(destination)  # noqa: SLF001 - same package
@@ -418,8 +416,8 @@ def run(
                     _write_journal(move, {**move.copies, **copies})
     except BaseException:
         clean = True
-        for source, destination, result in reversed(done):
-            clean = _undo(source, destination, result) and clean
+        for source, destination, result, original in reversed(done):
+            clean = _undo(source, destination, result, original) and clean
         _remove_if_empty(move.home)
         if not move.done and clean:
             _clear_journal(move)  # everything was rolled back
@@ -431,13 +429,44 @@ def run(
     return results
 
 
-def _undo(source: Path, destination: Path, result: relocate.Moved) -> bool:
-    """Roll one tree back; ``False`` when part of a copy could not be removed."""
+def _discard_partial(move: ImportMove, key: str, source: Path, destination: Path) -> str:
+    """Remove the unfinished copy a killed run left beside ``destination``, when it is ours.
+
+    Only with the original still in place, as recorded. Returns ``"none"``, ``"removed"`` or
+    ``"kept"`` (#2651).
+    """
+    partial = destination.with_name(destination.name + relocate.PARTIAL_SUFFIX)
+    if not os.path.lexists(partial):
+        return "none"
+    token = move.tokens.get(key)
+    if token is None or not folderproof.matches(
+        source, "import", folderproof.record_of(move.sources.get(key), token)
+    ):
+        return "kept"
+    proof = folderproof.record_of(move.partials.get(key), token)
+    gone = (
+        relocate.discard_copy(partial, "import", proof)
+        if proof is not None
+        else relocate.discard_unstarted_partial(partial, "import", token)
+    )
+    return "removed" if gone else "kept"
+
+
+def _undo(
+    source: Path, destination: Path, result: relocate.Moved, original: list[int] | None
+) -> bool:
+    """Roll one tree back; ``False`` when a copy, or part of it, is still there.
+
+    A copy goes only while its original, ``original`` as ``[dev, ino]``, is still in place: with
+    the drive unplugged the copy may be all there is, and the journal has to remember it.
+    """
     if result.renamed:
         # Same disk: the user's only copy is at ``destination`` now; rename it back.
         os.rename(destination, source)
-    elif result.kept_old is not None and Path(result.kept_old).exists():
-        # A copy, with the original still in place: only Nadare's copy goes.
+    elif result.kept_old is not None:
+        identity = relocate._identity(source)  # noqa: SLF001 - same package
+        if identity is None or list(identity) != original:
+            return False
         outcome = removal._rmtree_safely(destination)
         return not outcome.leftovers and not outcome.mounts
     return True
@@ -510,15 +539,53 @@ def _already_recorded(profile: dict, journal: dict) -> bool:
     return True
 
 
+def _cannot_read_now(path: Path) -> bool:
+    """Whether reading the journal fails (a drive or permission problem that may pass), as
+    opposed to a journal that reads fine and is damaged."""
+    try:
+        path.read_bytes()
+    except OSError:
+        return True
+    return False
+
+
+def _set_aside(path: Path, journal: dict, why: str = "is for a game that is gone") -> str:
+    """Take a record nothing can use out of the way, and say what it was about.
+
+    Its game is gone or it is damaged, so no game can finish or undo that move any more, and in
+    place it would refuse every other game's move. The folders stay as they are, and so does
+    the record under another name: it is the only note of where they came from.
+    """
+    aside, number = path.with_name(f"{path.name}.gone"), 1
+    while os.path.lexists(aside):
+        number += 1
+        aside = path.with_name(f"{path.name}.gone-{number}")
+    trees = journal.get("trees")
+    left = [
+        text for tree in (trees if isinstance(trees, list) else []) if isinstance(tree, dict)
+        if isinstance(text := tree.get("destination"), str) and "\0" not in text
+        and os.path.lexists(text)
+    ]
+    where = f" It left {', '.join(left)}." if left else ""
+    try:
+        os.rename(path, aside)
+    except OSError as exc:
+        return (f"An interrupted move into a library {why}, and its record "
+                f"{path} could not be set aside ({exc}).{where}")
+    return (f"An interrupted move into a library {why}; its record is now "
+            f"{aside} and no folder was touched.{where}")
+
+
 def finish_interrupted(config) -> list[str]:
     """Settle an import-move a crash interrupted (#1372 phase 3); notes, the caller saves.
 
     Every tree in the library: the move finished and only the record was missing, so it is
     recorded (:func:`commit`). Otherwise each folder that was renamed into the library is
     renamed back to where the profile still points (never deleted), so the game is as it was
-    before the move. A journal :func:`_recover_move` does not accept (another game, a changed
-    profile, a path outside its game folder, damage), or a folder in the way, is left alone
-    and the journal kept for a later look or a retry from Settings.
+    before the move. A damaged journal, or one of a game that is gone, is set aside
+    (:func:`_set_aside`). A journal :func:`_recover_move` does not accept (a changed profile, a
+    path outside its game folder), or a folder in the way, is left alone and the
+    journal kept for a later look or a retry from Settings.
     """
     path = _journal_path(config)
     if not os.path.lexists(path):
@@ -526,10 +593,14 @@ def finish_interrupted(config) -> list[str]:
     kept = f"its record {path} was kept and nothing was moved."
     journal = _read_journal(config)
     if journal is None:
-        return [f"An interrupted move into a library could not be read; {kept}"]
+        if _cannot_read_now(path):
+            return [f"An interrupted move into a library could not be read; {kept}"]
+        return [_set_aside(path, {}, "has a damaged record")]
     name, library = journal.get("profile"), journal.get("library")
+    if isinstance(name, str) and process.operation_in_progress(name):
+        return []  # another Nadare is still moving it: nothing was interrupted
     if not isinstance(name, str) or name not in config.profiles:
-        return [f"An interrupted move into a library is for a game that is gone; {kept}"]
+        return [_set_aside(path, journal)]
     if not isinstance(library, str) or not library:
         return [f"{name}: an interrupted move into a library names no library; {kept}"]
     if _already_recorded(config.profiles[name], journal):
@@ -555,9 +626,19 @@ def finish_interrupted(config) -> list[str]:
         _record(config, name, move)
         return [f"{name}: finished its interrupted move into {move.home}"]
     back: list[tuple[Path, Path]] = []
-    copies: list[Path] = []
+    copies: list[tuple[Path, dict]] = []
+    unfinished = False
+    left = ""
     for key, source, destination in move.trees:
         if key not in move.done:
+            state = _discard_partial(move, key, source, destination)
+            unfinished = unfinished or state == "removed"
+            if state == "kept":
+                partial = destination.with_name(destination.name + relocate.PARTIAL_SUFFIX)
+                record = folderproof.record_of(move.partials.get(key), move.tokens.get(key))
+                if folderproof.matches(partial, "import", record):
+                    return [f"{name}: could not remove the unfinished copy {partial}; {kept}"]
+                left = f"; {partial} is not known to be its copy and was kept"
             continue
         if os.path.lexists(source):
             # Copied to another disk: the original is still there. Only a copy that is still
@@ -571,13 +652,16 @@ def finish_interrupted(config) -> list[str]:
                     (destination, move.copies.get(key)),
                 )
             ):
-                copies.append(destination)
+                copies.append((destination, folderproof.record_of(move.copies[key], token)))
                 continue
             return [f"{name}: {source} is in the way of putting the game back; {kept}"]
+        if key in move.copies:
+            # A copy is never renamed back: with its drive unplugged it would land on the empty
+            # mount point, hidden once the drive is there again.
+            return [f"{name}: the original {source} is not there (is its drive connected?); {kept}"]
         back.append((destination, source))
-    for destination in copies:
-        outcome = removal._rmtree_safely(destination)  # noqa: SLF001 - Nadare's own copy
-        if outcome.mounts or outcome.leftovers:
+    for destination, proof in copies:
+        if not relocate.discard_copy(destination, "import", proof):
             return [f"{name}: could not remove the unfinished copy {destination}; {kept}"]
     for destination, source in back:
         try:
@@ -586,12 +670,16 @@ def finish_interrupted(config) -> list[str]:
             return [f"{name}: could not put {destination} back ({exc}); {kept}"]
     _remove_if_empty(move.home)
     _clear_journal(move)
-    if not back and not copies:
-        return [f"{name}: an interrupted move into a library had not moved anything yet"]
-    if copies and not back:
-        return [f"{name}: removed the unfinished copy an interrupted move into a library made"]
-    return [f"{name}: put back the folders an interrupted move into a library had moved"
-            + (" and removed its unfinished copy" if copies else "")]
+    unfinished = unfinished or bool(copies)
+    if back:
+        note = "put back the folders an interrupted move into a library had moved" + (
+            " and removed its unfinished copy" if unfinished else ""
+        )
+    elif unfinished:
+        note = "removed the unfinished copy an interrupted move into a library made"
+    else:
+        note = "an interrupted move into a library had not moved anything yet"
+    return [f"{name}: {note}{left}"]
 
 
 def clear_journal(move: ImportMove) -> None:
@@ -650,5 +738,5 @@ def forget_if_recorded(config) -> bool:
 
 __all__ = [
     "ImportMove", "Unverified", "commit", "finish_interrupted", "forget_if_recorded",
-    "movable", "plan", "relink_plan", "run", "unfinished_record",
+    "plan", "relink_plan", "run", "unfinished_record",
 ]

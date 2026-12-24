@@ -474,6 +474,22 @@ def mapped_tools(text: str) -> set[str] | None:
     return {name for block in _blocks(mapping.items) if (name := _fields(block).get("name"))}
 
 
+def tool_games(text: str) -> dict[str, list[str]] | None:
+    """The app ids mapped to each tool (``"0"``: every game), ``None`` when that is unknown."""
+    try:
+        items, _close, _index = _parse(_tokenize(text))
+        mapping = _mapping_node(items)
+        if mapping is None:
+            return None if _steam_node(items) is None else {}
+    except Exception:  # noqa: BLE001 - an unreadable file is "unknown", never "unused"
+        return None
+    games: dict[str, list[str]] = {}
+    for block in _blocks(mapping.items):
+        if name := _fields(block).get("name"):
+            games.setdefault(name, []).append(block.key)
+    return games
+
+
 def tools_in_use(text: str) -> set[str]:
     """The tool names games are mapped to (empty when none can be read)."""
     return mapped_tools(text) or set()
@@ -889,7 +905,7 @@ def config_lock(path: Path, *, lock_dir: Path | None = None):
     file from stale reads. If the lock file cannot be made the edit goes ahead unlocked.
     """
     folder = Path(lock_dir) if lock_dir is not None else paths.state_dir()
-    name = hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()[:16]
+    name = hashlib.sha256(os.fsencode(Path(path).resolve())).hexdigest()[:16]
     fd = -1
     try:
         folder.mkdir(parents=True, exist_ok=True)

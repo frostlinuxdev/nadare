@@ -209,28 +209,6 @@ def test_vanishing_proc_entries_are_ignored(tmp_path):
     assert steamfix.running_blockers("5019180", tmp_path / "pfx", proc_root=tmp_path / "nope") == []
 
 
-def test_plan_fix_refuses_while_the_game_runs(tmp_path):
-    steamapps = _library(tmp_path / "lib")
-    proc = tmp_path / "proc"
-    _proc_pid(proc, 777, ["steam", "-applaunch", "5019180"])
-    with pytest.raises(BackendError) as info:
-        steamfix.plan_fix("5019180", steamapps_dirs=[steamapps], proc_root=proc)
-    assert "running" in info.value.message.lower()
-
-
-def test_plan_fix_refuses_unverified_row(tmp_path):
-    steamapps = _library(tmp_path / "lib", "3347400")
-    with pytest.raises(BackendError) as info:
-        steamfix.plan_fix("3347400", steamapps_dirs=[steamapps], proc_root=tmp_path / "proc")
-    assert "not verified" in info.value.message.lower()
-
-
-def test_plan_fix_refuses_unknown_app(tmp_path):
-    with pytest.raises(BackendError) as info:
-        steamfix.plan_fix("3887700", steamapps_dirs=[], proc_root=tmp_path / "proc")
-    assert "no known fix" in info.value.message.lower()
-
-
 # ---- backup ------------------------------------------------------------
 def test_prefix_size_counts_nested_files(tmp_path):
     prefix = tmp_path / "pfx"
@@ -271,105 +249,6 @@ def test_make_backup_copies_everything_and_refuses_to_overwrite(tmp_path):
 
 
 # ---- plan / run --------------------------------------------------------
-def _plan(tmp_path, *, proc_root: Path | None = None) -> steamfix.FixPlan:
-    steamapps = _library(tmp_path / "lib")
-    return steamfix.plan_fix(
-        "5019180",
-        steamapps_dirs=[steamapps],
-        proc_root=proc_root or tmp_path / "proc",
-    )
-
-
-def test_plan_fix_has_backup_then_install(tmp_path):
-    plan = _plan(tmp_path)
-    assert plan.complete is False
-    assert plan.backup.name == "5019180.bak-pre-webview2"
-    assert [s.action for s in plan.steps] == ["backup", "install"]
-    assert plan.steps[1].installer == steamfix.KEY_WEBVIEW2
-    assert plan.missing == (steamfix.KEY_WEBVIEW2,)
-
-
-def test_plan_fix_is_complete_when_prerequisite_is_present(tmp_path):
-    steamapps = _library(tmp_path / "lib")
-    prefix = steamapps / "compatdata" / "5019180" / "pfx"
-    web = prefix / "drive_c/Program Files (x86)/Microsoft/EdgeWebView/Application/1.0"
-    web.mkdir(parents=True)
-    (web / "msedgewebview2.exe").write_bytes(b"MZ")
-    _register_webview2(prefix, "1.0")
-    system32 = prefix / "drive_c/windows/system32"
-    system32.mkdir(parents=True)
-    (system32 / "vcruntime140.dll").write_bytes(b"MZ")
-    (system32 / "msvcp140.dll").write_bytes(b"MZ")
-
-    plan = steamfix.plan_fix(
-        "5019180", steamapps_dirs=[steamapps], proc_root=tmp_path / "proc"
-    )
-    assert plan.complete is True
-    assert plan.missing == ()
-    assert plan.steps == ()
-
-
-def test_run_fix_backs_up_then_installs(tmp_path):
-    plan = _plan(tmp_path)
-    calls: list[tuple[Path, str]] = []
-
-    def installer(prefix: Path, key: str) -> int:
-        calls.append((prefix, key))
-        return 0
-
-    result = steamfix.run_fix(plan, run_installer=installer)
-    assert result.ok is True
-    assert calls == [(plan.prefix, steamfix.KEY_WEBVIEW2)]
-    assert result.backups == (plan.backup,)
-    assert plan.backup.is_dir()
-    assert "Epic Seven" in result.line
-    assert "WebView2" in result.line
-
-
-def test_run_fix_stops_on_the_first_failure(tmp_path):
-    plan = _plan(tmp_path)
-    calls: list[str] = []
-
-    def installer(prefix: Path, key: str) -> int:
-        calls.append(key)
-        raise RuntimeError("installer exploded")
-
-    result = steamfix.run_fix(plan, run_installer=installer)
-    assert result.ok is False
-    assert result.failed == steamfix.KEY_WEBVIEW2
-    assert calls == [steamfix.KEY_WEBVIEW2]
-    assert "failed" in result.line.lower()
-    assert "installer exploded" in result.line
-
-
-def test_run_fix_treats_nonzero_exit_as_failure(tmp_path):
-    plan = _plan(tmp_path)
-    result = steamfix.run_fix(plan, run_installer=lambda prefix, key: 1)
-    assert result.ok is False
-    assert result.installed == ()
-    assert result.failed == steamfix.KEY_WEBVIEW2
-
-
-def test_run_fix_with_nothing_missing_does_not_back_up(tmp_path):
-    steamapps = _library(tmp_path / "lib")
-    prefix = steamapps / "compatdata" / "5019180" / "pfx"
-    web = prefix / "drive_c/Program Files (x86)/Microsoft/EdgeWebView/Application/1.0"
-    web.mkdir(parents=True)
-    (web / "msedgewebview2.exe").write_bytes(b"MZ")
-    _register_webview2(prefix, "1.0")
-    system32 = prefix / "drive_c/windows/system32"
-    system32.mkdir(parents=True)
-    (system32 / "vcruntime140.dll").write_bytes(b"MZ")
-    (system32 / "msvcp140.dll").write_bytes(b"MZ")
-    plan = steamfix.plan_fix(
-        "5019180", steamapps_dirs=[steamapps], proc_root=tmp_path / "proc"
-    )
-    result = steamfix.run_fix(plan, run_installer=lambda prefix, key: pytest.fail("ran"))
-    assert result.ok is True
-    assert result.backups == ()
-    assert not plan.backup.exists()
-
-
 def test_a_game_started_by_its_uri_blocks_the_fix(tmp_path):
     proc = tmp_path / "proc"
     _proc_pid(proc, 800, ["steam", "steam://rungameid/5019180"])

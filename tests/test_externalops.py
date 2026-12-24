@@ -147,7 +147,7 @@ def test_closing_cpdd_over_a_translated_game_is_not_an_error(backend, tmp_path):
     done = [e.message for e in backend.ctx.events if e.kind == "done"]
     assert done == [
         "CPDD closed without changes: the translation is still in place. "
-        "Press Launch in Nadare to play."
+        "Press Play in Nadare to play."
     ]
 
 
@@ -448,7 +448,7 @@ def test_closing_cpdd_over_a_partly_reverted_game_says_to_apply_again(
         _run(backend, tmp_path)
     assert str(info.value) == (
         "CPDD closed without changes, and a game update put some Japanese text back. "
-        "Open CPDD, apply your language again and close it, then press Launch."
+        "Open CPDD, apply your language again and close it, then press Play."
     )
     assert not [e for e in backend.ctx.events if e.kind == "done"]
     assert externalpatch.load_record(backend.root, TOOL.id) == first  # the record stays

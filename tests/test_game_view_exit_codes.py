@@ -67,7 +67,7 @@ def lines(view):
 
 def _finish_after(view, monkeypatch, operation: str, exit_code: int, seconds: float) -> None:
     now = [1_000_000.0]
-    monkeypatch.setattr(game_view_mod.time, "time", lambda: now[0])
+    monkeypatch.setattr(game_view_mod.time, "monotonic", lambda: now[0])
     view.set_busy(operation)
     now[0] += seconds
     view.finish(operation, exit_code)
@@ -128,7 +128,7 @@ def test_long_preparation_does_not_make_a_quick_crash_look_like_play(
     from nadare.core.events import Event
 
     now = [1_000_000.0]
-    monkeypatch.setattr(game_view_mod.time, "time", lambda: now[0])
+    monkeypatch.setattr(game_view_mod.time, "monotonic", lambda: now[0])
     view.set_busy("launch")
     now[0] += 600  # ten minutes of preparation
     view.append_event(Event("step", "Proton: launching game.exe"))
@@ -141,7 +141,7 @@ def test_a_real_session_after_the_launch_step_is_normal(view, monkeypatch, warni
     from nadare.core.events import Event
 
     now = [1_000_000.0]
-    monkeypatch.setattr(game_view_mod.time, "time", lambda: now[0])
+    monkeypatch.setattr(game_view_mod.time, "monotonic", lambda: now[0])
     view.set_busy("launch")
     now[0] += 600
     view.append_event(Event("step", "Proton: launching game.exe"))
@@ -169,7 +169,7 @@ def test_the_end_of_a_game_is_said_once_when_the_backend_already_said_it(
 ):
     """CZN reports "Game exited normally" itself; the page must not add a second line."""
     now = [1_000_000.0]
-    monkeypatch.setattr(game_view_mod.time, "time", lambda: now[0])
+    monkeypatch.setattr(game_view_mod.time, "monotonic", lambda: now[0])
     view.set_busy("launch")
     view.append_event(Event("done", "Game exited normally"))
     now[0] += 600
@@ -185,7 +185,7 @@ def test_a_backend_that_says_nothing_still_gets_the_line(view, monkeypatch, warn
 def test_a_setup_line_during_the_launch_does_not_hide_the_exit_line(view, monkeypatch, warnings):
     """A first launch can report "umu is ready" before the game runs."""
     now = [1_000_000.0]
-    monkeypatch.setattr(game_view_mod.time, "time", lambda: now[0])
+    monkeypatch.setattr(game_view_mod.time, "monotonic", lambda: now[0])
     view.set_busy("launch")
     view.append_event(Event("done", "umu is ready"))
     now[0] += 600
@@ -230,7 +230,7 @@ def test_an_exit_zero_just_before_the_grace_is_a_hand_off(view, monkeypatch, war
 def test_a_quick_exit_zero_while_stopping_is_not_a_hand_off(view, monkeypatch, lines):
     """STOP is the user ending the game, not a launcher handing it over."""
     now = [1_000_000.0]
-    monkeypatch.setattr(game_view_mod.time, "time", lambda: now[0])
+    monkeypatch.setattr(game_view_mod.time, "monotonic", lambda: now[0])
     view.set_busy("launch")
     now[0] += 2
     view._busy_op = "stop"
@@ -244,7 +244,7 @@ def test_no_hand_off_line_after_the_backend_said_the_game_ended(
 ):
     """A backend that already said how the game ended keeps its own line."""
     now = [1_000_000.0]
-    monkeypatch.setattr(game_view_mod.time, "time", lambda: now[0])
+    monkeypatch.setattr(game_view_mod.time, "monotonic", lambda: now[0])
     view.set_busy("launch")
     view.append_event(Event("done", said))
     now[0] += 2

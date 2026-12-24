@@ -209,7 +209,11 @@ def index_source() -> str:
     source = payload.get("url")
     if not isinstance(source, str):
         return ""
-    parts = urllib.parse.urlparse(source)
+    try:
+        parts = urllib.parse.urlparse(source)
+        parts.port  # noqa: B018 - raises for a port that is not a number
+    except ValueError:
+        return ""
     host = (parts.hostname or "").lower()
     if parts.scheme != "https" or not host.endswith(WEBVIEW2_HOST_SUFFIXES):
         return ""
@@ -371,6 +375,15 @@ def ensure(
     except OSError as e:
         raise BackendError(f"cannot access the WebView2 cache: {e}", EXIT_WEBVIEW2_FAILED) from e
     work_id = f"{os.getpid()}-{uuid.uuid4().hex}"
+    if cached:
+        # A saved installer from an older release is no longer in the accepted list: drop it
+        # and download the current one now, instead of failing this install (#2688).
+        try:
+            verify_fn(inst)
+        except BackendError as exc:
+            log.info("webview2: the saved installer is not accepted, downloading again: %s", exc)
+            _unlink_quietly(inst)
+            cached = False
     if not cached:
         emit(Event("step", "Downloading the Microsoft WebView2 Runtime (~215 MB)…"))
         tmp = inst.with_name(f"{inst.name}.{work_id}.part")
@@ -400,20 +413,6 @@ def ensure(
                 failure = BackendError(f"WebView2 download failed: {e}", EXIT_WEBVIEW2_FAILED)
         if failure is not None:
             raise failure
-    else:
-        # N3: a cached installer that no longer matches the pinned hash must
-        # be evicted here, or it would be re-verified as a throwaway copy on
-        # every attempt and wedge install() forever. Removing it makes the
-        # next attempt re-download a fresh copy.
-        try:
-            verify_fn(inst)
-        except BackendError as exc:
-            _unlink_quietly(inst)
-            raise BackendError(
-                f"{exc.message} (the cached copy was removed; retry the install "
-                "to download a fresh one)",
-                EXIT_WEBVIEW2_FAILED,
-            ) from None
     # FRESH-6: verify a private, read-only copy and run *that*, so the
     # verified bytes cannot be swapped between the hash check and the exec.
     run_path = cache_dir / f".webview2-run-{work_id}.exe"

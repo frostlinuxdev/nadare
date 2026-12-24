@@ -273,7 +273,7 @@ def test_success_says_to_play_from_nadare(backend, tmp_path):
     )
     done = [e.message for e in backend.ctx.events if e.kind == "done"]
     assert done == [
-        "Translated with CPDD. Press Launch in Nadare to start the game; "
+        "Translated with CPDD. Press Play in Nadare to start the game; "
         "CPDD does not need to be open."
     ]
 

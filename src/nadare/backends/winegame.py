@@ -598,13 +598,17 @@ class WineGameBackend(
         # half-built one the user pointed us at) is never deleted on failure.
         created = not prefix.exists()
         prefix.mkdir(parents=True, exist_ok=True)
+        # wineboot starts what the registry names. A game may have left one here and moved
+        # drive_c away, so only an empty prefix is set up outside the Sandbox (#2724).
+        used = any(prefix.iterdir())
         self.ctx.emit(Event("step", f"Creating the Wine prefix at {prefix}"))
-        argv, env = self._prefix_command(["wineboot", "-u"])
         try:
-            code = stream(
-                argv, env, on_line=self._on_line, cancel=self.ctx.cancel
-            )
-            self._wait_for_direct_proton(argv, env)
+            if used:
+                code = self._run_in_prefix(["wineboot", "-u"])
+            else:
+                argv, env = self._prefix_command(["wineboot", "-u"])
+                code = stream(argv, env, on_line=self._on_line, cancel=self.ctx.cancel)
+                self._wait_for_direct_proton(argv, env)
             if code != 0 or not (prefix / "drive_c").is_dir():
                 raise BackendError(
                     self._watch.explain(f"prefix creation failed (exit {code})")
@@ -820,16 +824,31 @@ class WineGameBackend(
 
     def login(self) -> None:
         raise BackendUnsupported(
-            "Arknights logs in inside the game; there is no separate login step"
+            f"{self.display_name} logs in inside the game; there is no separate login step"
         )
 
     #: ``verify(quick=True)`` compares sizes only (#1951).
     quick_check = True
 
+    def _never_installed(self, target: Path | None) -> bool:
+        """No game file and no trace of an install: nothing is damaged, it was never there."""
+        return (
+            (target is None or not target.is_file())
+            and not self._install_incomplete()
+            and self._read_version_file() is None
+            and not self.ctx.profile.get(storage.INSTALLED_PATHS_KEY)
+        )
+
     def verify(self, quick: bool = False) -> dict[str, Any]:
         """Check the install. ``quick`` compares file sizes only, never contents (#1951)."""
         direct = self.direct_mode()
         target = self.direct_target() if direct else self.find_launcher()
+        if direct and self._never_installed(target):
+            return {
+                "outcome": "not_installed",
+                "message": f"{self.display_name} is not installed yet",
+                "quick": quick,
+            }
         checks = {
             "prefix": (self.prefix() / "drive_c").is_dir(),
             "launcher": target is not None and target.is_file()
@@ -875,7 +894,7 @@ class WineGameBackend(
                 f"({names}); click INSTALL or UPDATE, or Repair files, to finish"
             )
         elif direct and checks.get("installation") is False:
-            message = "integrity check failed: installation incomplete — click INSTALL to finish"
+            message = "integrity check failed: installation incomplete — click RESUME to finish"
         else:
             message = "integrity check failed: " + ", ".join(failed)
         if not checks["prefix"]:

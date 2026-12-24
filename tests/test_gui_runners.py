@@ -439,37 +439,6 @@ def test_bulk_delete_disables_the_row_buttons(root, qapp, monkeypatch):
         dialog.deleteLater()
 
 
-def test_the_cleanup_worker_survives_failures_and_counts_only_real_deletions(
-    root, tmp_path, qapp, monkeypatch
-):
-    good = _make(root, "dwproton-11.0-13-x86_64")
-    bad = _make(root, "dwproton-11.0-12-x86_64")
-    window = _window(tmp_path)
-    real_remove = runners.remove
-
-    def flaky(path):
-        if Path(path) == bad:
-            raise OSError("permission denied")
-        return real_remove(path)
-
-    monkeypatch.setattr(runners, "remove", flaky)
-    results: list = []
-    window.runner_cleanup_done.connect(lambda *args: results.append(args))
-    try:
-        window._delete_stale([good, bad])
-        # The signal carries the result; the sidebar label is shared with background
-        # updates, so it is checked on its own below.
-        assert _wait(qapp, lambda: bool(results))
-        deleted, _freed, failed = results[0]
-        assert (deleted, failed) == (1, 1)
-        assert not good.exists() and bad.exists()
-        window._runner_cleanup_finished(deleted, 0, failed)
-        assert "Deleted 1 unused runner" in window.side_status.text()
-        assert "1 could not be deleted" in window.side_status.text()
-    finally:
-        window.close()
-
-
 def test_manage_runners_counts_an_unsaved_selection_as_in_use(root, tmp_path, qapp, monkeypatch):
     old = _make(root, "dwproton-11.0-13-x86_64")
     config = Config.load(tmp_path / "config.json")
@@ -577,3 +546,64 @@ def test_download_error_keeps_dialog_open(root, qapp, monkeypatch):
     assert _wait(qapp, lambda: "Checksum mismatch" in dlg.status.text())
     assert dlg.isVisible() and dlg.download.isEnabled() and not list(root.iterdir())
     dlg.close()
+
+
+# ---- in Nadare's own look (#2609) ----------------------------------------------
+@pytest.fixture
+def themed(restyle_safe):
+    from nadare.gui.theme import apply_theme
+
+    old_font, old_sheet = restyle_safe.font(), restyle_safe.styleSheet()
+    apply_theme(restyle_safe)
+    yield
+    restyle_safe.setFont(old_font)
+    restyle_safe.setStyleSheet(old_sheet)
+
+
+def test_a_build_tested_for_one_game_names_the_game(root, monkeypatch):
+    from nadare.core import gamerunner
+
+    build = _make(root, "dwproton-99.0-1-x86_64")
+    monkeypatch.setattr(gamerunner, "tested_kinds", lambda path: ["direct-wuwa"])
+    assert status_text(build) == "tested for Wuthering Waves"
+    monkeypatch.setattr(gamerunner, "tested_kinds", lambda path: ["direct-wuwa", "direct-hsr"])
+    assert status_text(build) == "tested for 2 games"
+
+
+def test_the_delete_buttons_are_whole(themed, qapp, root):
+    _make(root, "dwproton-11.0-13-x86_64")
+    dialog = ManageRunnersDialog({})
+    try:
+        dialog.show()
+        for _ in range(8):
+            qapp.processEvents()
+        table = dialog.table
+        button = table.cellWidget(0, 4)
+        assert button.width() >= button.sizeHint().width()
+        assert button.geometry().right() < table.viewport().width()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+def test_a_long_runner_name_does_not_widen_settings(themed, qapp, root, tmp_path):
+    long = _make(root, "dwproton-10.0-14-with-a-long-name-of-its-own-x86_64")
+    config = Config.load(tmp_path / "config.json")
+    config.add_profile("g", backend="direct-wuwa", title="G", runner=str(long))
+    page = SettingsPage()
+    try:
+        page.load(config, "g")
+        page.resize(800, 560)  # Nadare's smallest window without the rail
+        page.show()
+        page.show_advanced.setChecked(True)
+        for i in range(page.tabs.count()):
+            if page.tabs.widget(i).isAncestorOf(page.runner):
+                page.tabs.setCurrentIndex(i)
+        for _ in range(8):
+            qapp.processEvents()
+        area = page.tabs.currentWidget()
+        assert area.widget().width() <= area.viewport().width()
+        assert page.runner.toolTip() == page.runner.currentText()
+    finally:
+        page.close()
+        page.deleteLater()

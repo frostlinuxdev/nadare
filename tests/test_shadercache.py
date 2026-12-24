@@ -267,30 +267,6 @@ def test_remove_never_follows_cache_parent_links(tmp_path, component):
     assert any("shader cache" in warning for warning in result.warnings)
 
 
-def test_native_script_uses_owned_caches_before_profile_env(tmp_path, monkeypatch):
-    from nadare.backends import script
-
-    launch = tmp_path / "game.sh"
-    launch.write_text("exit 0\n")
-    ctx = make_context(tmp_path, "script", {"script": str(launch)})
-    backend = script.ScriptBackend(ctx)
-    monkeypatch.setattr(backend, "_script", lambda: launch)
-    captured, messages = [], []
-    monkeypatch.setattr(script, "stream", lambda argv, env, **kw: captured.append(env) or 0)
-    monkeypatch.setattr(backend, "info", messages.append)
-    assert backend.launch() == 0
-    root = paths.shader_cache_dir() / "games/test"
-    assert captured[-1]["MESA_SHADER_CACHE_DIR"] == str(root / "mesa")
-    assert captured[-1]["__GL_SHADER_DISK_CACHE_PATH"] == str(root / "nvidia")
-    assert captured[-1]["VKD3D_SHADER_CACHE_PATH"] == str(
-        paths.shader_cache_dir() / "games/test/vkd3d"
-    )
-    assert any(line.startswith("shader caches:") for line in messages)
-    ctx.profile["extra_env"] = {"MESA_SHADER_CACHE_DIR": "/custom/mesa"}
-    assert backend.launch() == 0
-    assert captured[-1]["MESA_SHADER_CACHE_DIR"] == "/custom/mesa"
-
-
 @pytest.mark.parametrize("name", ["..", "/", "../sibling", "a/b", "a\\b"])
 def test_unsafe_profile_ids_cannot_escape_owned_cache(cachemod, name):
     root = paths.shader_cache_dir()

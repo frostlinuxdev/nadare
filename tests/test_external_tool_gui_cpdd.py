@@ -82,14 +82,14 @@ def test_the_line_says_what_is_in_the_game_and_that_launch_stays_in_nadare(view)
     _pick(view, "cpdd-en:English")
     assert view.external_btn.text() == "Open CPDD…"
     assert view.external_status.text() == (
-        "✓ Translated with CPDD. Press Launch as usual: CPDD does not need to be open. "
+        "✓ Translated with CPDD. Press Play as usual: CPDD does not need to be open. "
         "Open it again after a game update or to change the language."
     )
 
     view.set_external((TOOL,), "partial")
     assert view.external_status.text() == (
         "A game update put some Japanese text back. Open CPDD, apply your language "
-        "again and close it, then press Launch."
+        "again and close it, then press Play."
     )
 
     view.set_external((TOOL,), "undone")

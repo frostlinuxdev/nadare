@@ -11,6 +11,7 @@ import logging
 
 from ...core import (
     download,
+    gamerunner,
     runners,
     steamdeck,
 )
@@ -57,6 +58,17 @@ class RunnerMixin:
             )
         return None
 
+    def _pin_args(self, family: str) -> dict:
+        """This game's own build of ``family`` for the runner calls; ``{}`` for most (#2609)."""
+        profile = {**self.ctx.profile, "backend": getattr(self, "kind", None)}
+        return gamerunner.pin_args(profile, family)
+
+    def _needs_newer_note(self) -> str:
+        """Log words when the player's chosen build is not what this game needs (#2609)."""
+        profile = {**self.ctx.profile, "backend": getattr(self, "kind", None)}
+        config = getattr(self.ctx, "config", None)
+        return gamerunner.needs_newer_note(profile, getattr(config, "data", None))
+
     def _steam_deck_mode(self) -> bool:
         """Steam Deck mode applies to this game (a Deck, the setting on, not a kept kind)."""
         config = getattr(getattr(self, "ctx", None), "config", None)
@@ -75,7 +87,8 @@ class RunnerMixin:
         if family is None:
             self._runner_setup_error = None
             return
-        already = runners.installed_pinned(family)
+        pin = self._pin_args(family)
+        already = runners.installed_pinned(family, **pin)
         if (
             already is not None
             and not runners.needs_full_check(already)
@@ -86,7 +99,7 @@ class RunnerMixin:
         if already is None:
             self.ctx.emit(Event("step", "Setting up the Proton runner (one-time download)"))
         try:
-            runners.ensure_pinned(family, emit=self.ctx.emit, cancel=self.ctx.cancel)
+            runners.ensure_pinned(family, emit=self.ctx.emit, cancel=self.ctx.cancel, **pin)
         except (runners.RunnerError, download.DownloadError, BackendError, OSError) as exc:
             self._runner_setup_error = exc
             if strict:
@@ -111,7 +124,7 @@ class RunnerMixin:
         rid = self.runner_id()
         family = self._wanted_family()
         if family is not None:
-            pinned = runners.installed_pinned(family)
+            pinned = runners.installed_pinned(family, **self._pin_args(family))
             return (str(pinned), "proton") if pinned is not None else (None, "wine")
         if not rid:
             return None, "wine"

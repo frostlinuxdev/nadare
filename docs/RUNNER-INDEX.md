@@ -12,7 +12,8 @@ public index so a new tested build appears without a release.
 Signed `runners.json` and `runners.json.asc` sit at the root of the index the app already
 reads for notices and catalog data (`core/hosting.py`, the public index by default). The
 AppImage and the Flatpak use the same base URL. The file is fetched at most once every six
-hours, in the background, by the existing runner prefetch.
+hours, in the background, by the existing runner prefetch: shortly after start-up, and again
+while Nadare stays open.
 
 ## Format
 
@@ -106,12 +107,84 @@ python scripts/make_runners_json.py dwproton-11.0-20 \
     --previous build/runners.json --rollback --output build/runners.json
 ```
 
-One publication changes one family; a body with several families is fine (and is what
-`--previous` keeps together).
+One publication changes one family or one game; a body with several families is fine (and is
+what `--previous` keeps together, per-game entries included).
+
+## A build for one game
+
+`runners` moves every game of a family. When one game needs another build, name it in the
+optional `games` part, by backend kind and then family:
+
+```json
+{
+  "epoch": 10,
+  "runners": { "dwproton": { "tag": "dwproton-11.0-20", "…": "…" } },
+  "games": {
+    "direct-wuwa": {
+      "dwproton": {
+        "tag": "dwproton-11.0-22",
+        "sha256": "…",
+        "size": 353132780,
+        "published_at": "2026-12-20T00:00:00Z",
+        "tested": { "yes": true, "date": "2026-12-20", "report": "https://example.org/…" },
+        "from_version": "4.0"
+      }
+    }
+  }
+}
+```
+
+An entry has the same fields as a family's, plus three optional ones:
+
+- **`from_version`**: use the entry from this installed game version on. When Nadare cannot read
+  the installed version, the entry does not apply, so leave the field out for such a game.
+- **`hold`**: without it the entry means "at least this build". Once the family's pin is as new,
+  the game follows that pin; keep the entry, because it still warns players who fixed the game to
+  an older runner. With `"hold": true` the game stays on exactly this build. This is the
+  only way to name a build older than the built-in pin, and it affects that game only.
+- **`needs_family`**: with `true`, Nadare tells players who run the game on another runner family
+  that it needs this one, before Play and in the game's settings, and offers to switch. A family
+  with an entry of its own for this game counts as good enough. Without the field, a player on
+  another family hears nothing. Write it with `--needs-family`.
+
+```sh
+# one game needs a newer build
+python scripts/make_runners_json.py dwproton-11.0-22 /path/to/dwproton-11.0-22-x86_64.tar.xz \
+    --game direct-wuwa --from-version 4.0 --test-report https://example.org/… \
+    --previous build/runners.json --output build/runners.json
+
+# the new recommended build breaks one game: keep that game where it was
+python scripts/make_runners_json.py dwproton-11.0-20 /path/to/dwproton-11.0-20-x86_64.tar.xz \
+    --game direct-wuwa --hold --test-report https://example.org/… \
+    --previous build/runners.json --output build/runners.json
+
+# back to the recommended build
+python scripts/make_runners_json.py --drop-game direct-wuwa \
+    --previous build/runners.json --output build/runners.json
+```
+
+How Nadare uses it:
+
+- The family is chosen first (a family id in the game's settings, Steam Deck mode, or a game's
+  own GE-Proton default). Only the entry for that family counts; an entry never switches family.
+  Give a game that can run on both one entry per family.
+- Only players who have the game download its build. Runner cleanup keeps it while they do.
+- A runner the player chose is never changed. When it is older than an entry without `hold`
+  asks for, Nadare says so before Play and offers to switch; playing anyway stays possible.
+- Play and `nadare launch` read a new file first when the last check is over six hours old. They
+  wait three seconds at most, then start on the saved recommendation; with update checks off they
+  do not check.
+- Generic Wine games (`wine`) share one kind, so they cannot have an entry.
+- Leaving an entry out at a higher epoch drops it. Moving an entry to an older tag needs
+  `previous_tag` (`--rollback`), as for a family. One tag must mean one archive in the whole file.
+- An entry for a game or family this version does not know is skipped; a malformed entry for a
+  known game rejects the whole file. An untested entry, or one with a newer `min_nadare`, counts
+  as absent.
+- Versions of Nadare without this feature ignore `games` and use the family pins.
 
 ## What Nadare accepts
 
-- **Built-in pin is the floor.** With no index, no network, a failed fetch, or a bad signature,
+- **Built-in pin is the floor** (except for a game with a signed `hold`). With no index, no network, a failed fetch, or a bad signature,
   Nadare keeps the pin compiled into the app. An old app keeps working exactly as before.
 - **Any other problem ignores the whole file.** A bad or missing signature, a malformed entry
   of a known family, or a duplicate field rejects the whole file (falling through to the next

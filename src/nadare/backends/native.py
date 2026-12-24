@@ -104,8 +104,7 @@ class OsuBackend(GamePidsMixin, GameBackend):
     download_size_hint = 192_000_000
 
     page_notice = (
-        "The official osu!(lazer) Linux build, installed from its own releases on GitHub. "
-        "The game updates itself when it closes; Nadare does not manage its version.",
+        "",
         "https://osu.ppy.sh/home/download",
         "Official download page",
     )

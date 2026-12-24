@@ -55,7 +55,6 @@ def test_expected_backends_are_covered() -> None:
         "stellasora-yostar",
         "wine",
         "steam",
-        "script",
     ):
         assert get(kind).options
 

@@ -96,8 +96,6 @@ def test_a_complete_scan(wuwa):
     backend, root, fetch, _ = wuwa
     scan = kuropatch.retired_scan(backend._load_manifest(), root, fetch)
     assert set(scan.names) == set(RETIRED) and scan.unreadable == () and scan.complete
-    # The old name keeps answering just the names.
-    assert set(kuropatch.retired_on_disk(backend._load_manifest(), root, fetch)) == set(RETIRED)
 
 
 # --------------------------------------------------------------- the automatic cleanup

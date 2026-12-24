@@ -144,8 +144,6 @@ def test_running_blockers_ignores_another_game_on_the_host(flatpak):
 def test_running_blockers_without_a_host_listing_refuses(flatpak):
     hits = steamfix.running_blockers("5019180", Path("/pfx"), run=_failing(rc=1))
     assert hits, "an unknown listing must never look like 'nothing is running'"
-    message = steamfix._blockers_message(hits)
-    assert "could not" in message.lower()
 
 
 # ---- starting Steam's commands ----------------------------------------------------------

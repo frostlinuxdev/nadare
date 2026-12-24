@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """#1621: the Library grid is split into Installed and Not installed.
 
-Before any status is known the grid stays one "LIBRARY" section, so cards do not all start under
+Before any status is known the grid stays one "All games" section, so cards do not all start under
 "Not installed" and jump. A running game counts as installed; an interrupted install does not.
 """
 
@@ -56,7 +56,7 @@ def _in(container, page):
 
 def test_one_library_section_until_a_status_is_known(page):
     page.refresh(_profiles())
-    assert page.grid_title.text() == "LIBRARY"
+    assert page.grid_title.text() == "All games"
     assert page.not_installed_section.isHidden()
     assert _in(page._container, page) == ["alpha", "middle", "zeta"]
 
@@ -67,7 +67,7 @@ def test_installed_and_not_installed_are_two_sections(page):
     page.set_state("alpha", Status("not_installed"))
     page.set_state("middle", Status("running", running=True))
 
-    assert page.grid_title.text() == "INSTALLED"
+    assert page.grid_title.text() == "Installed"
     assert _in(page._container, page) == ["middle", "zeta"]
     assert not page.not_installed_section.isHidden()
     assert _in(page._rest_container, page) == ["alpha"]
@@ -76,7 +76,7 @@ def test_installed_and_not_installed_are_two_sections(page):
     try:
         other.refresh(_profiles())
         other.set_state("alpha", Status("installed"))
-        assert other.grid_title.text() == "INSTALLED"
+        assert other.grid_title.text() == "Installed"
         assert _in(other._rest_container, other) == ["middle", "zeta"]
     finally:
         other.deleteLater()

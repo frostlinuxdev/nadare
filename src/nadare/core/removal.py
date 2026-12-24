@@ -34,6 +34,7 @@ from . import (
     paths,
     prefixmove,
     process,
+    relocate,
     runlock,
     runlog,
     shadercache,
@@ -376,7 +377,36 @@ def _unlink_or_note(entry: Path, failed: list[tuple[Path, OSError]]) -> None:
         failed.append((entry, exc))
 
 
-def _rmtree_safely(root: Path, keep: Iterable[Path] = ()) -> _RmTreeResult:
+def _unlink_first(
+    root: Path, wanted: Iterable[Path], keep: list[Path], mounts: _Mounts
+) -> None:
+    """Delete the ``wanted`` files before the rest of ``root``.
+
+    Only a file really inside ``root``, not in a ``keep`` tree and not on another drive. Best
+    effort: what stays here is handled, and reported, with the rest of the tree.
+    """
+    try:
+        top = root.resolve()
+    except OSError:
+        return
+    for path in wanted:
+        try:
+            folder = path.parent.resolve()
+            if not folder.is_relative_to(top):
+                continue
+            if any(folder == k or k in folder.parents for k in keep):
+                continue
+            above = [folder, *folder.parents]
+            if any(_is_mount(f, mounts) for f in above[: above.index(top)]):
+                continue
+            (folder / path.name).unlink()
+        except OSError:
+            continue
+
+
+def _rmtree_safely(
+    root: Path, keep: Iterable[Path] = (), first: Iterable[Path] = ()
+) -> _RmTreeResult:
     """Delete ``root`` but never descend into a mounted drive or a ``keep`` tree.
 
     Any folder that is a mount point, lives on another device than ``root``, or is
@@ -385,7 +415,7 @@ def _rmtree_safely(root: Path, keep: Iterable[Path] = ()) -> _RmTreeResult:
     the caller can report it. ``keep`` trees, and the folders leading to them, are
     left in place as before. A folder that could not be removed for any other
     reason is returned as a leftover with the original error. Mount points are
-    returned outermost first.
+    returned outermost first. ``first`` names files inside ``root`` to delete before the rest.
     """
     kept: list[Path] = []
     failed: list[tuple[Path, OSError]] = []
@@ -411,6 +441,7 @@ def _rmtree_safely(root: Path, keep: Iterable[Path] = ()) -> _RmTreeResult:
     mounts = _Mounts(root_dev, points)
     if _is_mount(root, mounts):
         return _RmTreeResult([root], failed)
+    _unlink_first(root, first, keep, mounts)
     if not keep and not _has_mount_below(root, mounts):
         shutil.rmtree(root)
         return _RmTreeResult(kept, failed)
@@ -442,15 +473,31 @@ def _is_mount_fd(fd: int, parent_fd: int, mounts: _Mounts) -> bool:
     return real in mounts.points
 
 
+def _unlock_fd(fd: int) -> None:
+    """Let the owner change an open folder; a refusal shows up as a leftover later."""
+    with contextlib.suppress(OSError):
+        mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        if mode & 0o700 != 0o700:
+            os.fchmod(fd, mode | 0o700)
+
+
 def _remove_fd_tree(
-    root: Path, root_fd: int, mounts: _Mounts, *, keep_move_marker: bool = False
+    root: Path,
+    root_fd: int,
+    mounts: _Mounts,
+    *,
+    keep_marker: str | None = None,
+    unlock: bool = False,
 ) -> tuple[list[Path], list[tuple[Path, OSError]]]:
     """Delete every entry below an open folder, opening each name afresh.
 
     Names are opened with ``O_NOFOLLOW`` relative to the folder that listed them, so a
     hostile process swapping a child for a link between the listing and the visit makes
     the entry a leftover instead of redirecting the deletion outside the tree.
+    ``unlock`` makes read-only folders writable first, for a copy Nadare made itself.
     """
+    if unlock:
+        _unlock_fd(root_fd)
     kept: list[Path] = []
     failed: list[tuple[Path, OSError]] = []
     pending: list[tuple[str, int, str | None, Path]] = [("scan", root_fd, None, root)]
@@ -467,13 +514,33 @@ def _remove_fd_tree(
                 if not _explained_rmdir_failure(path, [], kept, failed):
                     failed.append((path, exc))
             continue
+        if action == "open":
+            # Opened when its turn comes: one descriptor per level, not one per subfolder,
+            # or a folder with a thousand of them runs into the open-file limit.
+            assert name is not None
+            try:
+                child_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError as exc:
+                failed.append((path, exc))
+                continue
+            if _is_mount_fd(child_fd, fd, mounts):
+                kept.append(path)
+                os.close(child_fd)
+                continue
+            if unlock:
+                _unlock_fd(child_fd)
+            pending.append(("close", child_fd, None, path))
+            pending.append(("rmdir", fd, name, path))
+            pending.append(("scan", child_fd, None, path))
+            continue
         try:
-            entries = list(os.scandir(fd))
+            with os.scandir(fd) as listing:
+                entries = list(listing)
         except OSError as exc:
             failed.append((path, exc))
             continue
         for entry in entries:
-            if keep_move_marker and fd == root_fd and entry.name == folderproof.marker_name("move"):
+            if fd == root_fd and entry.name == keep_marker:
                 continue  # #2517 Recovery still needs this proof if any child survives.
             child = path / entry.name
             try:
@@ -487,20 +554,7 @@ def _remove_fd_tree(
                 except OSError as exc:
                     failed.append((child, exc))
                 continue
-            try:
-                child_fd = os.open(
-                    entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd
-                )
-            except OSError as exc:
-                failed.append((child, exc))
-                continue
-            if _is_mount_fd(child_fd, fd, mounts):
-                kept.append(child)
-                os.close(child_fd)
-                continue
-            pending.append(("close", child_fd, None, child))
-            pending.append(("rmdir", fd, entry.name, child))
-            pending.append(("scan", child_fd, None, child))
+            pending.append(("open", fd, entry.name, child))
     return kept, failed
 
 
@@ -517,8 +571,13 @@ class PinnedTree:
         """A stable path to the opened folder, safe to measure after a path swap."""
         return Path(f"/proc/self/fd/{self._fd}")
 
-    def delete(self, *, keep_move_marker: bool = False) -> _RmTreeResult:
-        """Delete the opened folder's contents and then the folder itself."""
+    def delete(self, *, keep_marker: str | None = None, unlock: bool = False) -> _RmTreeResult:
+        """Delete the opened folder's contents and then the folder itself.
+
+        ``keep_marker`` names the proof file that goes last, so a delete that stops halfway
+        leaves a folder the next start can still recognise. ``unlock`` also clears read-only
+        folders; only for a copy Nadare made, where the player set no such protection.
+        """
         points = _mountinfo_points()
         if points is None:
             return _RmTreeResult(
@@ -537,13 +596,14 @@ class PinnedTree:
         if _is_mount_fd(self._fd, self._parent_fd, mounts):
             return _RmTreeResult([self.root], [])
         kept, failed = _remove_fd_tree(
-            self.root, self._fd, mounts, keep_move_marker=keep_move_marker
+            self.root, self._fd, mounts, keep_marker=keep_marker, unlock=unlock
         )
-        if keep_move_marker and (kept or failed):
+        if keep_marker is not None and (kept or failed):
             return _RmTreeResult(kept, failed)
         try:
-            if keep_move_marker:
-                os.unlink(folderproof.marker_name("move"), dir_fd=self._fd)
+            if keep_marker is not None:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(keep_marker, dir_fd=self._fd)
             os.rmdir(self.root.name, dir_fd=self._parent_fd)
         except OSError as exc:
             if not _explained_rmdir_failure(self.root, [], kept, failed):
@@ -665,6 +725,32 @@ def _same_tree_path(a: Path, b: Path) -> bool:
         left = Path(os.path.abspath(os.path.expanduser(str(a))))
         right = Path(os.path.abspath(os.path.expanduser(str(b))))
         return os.path.normpath(str(left)) == os.path.normpath(str(right))
+
+
+def end_pending(config, name: str) -> None:
+    """The game was installed again: drop the record of an Uninstall that was cut off.
+
+    A folder the game no longer uses stays recorded, because it may still be on disk. Settings
+    that cannot be saved do not fail the install.
+    """
+    with config.locked():
+        profile = config.profiles.get(name)
+        record = profile.get(_PENDING_REMOVAL) if isinstance(profile, dict) else None
+        if not record:
+            return
+        left = {}
+        for key, value in record.items() if isinstance(record, dict) else ():
+            current = _configured_tree_path(profile, key, name)
+            if isinstance(value, str) and value and (
+                current is None or not _same_tree_path(current, Path(value))
+            ):
+                left[key] = value
+        if left:
+            profile[_PENDING_REMOVAL] = left
+        else:
+            profile.pop(_PENDING_REMOVAL, None)
+        with contextlib.suppress(OSError):
+            config.save()
 
 
 def _pending_removed_path(profile, key: str, name: str) -> Path | None:
@@ -1057,30 +1143,47 @@ def _wrapper_folders(
     return [str(home)]
 
 
-def record_pending(config, name: str, delete_trees: Iterable[str]) -> None:
+def record_pending(config, name: str, delete_trees: Iterable[str]) -> object:
     """Note in ``name``'s profile which folders an Uninstall is about to delete.
 
     Saved before the first delete, it lets a later start say the Uninstall did not finish and
     lets the next Uninstall treat a folder already gone as done. The GUI calls this before its
     worker starts (the worker cannot save); the CLI path calls it in :func:`remove_game`
     (audit 11-30, #2010). The caller saves.
+
+    A folder an earlier, cut-off Uninstall already deleted stays in the record, or a later attempt
+    would take it for a missing one. Returns the earlier record for :func:`clear_pending`.
     """
     profile = config.profiles[name]
+    earlier = profile.get(_PENDING_REMOVAL)
     requested = list(dict.fromkeys(delete_trees))
     by_key = {t.key: t for t in removable_trees(config, name)} if requested else {}
     pending = {
+        key: str(gone)
+        for key in _TREE_KEYS
+        if (gone := _pending_removed_path(profile, key, name)) and not os.path.lexists(gone)
+    }
+    pending |= {
         key: str(by_key[key].path) for key in requested if key in by_key and by_key[key].safe
     }
     if pending:
         profile[_PENDING_REMOVAL] = pending
     else:
         profile.pop(_PENDING_REMOVAL, None)
+    return earlier
 
 
-def clear_pending(config, name: str) -> None:
-    """Forget the record of :func:`record_pending` (an Uninstall refused before any delete)."""
+def clear_pending(config, name: str, earlier: object = None) -> None:
+    """Undo :func:`record_pending` (an Uninstall refused before any delete).
+
+    ``earlier`` is what it returned: the record of an Uninstall cut off before this one.
+    """
     profile = config.profiles.get(name)
-    if isinstance(profile, dict):
+    if not isinstance(profile, dict):
+        return
+    if earlier:
+        profile[_PENDING_REMOVAL] = earlier
+    else:
         profile.pop(_PENDING_REMOVAL, None)
 
 
@@ -1237,6 +1340,18 @@ def _retired_running_problem(profile: dict, name: str) -> str | None:
     return None
 
 
+def _game_programs(config, name: str) -> list[Path]:
+    """The file whose presence makes ``name`` count as installed; empty when it cannot be told.
+
+    Deleted first, so an Uninstall that is cut off never leaves half a game with a Play button.
+    """
+    try:
+        program = backends.create(name, config).program_file()
+    except Exception:  # noqa: BLE001 - only the order of the deletion depends on this
+        return []
+    return [program] if program is not None else []
+
+
 def _goes_with_prefix(config, name: str, trees: list[RemovableTree]) -> bool:
     """Whether the game has no folder of its own on record and sits in a prefix in ``trees``."""
     if _setting(config.profiles.get(name, {}), "install_dir"):
@@ -1318,13 +1433,13 @@ def _remove_locked(
     # 2. Before dropping the profile, prove the config can be persisted. Otherwise a
     # read-only config directory would leave the files gone but the profile on
     # disk. A no-op save is the cheapest such preflight.
+    earlier = None
     if drop_profile and save and not keep_profile:
-        profile = config.profiles[name]
-        record_pending(config, name, requested)
+        earlier = record_pending(config, name, requested)
         try:
             config.save()  # also records the pending deletion before the first one starts
         except OSError as exc:
-            profile.pop(_PENDING_REMOVAL, None)
+            clear_pending(config, name, earlier)
             result.warnings.append(f"could not save config: {exc}")
             result.profile_kept = True
             result.refused = True
@@ -1341,7 +1456,7 @@ def _remove_locked(
         if drop_profile and save and not keep_profile:
             # Nothing was deleted: drop the record step 2 saved, or every view would say
             # the uninstall did not finish (#2322). Best effort; the refusal stands.
-            clear_pending(config, name)
+            clear_pending(config, name, earlier)
             try:
                 config.save()
             except OSError as exc:
@@ -1360,6 +1475,7 @@ def _remove_locked(
     if chosen_keys & {"prefix", "wineprefix"}:
         chosen_keys |= {"prefix", "wineprefix"}  # two names for the same tree
     unticked = [t.path for t in all_trees if t.key not in chosen_keys]
+    programs = _game_programs(config, name) if trees else []
     # Outermost first; a tree already gone with its parent is not an error.
     for tree in sorted(trees, key=lambda t: len(t.path.parts)):
         if any(d == tree.path or d in tree.path.parents for d in done):
@@ -1377,7 +1493,7 @@ def _remove_locked(
                 continue
         touched = True
         try:
-            outcome = _rmtree_safely(tree.path, keep=inner_keep)
+            outcome = _rmtree_safely(tree.path, keep=inner_keep, first=programs)
             for mount in outcome.mounts:
                 result.warnings.append(f"{mount} is a separate mounted drive, left alone")
             if outcome.mounts:
@@ -1419,6 +1535,14 @@ def _remove_locked(
                 continue
             result.trees_removed.append(tree.path)
             done.append(tree.path)
+
+    # The record of an old copy goes with the profile, so name the copy while it is known.
+    if not keep_profile:
+        for old in relocate.originals_left(config.profiles.get(name, {})):
+            result.warnings.append(
+                f"an older copy of this game from before a move is still at {old}; "
+                "delete it yourself if you do not need it"
+            )
 
     # 5. Desktop/menu shortcuts owned by this profile, the saved login and the
     # profile data folder. When the profile is kept because a tree was skipped or

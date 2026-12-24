@@ -56,6 +56,8 @@ def _checksum(kind: str, data: bytes) -> bytes:
         return (zlib.adler32(data) & 0xFFFFFFFF).to_bytes(4, "little")
     if kind == "md5":
         return hashlib.md5(data).digest()  # noqa: S324
+    if kind == "fadler64":  # the publisher's type: Nadare reads it but does not compute it
+        return b"\0" * 8
     raise ValueError(kind)
 
 

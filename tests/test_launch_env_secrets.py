@@ -1,17 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""#811: script and Steam launches do not hand credential-looking variables to what they start.
+"""#811: a Steam launch does not hand credential-looking variables to what it starts.
 
-Wine/Proton games already went through ``process.sanitize_game_env``; a script game and a Steam
-client that Nadare starts got Nadare's whole environment (``AWS_*``, ``*_TOKEN`` ...).
+Wine/Proton games already went through ``process.sanitize_game_env``; a Steam client
+that Nadare starts got Nadare's whole environment (``AWS_*``, ``*_TOKEN`` ...).
 """
 
 from __future__ import annotations
 
 from _backend_helpers import make_context, write_exe
 
-from nadare.backends import script as script_mod
 from nadare.backends import steam as steam_mod
-from nadare.backends.script import ScriptBackend
 from nadare.backends.steam import SteamBackend
 
 
@@ -24,23 +22,6 @@ def _capture(monkeypatch, module):
 
     monkeypatch.setattr(module, "stream", fake_stream)
     return seen
-
-
-def test_a_script_launch_drops_secrets_but_keeps_what_the_profile_sets(tmp_path, monkeypatch):
-    write_exe(tmp_path / "run.sh", "#!/bin/sh\necho hi\n")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws")
-    monkeypatch.setenv("GITHUB_TOKEN", "gh")
-    monkeypatch.setenv("PATH", "/home/u/.pyenv/shims:/usr/bin:/bin")
-    seen = _capture(monkeypatch, script_mod)
-    ctx = make_context(tmp_path, "script", {
-        "launch_exe": "run.sh", "install_dir": str(tmp_path),
-        "extra_env": {"MY_GAME_TOKEN": "mine", "DXVK_HUD": "1"},
-    })
-    ScriptBackend(ctx).launch()
-    env = seen["env"]
-    assert "AWS_SECRET_ACCESS_KEY" not in env and "GITHUB_TOKEN" not in env
-    assert env["MY_GAME_TOKEN"] == "mine" and env["DXVK_HUD"] == "1"  # the user's own choice
-    assert env["PATH"].startswith("/home/u/.pyenv/shims")  # a user script may need its shims
 
 
 def test_a_steam_launch_drops_secrets(tmp_path, monkeypatch):

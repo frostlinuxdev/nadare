@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from nadare.core import folderproof, gamefolders, importmove, libraries, location, paths, relink
+from nadare.core import folderproof, gamefolders, libraries, location, paths, relink
 from nadare.core.config import Config
 
 
@@ -438,10 +438,8 @@ def test_location_gamefolders_and_downgrade_safety(tmp_path, monkeypatch):
     # Simulate an older Nadare build (no knowledge of storage_layout):
     # - _legacy_game_folder sees 2 owned_dirs -> returns None (never guesses one half).
     # - relink.managed_home returns None (never moves one half thinking it's whole).
-    # - importmove.movable returns False (never treats it as an import).
     assert location._legacy_game_folder(profile, "silverpalace") is None
     assert relink.managed_home(profile) is None
-    assert importmove.movable(cfg, "silverpalace") is False
 
 
 def test_damaged_proof_cannot_be_restamped_as_a_fresh_install(tmp_path, monkeypatch):

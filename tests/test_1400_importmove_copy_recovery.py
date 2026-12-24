@@ -145,14 +145,10 @@ def test_a_copy_that_cannot_be_fully_removed_keeps_the_journal(tmp_path, monkeyp
     move, _ = _killed_after_first_copy(cfg, library, monkeypatch)
     from nadare.core import removal
 
-    real = removal._rmtree_safely
+    def partly(tree, **_kwargs):
+        return removal._RmTreeResult([], [(tree.root / "stuck", OSError("busy"))])
 
-    def partly(path):
-        outcome = real(path)
-        outcome.leftovers.append((path / "stuck", OSError("busy")))
-        return outcome
-
-    monkeypatch.setattr(removal, "_rmtree_safely", partly)
+    monkeypatch.setattr(removal.PinnedTree, "delete", partly)
     notes = importmove.finish_interrupted(Config.load(cfg.path))
     assert move.journal.exists() and install.is_dir()
     assert notes and "could not remove" in notes[0]

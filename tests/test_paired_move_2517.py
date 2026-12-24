@@ -961,7 +961,7 @@ def test_restart_cleanup_requires_the_committed_copy(tmp_path, monkeypatch, swap
     assert relocate.pending_originals(restarted) == expected
     jobs = []
     monkeypatch.setattr(move_ui, "_tell_kept", lambda *_: None)
-    monkeypatch.setattr(move_ui.QThreadPool.globalInstance(), "start", jobs.append)
+    monkeypatch.setattr(move_ui.QThreadPool, "start", lambda _pool, job: jobs.append(job))
     if swap == "legacy":
         # #2517 Older pending records lack a destination proof.
         profile = restarted.profiles["silverpalace"]
@@ -1131,3 +1131,65 @@ def test_pending_cleanup_cannot_mark_a_substitute_original(tmp_path, monkeypatch
     assert prefix in result.kept_originals
     assert (original / "system.reg").is_file()
     assert not relocate.pending_originals(Config.load(cfg.path))
+
+
+def _killed_before_partial_proof(tmp_path, monkeypatch, fill):
+    """A Move stopped after its partial folder was made, before the journal recorded it."""
+    from nadare.core import pairedmove
+
+    cfg, _home, _install, prefix = _make_existing_game(tmp_path, monkeypatch)
+    lib = tmp_path / "linux_lib"
+    lib.mkdir()
+    move = pairedmove.plan(cfg, "silverpalace", prefix_library=lib, keep_install_in_place=True)
+    journal = pairedmove.begin_journal(cfg, move)
+    journal["phase"] = "moving"
+    pairedmove._save_journal(cfg, move.name, journal)
+    partial = move.prefix_path.with_name(move.prefix_path.name + relocate.PARTIAL_SUFFIX)
+    partial.mkdir(parents=True)
+    fill(partial, journal["steps"][0]["source_proof"]["token"])
+    return pairedmove, cfg, lib, prefix, partial
+
+
+@pytest.mark.parametrize("stopped", ["empty", "marker half written", "marker written"])
+def test_move_killed_before_its_partial_is_recorded_can_be_retried(tmp_path, monkeypatch, stopped):
+    def fill(partial, token):
+        if stopped == "marker half written":
+            (partial / ".nadare-proof-move.0123abcd.tmp").write_bytes(b"")
+        elif stopped == "marker written":
+            (partial / ".nadare-proof-move").write_text(token + "\n", encoding="ascii")
+
+    pairedmove, cfg, lib, prefix, partial = _killed_before_partial_proof(
+        tmp_path, monkeypatch, fill
+    )
+    after = Config.load(cfg.path)
+    assert pairedmove.finish_interrupted(after)
+
+    assert not partial.exists()
+    assert (prefix / "system.reg").is_file()
+    after = Config.load(cfg.path)
+    assert pairedmove.JOURNAL_KEY not in after.profiles["silverpalace"]
+    again = pairedmove.plan(after, "silverpalace", prefix_library=lib, keep_install_in_place=True)
+    assert pairedmove.execute(after, again).committed is True
+
+
+@pytest.mark.parametrize("extra", ["file", "folder", "other token", "link"])
+def test_unrecorded_partial_with_anything_else_in_it_is_kept(tmp_path, monkeypatch, extra):
+    def fill(partial, token):
+        marker = partial / ".nadare-proof-move"
+        marker.write_text(("0" * 32 if extra == "other token" else token) + "\n", encoding="ascii")
+        if extra == "file":
+            (partial / "save.dat").write_bytes(b"keep")
+        elif extra == "folder":
+            (partial / "Saved").mkdir()
+        elif extra == "link":
+            (partial / "Saved").symlink_to(tmp_path)
+
+    pairedmove, cfg, _lib, prefix, partial = _killed_before_partial_proof(
+        tmp_path, monkeypatch, fill
+    )
+    before = sorted(os.listdir(partial))
+    pairedmove.finish_interrupted(Config.load(cfg.path))
+
+    assert sorted(os.listdir(partial)) == before
+    assert (prefix / "system.reg").is_file()
+    assert pairedmove.JOURNAL_KEY in Config.load(cfg.path).profiles["silverpalace"]

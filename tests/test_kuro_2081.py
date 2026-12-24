@@ -54,14 +54,6 @@ def test_pgr_fallback_constant_is_the_7_0_0_size():
     # 7.0.0 on Kuro's bundle index: 73,039,152,231 bytes (#2378).
     assert direct_games.PGR_BYTES == int(73.04 * GB)
     assert direct.PgrBackend.install_size_hint == direct_games.PGR_BYTES
-    notice_text, _, _ = direct.PgrBackend.page_notice
-    assert diskspace.human_size(direct_games.PGR_BYTES) in notice_text
-
-
-def test_pgr_notice_does_not_describe_the_cdn_token():
-    notice_text, _, _ = direct.PgrBackend.page_notice
-    assert "token" not in notice_text.lower()
-    assert "official launcher" not in notice_text.lower()
 
 
 def test_pgr_size_hint_reads_live_config_size_without_fetching_index_file():

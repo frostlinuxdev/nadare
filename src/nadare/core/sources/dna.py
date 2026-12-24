@@ -16,7 +16,7 @@ import json
 import re
 from typing import Any
 
-from .. import directdl
+from .. import directdl, hdiffsf
 from . import Fetch, default_fetch
 
 #: Newest first; the launcher benchmarks these and picks one. Each serves the same tree.
@@ -33,6 +33,8 @@ GAME_EXE = "EM/Binaries/Win64/EM-Win64-Shipping.exe"
 _BUILD = re.compile(r"^[0-9]{1,9}$")
 _VERSION_BUILD = re.compile(r"\(([0-9]{1,9})\)\s*$")
 _NUMBER = re.compile(r"^[0-9]{1,4}(\.[0-9]{1,4}){1,3}$")
+#: Read this much of a patch for its file list (the 1.8 one takes under 5 KiB).
+_HEAD_BYTES = 256 * 1024
 _MD5 = re.compile(r"^[0-9a-fA-F]{32}$")
 
 
@@ -82,6 +84,19 @@ def _read_diff(
     return source, installed
 
 
+def _read_delta(get: Fetch, url: str) -> directdl.DirDelta | None:
+    """What the patch writes, from the file list at its start (#2888).
+
+    Only the free-space figure depends on it, so a list that cannot be read is no error: the
+    update then asks for room for the whole client, as it did before.
+    """
+    try:
+        head = get(url, {"Range": f"bytes=0-{_HEAD_BYTES - 1}"})
+        return hdiffsf.dir_delta(head)
+    except (directdl.DirectError, hdiffsf.HDiffError):
+        return None
+
+
 def _plan(get: Fetch, cdn: str, installed_build: str | None = None) -> directdl.Plan:
     manifest = _json(get(cdn + PACKAGES + "VersionManifest.json", None), "version manifest")
     build = manifest.get("latest_version")
@@ -113,6 +128,7 @@ def _plan(get: Fetch, cdn: str, installed_build: str | None = None) -> directdl.
                 unwrap=("hdiff-delta",),
                 slot="client",
                 installed_size=installed,
+                delta=_read_delta(get, source.url),
             )
             return directdl.Plan(
                 game_tag="dna",

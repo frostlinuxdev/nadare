@@ -86,12 +86,12 @@ def test_turning_the_setting_off_brings_the_games_back(qapp):
     assert "beta" in side.profiles()
 
 
-def test_the_header_hides_when_nothing_is_left(qapp):
+def test_no_divider_shows_when_nothing_is_left(qapp):
     side = SidebarGames()
     side.set_hide_uninstalled(True)
     side.set_profiles(_profiles("only"))
     side.set_status("only", Status("not_installed"))
-    assert side.profiles() == [] and side.header.isHidden()
+    assert side.profiles() == [] and side.divider.isHidden()
 
 
 # ----------------------------------------------------------------- settings page

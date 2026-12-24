@@ -83,6 +83,12 @@ class ElidedLabel(QLabel):
         super().resizeEvent(event)
         self._reflow()
 
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().changeEvent(event)
+        # Another text size changes where the lines break, often without a resize.
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._reflow()
+
     def _reflow(self) -> None:
         width = self.width()
         text = self._full_text
@@ -185,7 +191,9 @@ class OneLineLabel(QLabel):
         if shown != QLabel.text(self):
             QLabel.setText(self, shown)
         # The whole text stays readable on hover, but only when it does not fit.
-        self.setToolTip(self._full_text if shown != self._full_text else "")
+        # Titles come from outside: text that looks like markup is shown as it is.
+        tip = self._full_text if shown != self._full_text else ""
+        self.setToolTip(Qt.convertFromPlainText(tip) if Qt.mightBeRichText(tip) else tip)
 
 
 class _ThumbnailLabel(QLabel):
@@ -236,9 +244,11 @@ class NewsCard(QFrame):
         parent: QWidget | None = None,
         loader: ImageLoader | None = None,
         fallback: list[str] | None = None,
+        compact: bool = False,
     ) -> None:
         super().__init__(parent)
-        self.setObjectName("NewsCard")
+        name = "NewsTile" if compact else "NewsCard"
+        self.setObjectName(name)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self._url = str(item.get("url") or "")
@@ -254,11 +264,12 @@ class NewsCard(QFrame):
         self.setToolTip(tip)
         if self._url:
             _make_keyboard_link(
-                self, "QFrame#NewsCard", self._title or "Open the article in your browser"
+                self, f"QFrame#{name}", self._title or "Open the article in your browser"
             )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
+        margin = 2 if compact else 10  # room for the focus ring
+        layout.setContentsMargins(margin, margin, margin, margin)
         layout.setSpacing(8)
 
         self.thumb = _ThumbnailLabel(self)
@@ -276,8 +287,10 @@ class NewsCard(QFrame):
         layout.addWidget(self.thumb)
 
         self.title_label = ElidedLabel(str(item.get("title") or ""), max_lines=2)
-        self.title_label.setObjectName("NewsTitle")
+        self.title_label.setObjectName("NewsTileTitle" if compact else "NewsTitle")
         layout.addWidget(self.title_label)
+        if compact:
+            return
 
         meta = QHBoxLayout()
         meta.setSpacing(8)
@@ -359,6 +372,8 @@ class _QrPanel(QFrame):
     """
 
     QR_SIZE = 320
+    #: The smallest code a phone still reads without trouble.
+    QR_MIN = 200
     cancel_clicked = pyqtSignal()
     remember_clicked = pyqtSignal(bool)
 
@@ -366,6 +381,9 @@ class _QrPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("StatsBar")
         self.setAutoFillBackground(True)
+        self._code = QPixmap()
+        # A smaller code must not make the card narrower: its text would need more lines.
+        self.setMinimumWidth(self.QR_SIZE + 8 + 2 * 28)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 24, 28, 20)
         layout.setSpacing(12)
@@ -404,12 +422,28 @@ class _QrPanel(QFrame):
         layout.addWidget(self.cancel_button, 0, Qt.AlignmentFlag.AlignCenter)
         self.hide()
 
+    def show_code(self, code: QPixmap) -> None:
+        self._code = code
+        self.label.setPixmap(code)
+
+    def _size_code(self, side: int) -> None:
+        self.label.setMinimumSize(side + 8, side + 8)
+        shown = self.label.pixmap()
+        if not shown.isNull() and not self._code.isNull() and shown.width() != side:
+            self.label.setPixmap(
+                self._code.scaledToWidth(side, Qt.TransformationMode.SmoothTransformation)
+            )
+        self.adjustSize()
+
     def reposition(self) -> None:
         """Centre over the parent page, kept inside its bounds."""
         parent = self.parentWidget()
         if parent is None:
             return
-        self.adjustSize()
+        self._size_code(self.QR_SIZE)
+        over = self.height() - parent.height()
+        if over > 0 and not self.label.isHidden():
+            self._size_code(max(self.QR_MIN, self.QR_SIZE - over))
         x = max(0, (parent.width() - self.width()) // 2)
         y = max(0, (parent.height() - self.height()) // 2)
         self.move(x, y)

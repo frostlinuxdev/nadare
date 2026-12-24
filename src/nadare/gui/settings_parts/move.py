@@ -24,6 +24,7 @@ from ...core import (
     fstype,
     gamefacts,
     importmove,
+    inhibit,
     inuse,
     location,
     movelog,
@@ -72,17 +73,25 @@ def _forget_move(config: Config, name: str) -> None:
         pass  # the next start finds both folders as they are and forgets it
 
 
-def _forget_pending(config: Config, name: str, old: Path) -> None:
-    """Drop a finished (or refused) original from the profile's record and save."""
+def _forget_pending(
+    config: Config, name: str, old: Path, new: Path, *, removed: bool = False
+) -> bool:
+    """Drop a finished (or refused) original from the profile's record and save.
+
+    ``False`` when it stays: a drive went away meanwhile, so a later start goes on with it.
+    """
+    if not removed and relocate_core.drive_away(old, new):
+        return False
     profile = config.profiles.get(name)
     if not isinstance(profile, dict):
-        return
+        return True
     try:
         with config.locked():
             if relocate_core.forget_pending_original(profile, old):
                 config.save()
     except OSError:
         pass  # the next start prunes it once the original is gone
+    return True
 
 
 def remove_original_quietly(
@@ -91,8 +100,9 @@ def remove_original_quietly(
     """:func:`relocate.remove_original` in the background, with no page to report to.
 
     Used when the Settings page closed mid-move (review A5) and at start for originals a
-    crash left behind (round 2, C4); the record goes either way, so a refused one is not
-    re-checked on every start. ``recheck`` (at start) compares the contents again (#2594).
+    crash left behind (round 2, C4); a refused one loses its record too, so it is not
+    re-checked on every start. Only an unplugged drive keeps it. ``recheck`` (at start)
+    compares the contents again (#2594).
     """
     if pairedstorage.LAYOUT_KEY in config.profiles.get(name, {}):
         task = CallTask(
@@ -102,13 +112,13 @@ def remove_original_quietly(
         task = CallTask(lambda: relocate_core.remove_original(old, new, recheck=recheck))
 
     def done(outcome: object) -> None:
-        _forget_pending(config, name, old)
-        if not getattr(outcome, "removed", False) and old.exists():
+        removed = getattr(outcome, "removed", False)
+        forgotten = _forget_pending(config, name, old, new, removed=removed)
+        if forgotten and not removed and old.exists():
             _tell_kept(old, getattr(outcome, "reason", ""))
 
     def failed(message: str) -> None:
-        _forget_pending(config, name, old)
-        if old.exists():
+        if _forget_pending(config, name, old, new) and old.exists():
             _tell_kept(old, message)
 
     task.signals.done.connect(done)
@@ -230,11 +240,15 @@ class MoveMixin:
             return
         if not self._game_idle or self._moving:
             return
-        self._moving = True  # also covers the dialogs below: a second click must not start a move
-        self.move_button.setEnabled(False)
+        self._set_moving(True)  # covers the dialogs below too: no second move
         if not self._ask_and_run_move(config, name):
-            self._moving = False
-            self.move_button.setEnabled(self._game_idle)
+            self._set_moving(False)
+
+    def _set_moving(self, moving: bool) -> None:
+        """Both move buttons are off while a move is asked for or runs (#2823)."""
+        self._moving = moving
+        self.move_button.setEnabled(self._game_idle and not moving)
+        self._sync_import_move()
 
     def _ask_and_run_move(self, config: Config, name: str) -> bool:
         """Check, ask, then start the move; True once it is running."""
@@ -564,8 +578,7 @@ class MoveMixin:
                 after_progress.pop(0)()
 
         signals.progress.connect(on_progress)
-        self._moving = True
-        self.move_button.setEnabled(False)
+        self._set_moving(True)
 
         first_step = move.steps[0]
 
@@ -580,12 +593,13 @@ class MoveMixin:
             )
 
         def work() -> object:
-            return pairedmove.execute(
-                config,
-                move,
-                cancel=cancel,
-                progress=lambda d, t: signals.progress.emit(d, t),
-            )
+            with inhibit.while_moving(config, name):
+                return pairedmove.execute(
+                    config,
+                    move,
+                    cancel=cancel,
+                    progress=lambda d, t: signals.progress.emit(d, t),
+                )
 
         task = CallTask(work)
         boxes: list = []
@@ -609,7 +623,7 @@ class MoveMixin:
             dialog.close()
             sip.delete(dialog)
             signals.deleteLater()
-            self.move_button.setEnabled(self._game_idle)
+            self._set_moving(False)
             return True
 
         def done(result: object) -> None:
@@ -624,7 +638,7 @@ class MoveMixin:
                 if not alive:
                     return
                 if config is self._config and name == self._profile:
-                    self.load(config, name)
+                    self._reload_after_move(config, name)
                 self.saved.emit(name)
                 kept_originals = getattr(result, "kept_originals", ()) or ()
                 if move.unchanged_role == pairedstorage.ROLE_INSTALL:
@@ -758,8 +772,7 @@ class MoveMixin:
                 after_progress.pop(0)()
 
         signals.progress.connect(on_progress)
-        self._moving = True
-        self.move_button.setEnabled(False)
+        self._set_moving(True)
 
         # The lock outlives the worker: the profile names the old path until done() saves the
         # new one, and another window or the CLI must not work on it in between (#971).
@@ -849,7 +862,11 @@ class MoveMixin:
                 if not moved:
                     lock.release()
 
-        task = CallTask(work)
+        def work_awake() -> object:
+            with inhibit.while_moving(config, name):
+                return work()
+
+        task = CallTask(work_awake)
 
         # Boxes wait for the next turn of the event loop, after done()/failed() returned: by then
         # the game is free and the progress dialog is gone. A box opened from inside done() held
@@ -879,7 +896,7 @@ class MoveMixin:
             dialog.close()
             sip.delete(dialog)  # now, not deleteLater(): a nested loop would keep it alive
             signals.deleteLater()
-            self.move_button.setEnabled(self._game_idle)
+            self._set_moving(False)
             return True
 
         def done(result: object) -> None:
@@ -995,8 +1012,8 @@ class MoveMixin:
         task = CallTask(lambda: relocate_core.remove_original(old, new))
 
         def done(outcome: object) -> None:
-            _forget_pending(config, name, old)
             removed = getattr(outcome, "removed", False)
+            _forget_pending(config, name, old, new, removed=removed)
             movelog.append(
                 log,
                 f"original removed: {old}"
@@ -1017,7 +1034,7 @@ class MoveMixin:
             )
 
         def failed(message: str) -> None:
-            _forget_pending(config, name, old)
+            _forget_pending(config, name, old, new)
             movelog.append(log, f"original kept: {old} ({message})")
             if not sip.isdeleted(self):
                 self.note.setText(f"Moved to {new}. The original is still at {old}: {message}")
@@ -1039,7 +1056,10 @@ class MoveMixin:
             return ""
 
     def _update_free_hints(self) -> None:
-        self.install_dir_free.setText(self._free_hint(self.install_dir.text()))
+        free = self._free_hint(self.install_dir.text())
+        self.install_dir_free.setText(free)
+        # An empty line would still hold its place under the field.
+        self._set_widget_visible(self.install_dir_free, bool(free))
         for key, label in self._option_free.items():
             editor = self._option_widgets.get(key)
             if isinstance(editor, QLineEdit):

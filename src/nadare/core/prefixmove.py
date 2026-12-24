@@ -237,7 +237,8 @@ def _finish_one(config, name: str, profile: dict, record: object) -> str:
         # Also a b25 record (no token): nothing is moved on a proof that ext4 can fake.
         return f"{name}: {backup} is not the prefix the rebuild moved aside; {kept}"
     moved: list[Path] = []
-    for text in record.get("keep") or []:
+    keep = record.get("keep")
+    for text in keep if isinstance(keep, list) else []:
         if not isinstance(text, str):
             continue
         try:
@@ -311,10 +312,12 @@ def delete_backup(config, name: str, path) -> Path:
         resolved = target.resolve()
     except (OSError, RuntimeError) as exc:
         raise PrefixMoveError(f"could not resolve {target}: {exc}") from exc
+    with config.locked():  # runs off the GUI thread, which may save meanwhile
+        trees = removal.removable_trees(config, name)
     tree = next(
         (
             item
-            for item in removal.removable_trees(config, name)
+            for item in trees
             if item.key.startswith("prefix_backup") and item.path in (target, resolved)
         ),
         None,

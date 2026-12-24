@@ -31,6 +31,17 @@ class WebView2SignInMixin:
         self._ensure_sign_in_windows_version()
         self._ensure_webview2()
 
+    def _prepare_next_start(self) -> None:
+        """Set WebView2 up at the end of an update, not at the next Play (#2825)."""
+        prefix = self.prefix()
+        if not (prefix / "drive_c").is_dir():
+            return  # the first start makes the prefix
+        if webview2.installed(prefix) and webview2.registered(prefix):
+            return
+        self._ensure_default_runner(strict=True)
+        self._ensure_sign_in_windows_version()
+        self._ensure_webview2()
+
     def _ensure_sign_in_windows_version(self) -> None:
         version = self.sign_in_windows_version
         if not version:

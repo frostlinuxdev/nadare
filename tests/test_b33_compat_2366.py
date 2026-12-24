@@ -117,7 +117,7 @@ def test_czn_sealed_copy_message_asks_to_try_again_before_logging_in():
     from nadare.backends.czn.backend_parts import auth
 
     text = auth.SEALED_UNREADABLE_MESSAGE
-    assert text.index("Launch again") < text.index("log in again")
+    assert text.index("Play again") < text.index("log in again")
 
 
 # ---- unplugged drives behind a Flatpak grant of a host folder still read as lost -------------

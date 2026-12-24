@@ -14,11 +14,13 @@ import gzip
 import hashlib
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from nadare.core import paths, protoncmd, umu, umucheck, umuplatform
+from nadare.core import atomicfile, gamesandbox, paths, protoncmd, umu, umucheck, umuplatform
 from nadare.core.backends import BackendError
+from nadare.core.sandboxed import SandboxMixin
 
 PLAT = "steamrt4_platform_4.0.1"
 
@@ -282,3 +284,136 @@ def test_owned_platform_damage_triggers_one_download(state):
     with pytest.raises(BackendError, match="extra"):
         umucheck.refuse_if_changed(env)
     assert rt.is_dir()
+
+
+def _change_unseen(rt: Path) -> None:
+    """Change a library the way a game can: same length, old time."""
+    target = _platform(rt) / "files" / "bin" / "sh"
+    st = target.stat()
+    target.write_bytes(b"#!/bin/sh\necho pwned!!\n"[: st.st_size].ljust(st.st_size, b"#"))
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def test_a_sandboxed_launch_during_a_check_is_not_forgotten(tmp_path, state, monkeypatch):
+    rt = _runtime(tmp_path / "umu")
+    real = umuplatform.verify
+
+    def slow(platform, runtime):
+        found = real(platform, runtime)
+        umuplatform.problems(rt, sandboxed=True)  # another Nadare starts a sandboxed game
+        return found
+
+    monkeypatch.setattr(umuplatform, "verify", slow)
+    assert umuplatform.problems(rt, sandboxed=False) == []
+    monkeypatch.setattr(umuplatform, "verify", real)
+    _change_unseen(rt)
+    assert umuplatform.problems(rt, sandboxed=False)
+
+
+def test_a_mark_that_cannot_be_saved_drops_the_old_clean_record(tmp_path, state, monkeypatch):
+    rt = _runtime(tmp_path / "umu")
+    assert umuplatform.problems(rt, sandboxed=False) == []
+
+    def full(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(atomicfile, "write", full)
+        umuplatform.problems(rt, sandboxed=True)
+    _change_unseen(rt)
+    assert umuplatform.problems(rt, sandboxed=False)
+
+
+class _Backend(SandboxMixin):
+    supports_secure_mode = True
+    sandbox_default_on = True
+
+    def __init__(self, base: Path):
+        self.ctx = SimpleNamespace(profile={"secure_mode": True}, emit=lambda event: None)
+        self.base = base
+        (base / "prefix").mkdir(parents=True)
+        (base / "game").mkdir()
+
+    def _sandbox_prefix(self) -> Path:
+        return self.base / "prefix"
+
+    def _sandbox_game_dir(self) -> Path:
+        return self.base / "game"
+
+    def _sandbox_check(self, subject):
+        return gamesandbox.Located(binary="/usr/bin/bwrap")
+
+    def info(self, *_args, **_kwargs) -> None:
+        pass
+
+
+def test_a_check_while_a_sandboxed_game_runs_does_not_count_for_the_next_launch(
+    tmp_path, state, monkeypatch
+):
+    rt = _runtime(tmp_path / "own" / "umu")
+    env = {"UMU_FOLDERS_PATH": str(tmp_path / "own")}
+    monkeypatch.setattr(gamesandbox, "wrap", lambda argv, env, **_k: (argv, env))
+    game = _Backend(tmp_path / "one")
+    umucheck.refuse_if_changed(env, sandboxed=True)
+    game._secure_wrap(["wine", "game.exe"], dict(env), links=False)
+    umucheck.refuse_if_changed(env)  # clean now, but the game still runs
+    _change_unseen(rt)
+    game._cleanup_sandbox()
+    with pytest.raises(BackendError):
+        umucheck.refuse_if_changed(env)
+
+
+def test_a_check_between_the_mark_and_the_start_of_the_game_does_not_count(
+    tmp_path, state, monkeypatch
+):
+    rt = _runtime(tmp_path / "own" / "umu")
+    env = {"UMU_FOLDERS_PATH": str(tmp_path / "own")}
+    monkeypatch.setattr(gamesandbox, "wrap", lambda argv, env, **_k: (argv, env))
+    game = _Backend(tmp_path / "one")
+    umucheck.refuse_if_changed(env, sandboxed=True)
+    umucheck.refuse_if_changed(env)
+    game._secure_wrap(["wine", "game.exe"], dict(env), links=False)
+    _change_unseen(rt)
+    game._cleanup_sandbox()
+    with pytest.raises(BackendError):
+        umucheck.refuse_if_changed(env)
+
+
+def test_after_the_sandboxed_game_ends_one_check_is_enough(tmp_path, state, monkeypatch):
+    _runtime(tmp_path / "own" / "umu")
+    env = {"UMU_FOLDERS_PATH": str(tmp_path / "own")}
+    monkeypatch.setattr(gamesandbox, "wrap", lambda argv, env, **_k: (argv, env))
+    game = _Backend(tmp_path / "one")
+    game._secure_wrap(["wine", "game.exe"], dict(env), links=False)
+    game._cleanup_sandbox()
+    calls = []
+    real = umuplatform.verify
+    monkeypatch.setattr(umuplatform, "verify", lambda p, r: calls.append(p) or real(p, r))
+    umucheck.refuse_if_changed(env)
+    umucheck.refuse_if_changed(env)
+    assert len(calls) == 1
+
+
+def test_a_sandboxed_game_also_marks_umus_default_runtime(tmp_path, state, monkeypatch):
+    """The Sandbox binds umu's default folder writable too, whatever runtime the game uses."""
+    shared = tmp_path / "share" / "umu"
+    monkeypatch.setattr(umu, "shared_runtime_roots", lambda: [shared])
+    rt = _runtime(shared)
+    umucheck.refuse_if_changed({})
+    monkeypatch.setattr(gamesandbox, "wrap", lambda argv, env, **_k: (argv, env))
+    game = _Backend(tmp_path / "one")
+    env = {"UMU_FOLDERS_PATH": str(tmp_path / "own")}
+    umucheck.refuse_if_changed(env, sandboxed=True)
+    game._secure_wrap(["wine", "game.exe"], env, links=False)
+    _change_unseen(rt)
+    game._cleanup_sandbox()
+    with pytest.raises(BackendError):
+        umucheck.refuse_if_changed({})
+
+
+def test_a_run_dropped_without_its_cleanup_frees_the_check(tmp_path, state, monkeypatch):
+    rt = _runtime(tmp_path / "umu")
+    run = umuplatform.SandboxedRun([rt])
+    assert umuplatform._sandboxed_run_live()
+    del run
+    assert not umuplatform._sandboxed_run_live()

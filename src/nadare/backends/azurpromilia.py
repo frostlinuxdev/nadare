@@ -11,7 +11,6 @@ from pathlib import Path
 from ..core import atomicfile, diewithparent, launchargs, nativedll, runtimewatch
 from ..core.backends import BackendError, Option
 from ..core.config import as_bool, profile_value
-from ..core.diskspace import human_size
 from .arknights import ArknightsBackend
 from .direct import DirectBackend
 from .wine import stream
@@ -89,9 +88,7 @@ class AzurPromiliaBackend(ArknightsBackend):
     news_source = None
     official_image_hosts = ("webusstatic.yo-star.com", "launcher-pkg-azupro-jp.yo-star.com")
     page_notice = (
-        f"Japanese client from Yostar. It is about {human_size(INSTALLED_BYTES)}, needs a "
-        "Japanese Yostar account, and ships the publisher's anti-cheat. It runs on Linux today, "
-        "but a publisher update could break it.",
+        "Japanese client: it needs a Japanese Yostar account.",
         "https://azurpromilia.jp/",
         "Official site",
     )

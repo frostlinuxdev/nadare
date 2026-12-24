@@ -375,6 +375,11 @@ def setup(
             logger.addHandler(stream_handler)
             attached = True
 
+        # Without a writable log file every call gets here again: replace the mirror, or each
+        # one more would write every line into the run log once more.
+        for handler in list(logger.handlers):
+            if isinstance(handler, RunMirrorHandler):
+                logger.removeHandler(handler)
         logger.addHandler(mirror)
         _configured = attached
     return logger
@@ -415,12 +420,6 @@ def log_path() -> Path:
         if isinstance(handler, logging.FileHandler):
             return Path(handler.baseFilename)
     return paths.logs_dir() / DEFAULT_FILE
-
-
-def log_event(logger: logging.Logger, level: int, message: str, **data: Any) -> None:
-    """Log a message plus optional structured data, both masked by the filter."""
-    suffix = (" " + " ".join(f"{k}={v}" for k, v in data.items())) if data else ""
-    logger.log(level, "%s%s", message, suffix)
 
 
 def _rotate_stacks_log(target: Path, max_bytes: int = STACKS_MAX_BYTES) -> None:

@@ -103,8 +103,7 @@ def test_sidebar_status_dots_are_labelled(qapp, tmp_path):
         assert update.dot.toolTip() == "Update available"
 
         window._set_side_status("Viewing P")
-        assert window._status_dot.accessibleName() == "Viewing P"
-        assert window._status_dot.toolTip() == "Viewing P"
+        assert window.side_status.text() == "Viewing P"
     finally:
         running.deleteLater()
         update.deleteLater()
@@ -147,20 +146,10 @@ def test_unavailable_news_offers_reason_and_retry(qapp):
 
 
 # ---- #351 F-16: counts use real singular/plural ---------------------------
-def test_counts_use_singular_and_plural(tmp_path, qapp):
+def test_counts_use_singular_and_plural():
     assert count_text(1, "image") == "1 image"
     assert count_text(2, "image") == "2 images"
     assert count_text(0, "unused runner") == "0 unused runners"
-    window = _window(tmp_path)
-    try:
-        window._runner_cleanup_finished(1, 1024, 0)
-        assert "Deleted 1 unused runner," in window.side_status.text()
-        window._runner_cleanup_finished(2, 1024, 0)
-        assert "Deleted 2 unused runners," in window.side_status.text()
-    finally:
-        window.close()
-        window.deleteLater()
-        qapp.processEvents()
 
 
 # ---- #351 F-15: removal refusals explain themselves in plain language -----

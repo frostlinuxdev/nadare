@@ -38,6 +38,8 @@ def test_secure_mode_wraps_the_play_command(tmp_path, has_bwrap):
     argv, env, target = backend.build_launch()
     assert Path(argv[0]).name == "bwrap"
     rest = argv[argv.index("--") + 1 :]
+    if rest[0] == "/bin/sh":  # this machine has a wineserver: the Sandbox waits for it (#2727)
+        rest = rest[rest.index("/usr/bin/wineserver") + 1 :]
     assert rest[0] == "/usr/bin/wine" and str(target) in rest
     assert "--tmpfs" in argv
     assert env["WINEPREFIX"] == str(tmp_path / "prefix")
@@ -91,12 +93,8 @@ def test_every_launcher_game_and_every_direct_game_offer_the_option():
 
 
 def test_games_that_cannot_use_it_do_not_offer_it():
-    for kind in (
-        "steam",
-        "script",
-    ):
-        assert not _offers(kind), kind
-        assert not getattr(get(kind), "supports_secure_mode", False), kind
+    assert not _offers("steam")
+    assert not getattr(get("steam"), "supports_secure_mode", False)
 
 
 def test_a_launcher_game_runs_play_inside_the_sandbox(tmp_path, monkeypatch, has_bwrap):

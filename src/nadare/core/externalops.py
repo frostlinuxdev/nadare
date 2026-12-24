@@ -14,7 +14,7 @@ import os
 import stat
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -330,8 +330,14 @@ def _cli(
     exe: Path,
     action: str,
     run_with: Callable[[Callable[[list[str]], int], tuple[str, ...]], int] | None = None,
+    *,
+    tag: str = "",
 ) -> tuple[int, externalpatch.CliLog]:
-    """Run ``--cli action`` and read its log; ``run_with`` runs it through :func:`run_tool`."""
+    """Run ``--cli action`` and read its log; ``run_with`` runs it through :func:`run_tool`.
+
+    ``tag``: the release being tried. When it ends at once without saying why, that is a crash
+    at start (:class:`ExternalToolCrashedAtStart`); only for ``status``, which changes no file.
+    """
     # In the prefix: the Sandbox hides Nadare's cache, and the prefix is writable there.
     prefix = Path(backend.prefix())
     _check_prefix_parents(
@@ -343,6 +349,7 @@ def _cli(
     args = ("--cli", action, "--game", _unix_to_wine(root), "--log", _unix_to_wine(log))
     runner = _timed(backend, root, tool, exe)
     error: externalpatch.ExternalToolError | None = None
+    began = time.monotonic()
     try:
         code = run_with(runner, args) if run_with else runner([str(exe), *args])
     except externalpatch.ExternalToolError as exc:
@@ -360,6 +367,13 @@ def _cli(
         raise externalpatch.ExternalToolError(f"{tool.short}: {result.error}")
     if error is not None:
         raise error
+    quick = time.monotonic() - began <= externalpatch.CRASH_AT_START_SECONDS
+    if tag and code and not result.status and quick:
+        raise externalpatch.ExternalToolCrashedAtStart(
+            f"{tool.short} exited with code {code} without changing game files",
+            tag=tag,
+            code=code,
+        )
     if code or not result.status:
         raise externalpatch.ExternalToolError(
             f"{tool.short} stopped with code {code} without saying why (see the log)"
@@ -426,6 +440,30 @@ def _created_target(root: Path, rel: str) -> Path | None:
     if probe.exists() and not probe.is_file():
         return None
     return probe
+
+
+def _remove_created(
+    backend: Any,
+    tool: externalpatch.ExternalTool,
+    root: Path,
+    record: externalpatch.ExternalRecord,
+    names: Iterable[str],
+) -> None:
+    """Delete the files ``tool`` added, where they still hold what it wrote."""
+    for rel in names:
+        target = _created_target(root, rel)
+        try:
+            if target is None or externalpatch.sha256_file(target) != record.files.get(rel):
+                # The player put another file here since the patch: it is theirs (#2594).
+                backend.info(f"Kept {rel}: it changed after {tool.short} created it")
+                continue
+            target.unlink(missing_ok=True)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise BackendError(
+                f"Could not remove {rel} created by {tool.short}: {exc.strerror or exc}"
+            ) from exc
 
 
 def _try_repair_restore(
@@ -524,21 +562,7 @@ def _try_repair_restore(
             f"({tool.marker}) does not match its pre-patch bytes. The record was kept and no "
             "files were deleted."
         )
-    for rel, target in delete_targets:
-        try:
-            if _created_target(root, rel) is None or (
-                externalpatch.sha256_file(target) != record.files.get(rel)
-            ):
-                # The player put another file here since the patch: it is theirs (#2594).
-                backend.info(f"Kept {rel}: it changed after {tool.short} created it")
-                continue
-            target.unlink(missing_ok=True)
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise BackendError(
-                f"Could not remove {rel} created by {tool.short}: {exc.strerror or exc}"
-            ) from exc
+    _remove_created(backend, tool, root, record, [rel for rel, _target in delete_targets])
     externalpatch.clear_record(root, tool.id)
     return True
 
@@ -669,9 +693,14 @@ def run(
             fetch_releases=fetch_releases,
         )
     else:
-        _clear_the_way(backend, tool, root, fetch_release, fetch_exe)
         record = _run_windowed(
-            backend, tool, root, fetch_release, fetch_exe, releases_fn=fetch_releases
+            backend,
+            tool,
+            root,
+            fetch_release,
+            fetch_exe,
+            prepare=lambda: _clear_the_way(backend, tool, root, fetch_release, fetch_exe),
+            releases_fn=fetch_releases,
         )
     externalpatch.drop_undone(root, keep=tool.id)
     return record
@@ -685,23 +714,18 @@ def _run_windowed(
     fetch_exe: Callable[..., Path] | None,
     *,
     then: externalpatch.ExternalTool | None = None,
+    prepare: Callable[[], object] = lambda: None,
     releases_fn: ReleaseListFn | None = None,
 ) -> externalpatch.ExternalRecord | None:
     """Open the tool's window. With ``then``, only to undo it before ``then`` goes in.
+
+    ``prepare`` takes another tool's edits out. It runs once this tool is on disk, so a failed
+    download leaves the game as it was.
 
     A release that crashes at start is recorded and the next older one opened, newest first,
     each announced on the info line (#2131). The undo before a switch uses the same fallback:
     a version that cannot start can still be replaced by one that can, and every step is said.
     """
-    try:
-        externalpatch.write_launcher_config(tool, root)
-        _link_into_prefix(backend, tool, root)
-    except externalpatch.ExternalToolError as exc:
-        raise BackendError(str(exc)) from exc
-    except OSError as exc:
-        raise BackendError(
-            f"Could not prepare the game for {tool.short}: {exc.strerror or exc}"
-        ) from exc
     exe_fn = fetch_exe or externalpatch.fetch_exe
     cache = _cache(tool)
     ctx = getattr(backend, "ctx", None)
@@ -729,6 +753,16 @@ def _run_windowed(
         )
     except externalpatch.ExternalToolError as exc:
         raise BackendError(str(exc)) from exc
+    prepare()
+    try:
+        externalpatch.write_launcher_config(tool, root)
+        _link_into_prefix(backend, tool, root)
+    except externalpatch.ExternalToolError as exc:
+        raise BackendError(str(exc)) from exc
+    except OSError as exc:
+        raise BackendError(
+            f"Could not prepare the game for {tool.short}: {exc.strerror or exc}"
+        ) from exc
     _remove_overlays(backend, root, tool)
     try:
         record = _run_windowed_once(backend, tool, root, tag, exe, offline, emit, then, cache)
@@ -849,7 +883,7 @@ def _run_windowed_once(
             raise BackendError(
                 f"{tool.short} closed without changes, and a game update put some Japanese text "
                 f"back. Open {tool.short}, apply your language again and close it, then press "
-                "Launch."
+                "Play."
             ) from exc
         if exc.record is None:
             raise BackendError(
@@ -861,7 +895,7 @@ def _run_windowed_once(
             emit,
             "done",
             f"{tool.short} closed without changes: the translation is still in place. "
-            "Press Launch in Nadare to play.",
+            "Press Play in Nadare to play.",
         )
         return exc.record
     except externalpatch.ExternalToolCrashedAtStart:
@@ -887,7 +921,7 @@ def _run_windowed_once(
     _say(
         emit,
         "done",
-        f"Translated with {tool.short}. Press Launch in Nadare to start the game; "
+        f"Translated with {tool.short}. Press Play in Nadare to start the game; "
         f"{tool.short} does not need to be open.",
     )
     return record
@@ -1147,7 +1181,7 @@ def _run_headless(
     fetch_releases: ReleaseListFn | None = None,
 ) -> externalpatch.ExternalRecord | None:
     emit = getattr(getattr(backend, "ctx", None), "emit", None)
-    done = f"English from {tool.short} is in the game. Press Launch as usual."
+    done = f"English from {tool.short} is in the game. Press Play as usual."
     known_good = externalpatch.load_history(tool, _cache(tool)).last_good  # #2327
     try:
         # Not ``reuse``: install with the latest; keep the copy that made the record for undo.
@@ -1163,17 +1197,17 @@ def _run_headless(
         if other is not None and other.id != tool.id:
             # Before another tool's translation is taken out: can this one go in at all?
             # (wrong_build comes from the game's manifests, whatever the text files hold.)
-            _code, early = _cli(backend, tool, root, exe, "status")
+            _code, early = _cli(backend, tool, root, exe, "status", tag=tag)
             if early.status == "wrong_build":
                 raise externalpatch.ExternalToolError(_not_ready(tool, early.message))
             if early.status == "not_found":
                 raise externalpatch.ExternalToolError(f"{tool.short}: {early.message}")
         undone = prepare()  # the patcher is in hand: now take out what it cannot go on top of
-        _code, probe = _cli(backend, tool, root, exe, "status")
+        _code, probe = _cli(backend, tool, root, exe, "status", tag=tag)
         if probe.status == "unknown" and undone is not None:
             # The Repair undo left text of the other tool's that its record never listed (#2149).
             leftover(undone)
-            _code, probe = _cli(backend, tool, root, exe, "status")
+            _code, probe = _cli(backend, tool, root, exe, "status", tag=tag)
             if probe.status == "unknown":
                 raise externalpatch.ExternalToolError(_leftover_in(undone, tool))
             externalpatch.clear_record(root, undone.id)
@@ -1192,7 +1226,7 @@ def _run_headless(
             raise externalpatch.ExternalToolError(
                 f"{tool.short} found game text it does not know: the game downloaded new files "
                 "itself, or another patcher changed them, and Nadare's Repair does not cover "
-                "those. Press Launch, run the game's own resource check, close the game, then "
+                "those. Press Play, run the game's own resource check, close the game, then "
                 f"choose English ({tool.short}) again. If CPDD's English is still in the game, "
                 "open CPDD and choose Restore Japanese instead."
             )
@@ -1235,25 +1269,25 @@ def _run_headless(
                 raise externalpatch.ExternalToolError(
                     f"{tool.short} finished, but the patch is not fully on: {result.message}"
                 )
-        except externalpatch.ExternalToolCrashedAtStart as exc:
-            if tag == known_good:
-                raise externalpatch.ExternalToolError(
-                    _setup_failed(tool, _cache(tool), tag, exc.code)
-                ) from exc
-            # A headless release that cannot start is recorded; the next press picks an older
-            # one, because _get_exe skips it while it is the newest (#2131).
-            externalpatch.mark_crashed_at_start(tool, _cache(tool), tag, newest=tag)
-            raise externalpatch.ExternalToolError(
-                f"{tool.short} itself failed to start: "
-                f"{externalpatch.version_label(tool, tag)} crashed at start (code {exc.code}) "
-                "without changing the game files. The game's files are unchanged. Press again "
-                f"to use the release before it; a newer {tool.short} release may fix this."
-            ) from exc
+        except externalpatch.ExternalToolCrashedAtStart:
+            raise
         except BaseException:
             # Stopped part way: the page offers to apply again instead of showing it as on.
             externalpatch.mark_incomplete(root, tool.id)
             raise
         externalpatch.mark_good(tool, _cache(tool), tag)
+    except externalpatch.ExternalToolCrashedAtStart as exc:
+        if tag == known_good:
+            raise BackendError(_setup_failed(tool, _cache(tool), tag, exc.code)) from exc
+        # A headless release that cannot start is recorded; the next press picks an older
+        # one, because _get_exe skips it while it is the newest (#2131).
+        externalpatch.mark_crashed_at_start(tool, _cache(tool), tag, newest=tag)
+        raise BackendError(
+            f"{tool.short} itself failed to start: "
+            f"{externalpatch.version_label(tool, tag)} crashed at start (code {exc.code}) "
+            "without changing the game files. The game's files are unchanged. Press again "
+            f"to use the release before it; a newer {tool.short} release may fix this."
+        ) from exc
     except externalpatch.ExternalToolError as exc:
         raise BackendError(str(exc)) from exc
     except OSError as exc:
@@ -1284,7 +1318,9 @@ def restore(
     root = storage.installed_root(backend)
     record = externalpatch.load_record(root, tool.id)
     if record is not None and externalpatch.state(root, record) == "undone":
-        # A game update or Repair already put the Japanese files back: only the record is left.
+        # A game update or Repair already put the Japanese files back. What is left is the record
+        # and, when an earlier undo could not delete them, the files the tool added (#2669).
+        _remove_created(backend, tool, root, record, record.created)
         externalpatch.clear_record(root, tool.id)
         externalpatch.drop_undone(root)
         backend.info("The game files are already Japanese; nothing to undo.")  # type: ignore[attr-defined]

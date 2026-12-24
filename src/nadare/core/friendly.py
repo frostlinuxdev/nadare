@@ -155,6 +155,11 @@ def explain(exc: BaseException) -> str:
                 f"The disk is full{place}. Free some space, or pick another drive in "
                 "Settings, then press Retry."
             )
+        if cause.errno == errno.EFBIG and cause.strerror == os.strerror(errno.EFBIG):
+            return (
+                "The game has a file that is too large for this drive. A drive formatted as "
+                "FAT32 cannot hold files of 4 GiB or more: pick a folder on another drive."
+            )
         if cause.errno in _FORBIDDEN:
             place = f" {where}" if where else " a folder it needs"
             return (

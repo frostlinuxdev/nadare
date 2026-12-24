@@ -10,6 +10,7 @@ import pytest
 from nadare.core import artindex
 
 GOOD_URL = "https://cdn2.unrealengine.com/egs-genshinimpact-x-s1-2560x1440-abc.jpg"
+GENSHIN_HOSTS = artindex.ALLOWED_HOSTS["direct-genshin"]
 STEAM = "https://cdn.cloudflare.steamstatic.com/steam/apps/3513350/library_hero.jpg"
 
 
@@ -127,7 +128,7 @@ def test_waiting_lookup_loads_the_document_once_and_serves_candidates():
     artindex.set_loader(_loader(_doc(**{"direct-genshin": {"cover": [_entry()]}}), calls))
     first = artindex.lookup("direct-genshin", wait=True)
     second = artindex.lookup("direct-genshin", wait=True)
-    assert first == second == [(GOOD_URL, ("cdn2.unrealengine.com",))]
+    assert first == second == [(GOOD_URL, GENSHIN_HOSTS)]
     assert len(calls) == 1
 
 
@@ -149,7 +150,7 @@ def test_a_non_waiting_lookup_never_blocks_and_fills_in_for_the_next_one():
     finally:
         gate.append(1)
     artindex.wait_for_load(5)
-    assert artindex.lookup("direct-genshin", wait=False) == [(GOOD_URL, ("cdn2.unrealengine.com",))]
+    assert artindex.lookup("direct-genshin", wait=False) == [(GOOD_URL, GENSHIN_HOSTS)]
 
 
 def test_an_unavailable_index_gives_no_candidates_and_is_not_retried_at_once():
@@ -205,7 +206,7 @@ def test_the_saved_copy_is_used_at_once_and_refreshed_in_the_background(monkeypa
         return _doc()
 
     artindex.set_loader(slow)
-    assert artindex.lookup("direct-genshin", wait=False) == [(GOOD_URL, ("cdn2.unrealengine.com",))]
+    assert artindex.lookup("direct-genshin", wait=False) == [(GOOD_URL, GENSHIN_HOSTS)]
     gate.append(1)
     artindex.wait_for_load(5)
 
@@ -254,9 +255,9 @@ def test_a_failed_refresh_keeps_answering_from_the_saved_copy(monkeypatch):
         raise OSError("offline")
 
     artindex.set_loader(boom)
-    assert artindex.lookup("direct-genshin", wait=False) == [(GOOD_URL, ("cdn2.unrealengine.com",))]
+    assert artindex.lookup("direct-genshin", wait=False) == [(GOOD_URL, GENSHIN_HOSTS)]
     artindex.wait_for_load(5)
-    assert artindex.lookup("direct-genshin", wait=False) == [(GOOD_URL, ("cdn2.unrealengine.com",))]
+    assert artindex.lookup("direct-genshin", wait=False) == [(GOOD_URL, GENSHIN_HOSTS)]
 
 
 def test_a_failed_first_load_falls_back_to_the_saved_copy(monkeypatch):
@@ -269,7 +270,7 @@ def test_a_failed_first_load_falls_back_to_the_saved_copy(monkeypatch):
         raise OSError("offline")
 
     artindex.set_loader(boom)
-    assert artindex.lookup("direct-genshin", wait=True) == [(GOOD_URL, ("cdn2.unrealengine.com",))]
+    assert artindex.lookup("direct-genshin", wait=True) == [(GOOD_URL, GENSHIN_HOSTS)]
 
 
 def test_the_index_hooks_do_not_accept_a_schema_they_do_not_understand(monkeypatch):

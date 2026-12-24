@@ -355,9 +355,6 @@ def implicit_layer_summary(env: Mapping[str, str]) -> str:
     roots = [Path(p) for p in paths.split(":") if p.startswith("/")]
     if not override:
         roots.extend(mangohud.default_layer_roots(env))
-        for base in env.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":"):
-            if base.startswith("/"):
-                roots.append(Path(base) / "vulkan/implicit_layer.d")
     found = []
     disabled = env.get("VK_LOADER_LAYERS_DISABLE", "").split(",")
     if {"~all~", "~implicit~"}.intersection(disabled):

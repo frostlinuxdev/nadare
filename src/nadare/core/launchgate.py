@@ -10,12 +10,15 @@ anything outside the backends starts a game without this module.
 
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import Mapping
 from typing import Any
 
-from . import execmount, flatpakgl, holds, inhibit, nvidiarestart, playtime, storage
+from . import execmount, flatpakgl, holds, inhibit, nvidiarestart, playtime, runlock, storage
 from .backends import BackendError
-from .config import as_bool
+
+log = logging.getLogger(__name__)
 
 #: ``nadare launch`` exit code when a maintainer's hold refuses the launch (#805).
 HOLD_EXIT = 13
@@ -53,14 +56,42 @@ def check(backend: Any, *, ignore_hold: bool = False) -> None:
             raise HoldBlocked(hold)
 
 
+def _refuse_second_copy(backend: Any) -> None:
+    """Refuse Play while the game's own processes run: a killed Nadare leaves them (#2672).
+
+    A game that was just stopped gets a moment to go. A backend that cannot name its game's
+    processes, or a check that fails, never stops Play.
+    """
+    try:
+        probe = getattr(backend, "game_processes", None)
+        running = probe() if callable(probe) else None
+    except Exception:  # noqa: BLE001 - an observation, not a reason to refuse a game
+        log.debug("no process rule for the second-copy check", exc_info=True)
+        return
+    if running is None:
+        return
+    cancel = getattr(getattr(backend, "ctx", None), "cancel", None)
+    deadline = time.monotonic() + runlock.PLAY_WAIT
+    while True:
+        try:
+            if not running():
+                return
+        except Exception:  # noqa: BLE001 - as above
+            log.debug("the second-copy check failed", exc_info=True)
+            return
+        if cancel is not None:
+            cancel.raise_if_cancelled()
+        if time.monotonic() >= deadline:
+            raise BackendError(
+                "This game is already running. Stop it first, then press Play again.", 8
+            )
+        time.sleep(0.2)
+
+
 def _inhibit_enabled(backend: Any) -> bool:
     """Whether sleep/idle inhibition is enabled for this launch (default on)."""
     context = getattr(backend, "ctx", None)
-    config = getattr(context, "config", None)
-    data = getattr(config, "data", None)
-    if isinstance(data, Mapping):
-        return bool(as_bool(data.get("inhibit_sleep"), True))
-    return True
+    return inhibit.enabled(getattr(context, "config", None))
 
 
 def _inhibit_reason(backend: Any) -> str:
@@ -80,6 +111,16 @@ def _inhibit_reason(backend: Any) -> str:
 def play(backend: Any, *, ignore_hold: bool = False) -> int:
     """Run every pre-Play check, then the game; returns the game's exit code."""
     check(backend, ignore_hold=ignore_hold)
+    context = getattr(backend, "ctx", None)
+    name = getattr(context, "name", None)
+    if not name:
+        return _play(backend)
+    with runlock.one_play(name, cancel=getattr(context, "cancel", None)):
+        _refuse_second_copy(backend)
+        return _play(backend)
+
+
+def _play(backend: Any) -> int:
     inhibitor = inhibit.hold(_inhibit_reason(backend)) if _inhibit_enabled(backend) else None
     try:
         with playtime.session(getattr(getattr(backend, "ctx", None), "name", None)) as play:

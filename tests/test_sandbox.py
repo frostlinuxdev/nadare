@@ -50,11 +50,14 @@ def test_host_argv_without_env_or_cwd(monkeypatch):
     assert sandbox.host_argv(["mytool"]) == ["flatpak-spawn", "--host", "mytool"]
 
 
-def test_host_argv_refuses_secret_env(monkeypatch):
+@pytest.mark.parametrize(
+    "name", ["MY_TOKEN", "GITHUB_PAT", "api-key2", "CI_JOB_TOKEN_1", "db_password2"]
+)
+def test_host_argv_refuses_secret_env(monkeypatch, name):
     monkeypatch.setattr(sandbox, "in_flatpak", lambda: True)
-    monkeypatch.delenv("MY_TOKEN", raising=False)
+    monkeypatch.delenv(name, raising=False)
     with pytest.raises(ValueError):
-        sandbox.host_argv(["mytool"], env={"MY_TOKEN": "shh"})
+        sandbox.host_argv(["mytool"], env={name: "shh"})
 
 
 def test_host_argv_allows_non_secret_env(monkeypatch):

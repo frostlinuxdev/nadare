@@ -89,7 +89,7 @@ def test_new_step_drops_previous_transfer_measurements(window, monkeypatch):
     assert window._download_eta["g"] is not previous_eta
 
 
-def test_favourite_card_receives_same_metadata_and_seed(qtbot, monkeypatch):
+def test_a_favourite_s_card_has_its_metadata_and_seed(qtbot, monkeypatch):
     from nadare.gui.library import GameCard
 
     constructors = []
@@ -107,10 +107,9 @@ def test_favourite_card_receives_same_metadata_and_seed(qtbot, monkeypatch):
         "title": "Wuthering Waves", "backend": "direct-wuwa", "favourite": True,
         "added_at": timestamp, "last_played": timestamp,
     }})
-    main = page._cards["different-slug"]
-    favourite = page._favourite_cards["different-slug"]
-    assert favourite.meta_label.text() == main.meta_label.text()
-    assert favourite._seed == main._seed == "Wuthering Waves"
+    favourite = page._cards["different-slug"]
+    assert favourite.meta_label.text() == "Played just now"
+    assert favourite._seed == "Wuthering Waves"
     favourite_args = next(args for args in constructors if args.get("favourite"))
     assert favourite_args["last_played"] == timestamp
     assert favourite.new_pill.isHidden()

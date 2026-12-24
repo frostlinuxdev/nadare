@@ -33,19 +33,19 @@ RESTORE_KEYRING_UNREADABLE = -1
 KEYRING_UNREADABLE_MESSAGE = (
     "Could not read the saved STOVE login: the system keyring is locked or not available here. "
     "Unlock it, or open Nadare once from the desktop so it keeps a copy for shortcuts, then "
-    "press Launch again. Not logged in yet? Log in first."
+    "press Play again. Not logged in yet? Log in first."
 )
 #: No Secret Service in this process and no sealed copy: most often nothing was saved yet, else
 #: the login is in a keyring only the desktop session can open (#2283, #2362).
 NO_KEYRING_HERE_MESSAGE = (
     "No saved STOVE login was found here. Not logged in yet? Log in first. If you logged in "
     "from the desktop before, the system keyring is not available in this session: open "
-    "Nadare once from the desktop so it keeps a copy for shortcuts, then press Launch again."
+    "Nadare once from the desktop so it keeps a copy for shortcuts, then press Play again."
 )
 #: No Secret Service here, and the sealed copy did not open: systemd-creds can fail for a moment,
 #: or its key changed (as after a reinstall), when the login has to be made again (#2364, #2366).
 SEALED_UNREADABLE_MESSAGE = (
-    "A saved STOVE login is here, but this system could not open it. Press Launch again; if it "
+    "A saved STOVE login is here, but this system could not open it. Press Play again; if it "
     "still does not open (its key changes after a reinstall, for example), log in again."
 )
 NOTHING_SAVED_MESSAGE = (
@@ -301,7 +301,7 @@ class AuthMixin:
         if self._restore_code == 4:
             raise BackendError(
                 "Could not refresh the saved STOVE login because there is no "
-                "internet connection. Reconnect and press Launch again.",
+                "internet connection. Reconnect and press Play again.",
                 4,
             )
         if self._restore_code == 3:

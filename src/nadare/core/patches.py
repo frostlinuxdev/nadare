@@ -378,11 +378,11 @@ def _read_json(path: Path) -> object | None:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise PatchError(f"cannot read {path}: {exc}") from exc
     try:
         return json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise PatchError(f"{path} is not valid JSON: {exc}") from exc
 
 
@@ -418,14 +418,15 @@ def _load_state(root: Path) -> dict[str, PatchRecord]:
             raise PatchError(f"the patch state for {patch_id!r} is malformed")
         try:
             applied_at = float(raw.get("applied_at", 0.0))
-        except (TypeError, ValueError) as exc:
+            files = tuple(_parse_file_state(item, patch_id) for item in raw["files"])
+        except (TypeError, ValueError, OverflowError) as exc:
             raise PatchError(f"the patch state for {patch_id!r} is malformed") from exc
         records[patch_id] = PatchRecord(
             id=patch_id,
             version=str(raw.get("version", "")),
             archive_sha256=str(raw.get("archive_sha256", "")),
             applied_at=applied_at,
-            files=tuple(_parse_file_state(item, patch_id) for item in raw["files"]),
+            files=files,
         )
     return records
 

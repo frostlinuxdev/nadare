@@ -134,7 +134,6 @@ def test_the_failure_box_offers_to_copy_the_install_command(qapp, monkeypatch):
 
 # ---- #339 F-10: the CLI install checks the space first ------------------------------------------
 def test_the_cli_install_checks_the_game_size_before_installing(tmp_path, monkeypatch):
-    from nadare import app
 
     called: list[str] = []
 
@@ -149,18 +148,17 @@ def test_the_cli_install_checks_the_game_size_before_installing(tmp_path, monkey
 
     monkeypatch.setattr(diskspace, "free_bytes", lambda path: 1 * 2**30)
     with pytest.raises(BackendError) as caught:
-        app._check_install_space(Backend())
+        diskspace.install_space(Backend())
     assert "space" in str(caught.value).lower() or "room" in str(caught.value).lower()
     monkeypatch.setattr(diskspace, "free_bytes", lambda path: 500 * 2**30)
-    app._check_install_space(Backend())  # enough room: no error
+    diskspace.install_space(Backend())  # enough room: no error
 
 
 def test_a_backend_without_a_size_is_not_checked(tmp_path):
-    from nadare import app
 
     class Backend:
         def install_dir(self):
             return tmp_path
 
-    app._check_install_space(Backend())
+    diskspace.install_space(Backend())
     assert Path(tmp_path).exists()

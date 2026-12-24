@@ -127,10 +127,14 @@ def test_a_journal_for_a_removed_game_is_kept(tmp_path):
     move = _killed_after(cfg, library, {"install_dir"})
     again = Config.load(cfg.path)
     again.profiles.pop("g")
+    journal = importmove._journal_path(again)
+    recorded = journal.read_bytes()
     notes = importmove.finish_interrupted(again)
-    assert notes and "kept" in notes[0]
+    assert notes and str(move.home / "install") in notes[0]
     assert (move.home / "install").exists()
-    assert importmove._journal_path(again).exists()
+    # Kept under another name: in place it would refuse every other game's move.
+    assert not journal.exists()
+    assert journal.with_name(f"{journal.name}.gone").read_bytes() == recorded
 
 
 def test_a_damaged_journal_is_kept_and_nothing_moves(tmp_path):
@@ -138,8 +142,10 @@ def test_a_damaged_journal_is_kept_and_nothing_moves(tmp_path):
     journal = importmove._journal_path(cfg)
     journal.write_text("{not json")
     notes = importmove.finish_interrupted(cfg)
-    assert notes and "kept" in notes[0]
-    assert journal.read_text() == "{not json"
+    assert notes and "damaged" in notes[0]
+    # Kept under another name: in place it would refuse every game's move.
+    assert not journal.exists()
+    assert journal.with_name(f"{journal.name}.gone").read_text() == "{not json"
     assert install.is_dir()
 
 

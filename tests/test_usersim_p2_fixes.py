@@ -6,7 +6,6 @@
   so CANCEL and the button row were cut off on the right.
 * A game waiting in line said INSTALLING.
 * The number fields' up/down arrows were two dots.
-* The status line under the title was hard to read over light key art.
 * The install question could be maximised, and then stretched badly.
 """
 
@@ -16,7 +15,6 @@ from _gui_smoke_helpers import (  # noqa: F401 - helpers and pytest fixtures, fo
     _collect_garbage_between_tests,
     qapp,
 )
-from PyQt6.QtWidgets import QGraphicsDropShadowEffect
 
 LONG_PACK = (
     "installing pack 1 of 1: AetherGazer_jp_us_jp_us_prod_293_21_9_windows_limit_sdk_release_"
@@ -69,17 +67,6 @@ def test_number_fields_draw_real_arrows():
     sheet = theme.stylesheet()
     assert "QAbstractSpinBox::up-arrow" in sheet and "QAbstractSpinBox::down-arrow" in sheet
     assert "chevron-up.svg" in sheet and theme._UP_ARROW_ICON.is_file()
-
-
-def test_the_hero_status_line_has_a_shadow_for_light_art(qapp):
-    from nadare.gui.game_view import GameView
-
-    view = GameView()
-    try:
-        for label in (view.detail_label, view.backend_label, view.version_label):
-            assert isinstance(label.graphicsEffect(), QGraphicsDropShadowEffect)
-    finally:
-        view.deleteLater()
 
 
 def test_the_install_question_cannot_be_maximised(qapp):

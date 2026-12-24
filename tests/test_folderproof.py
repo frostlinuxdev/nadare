@@ -292,6 +292,7 @@ def _killed_copy(tmp_path, monkeypatch):
 
     monkeypatch.setattr(relocate, "_copy", dying)
     monkeypatch.setattr(relocate, "_remove_partial", lambda p: None)  # killed: no cleanup
+    monkeypatch.setattr(relocate, "discard_copy", lambda *a: False)
     with pytest.raises(_Killed):
         relocate.move_tree(src, dst, journal=profile[relocate.MOVE_IN_PROGRESS])
     monkeypatch.undo()

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .directdl import Archive
+    from .events import Cancel
 
 
 def matches(
@@ -17,6 +18,7 @@ def matches(
     dest: Path,
     *,
     hashes: bool = True,
+    cancel: Cancel | None = None,
 ) -> bool:
     """A version change alone need not fetch the same verified Pak again.
 
@@ -45,6 +47,7 @@ def matches(
             dest / dd.safe_relative_path(m.path),
             dd.RemoteFile(m.path, "", m.size, md5=m.md5),
             hashes=hashes,
+            cancel=cancel,
         )
         for m in archive.members
     )

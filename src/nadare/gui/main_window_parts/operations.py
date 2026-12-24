@@ -21,12 +21,12 @@ from ...core import friendly, gamefacts, operation_policy, playtime, process
 from ...core.backends import (
     Status,
 )
-from ...core.config import Config, profile_value
+from ...core.config import Config, ProfileRemovedElsewhere, profile_value
 from ...core.events import Event
 from ...core.exitcode import STOPPED_EXIT_CODES
 from ...core.news import NewsResult
 from ...core.verification import VerifyResult
-from .. import clickguard, i18n, notify
+from .. import clickguard, i18n, notify, signin_offer
 from ..game_view import OPERATION_TITLES, can_pause_kind
 from ..game_view_parts.status import (
     _OPERATION_LABELS as _OPERATION_LABELS,
@@ -182,7 +182,7 @@ class OperationsMixin:
         if profile == self._current_profile and active:
             self.game.set_busy(self._operations.view(profile).busy)
             label = operation_label(operation)
-            self._set_side_status(f"{label} · {self._game_title(profile)}")
+            self._note_status(f"{label} · {self._game_title(profile)}")
 
     def _on_queued(self, profile: str, operation: str) -> None:
         """The game's install/update/repair waits for a free slot (#770)."""
@@ -193,7 +193,7 @@ class OperationsMixin:
             self.library.set_busy(profile, "waiting")
         if profile == self._current_profile:
             self._show_waiting(profile, operation)
-            self._set_side_status(f"Waiting · {self._game_title(profile)}")
+            self._note_status(f"Waiting · {self._game_title(profile)}")
 
     def _can_pause_profile(self, profile: str) -> bool:
         return can_pause_kind(str((self.config.profiles.get(profile) or {}).get("backend") or ""))
@@ -250,7 +250,7 @@ class OperationsMixin:
                 return
             if choice == "remove":
                 self._remove_after_cancel.add(profile)
-            self._set_side_status(f"Stopping · {self._game_title(profile)}")
+            self._note_status(f"Stopping · {self._game_title(profile)}")
         self.controller.cancel(profile)
 
     def _ask_cancel_choice(self, title: str, first_install: bool) -> str:
@@ -337,7 +337,7 @@ class OperationsMixin:
                     draft.profile["graphics_api"] = "auto"
             if profile == self._current_profile:
                 self._sync_graphics_api(profile)
-        except OSError as exc:
+        except (OSError, ProfileRemovedElsewhere) as exc:
             QMessageBox.critical(self, i18n.tr("Graphics API"), str(exc))
 
     def _on_event(self, profile: str, event: Event) -> None:
@@ -537,7 +537,7 @@ class OperationsMixin:
                 self.game.set_status(result)
                 title = self._game_title(profile)
                 if gamefacts.is_running(result):
-                    self._set_side_status(f"Playing {title}")
+                    self._note_status(f"Playing {title}")
                 elif (
                     snap.get("auto_update_message")
                     and self._auto_update_held_until().get(profile, 0) > time.monotonic()
@@ -546,9 +546,8 @@ class OperationsMixin:
                 ):
                     self._set_side_status(snap["auto_update_message"])
                 else:
-                    self._set_side_status(
-                        f"{result.state.replace('_', ' ').title()} · {title}"
-                    )
+                    # The page itself says so: no message.
+                    self._note_status(f"{result.state.replace('_', ' ').title()} · {title}")
         elif operation in ("verify", "verify_quick"):
             verified = VerifyResult.from_report(result)
             msg = verified.message
@@ -559,8 +558,8 @@ class OperationsMixin:
             elif verified.outcome == "failed":
                 message = str(msg or "File check failed")
                 self._verify_failures[profile] = message
+                self._show_verify_failure(profile, message)  # before the box, which waits
                 QMessageBox.warning(self, "File check failed", message)
-                self._show_verify_failure(profile, message)
             elif verified.outcome == "nothing_to_verify":
                 # Nothing was checked, so nothing failed: do not outrank a later probe.
                 self._verify_failures.pop(profile, None)
@@ -587,7 +586,7 @@ class OperationsMixin:
         self._refresh_downloads()
         if profile == self._current_profile:
             self.game.set_status(status)
-            self._set_side_status(f"File check failed · {self._game_title(profile)}")
+            self._say_error(f"File check failed · {self._game_title(profile)}")
 
     def _busy_elsewhere(self, profile: str) -> bool:
         """Whether another process holds ``profile``'s operation lock (r3b05/r3b07 F2).
@@ -624,7 +623,8 @@ class OperationsMixin:
                 except OSError:
                     # The caller still has to record that the game runs.
                     log.warning("could not save when the game was played", exc_info=True)
-                self._refresh_library_cards()
+                if not self._library_stale:
+                    self._refresh_library_cards()
 
     def _launch_exit_failed(self, profile: str, exit_code: int) -> bool:
         """A non-zero exit soon after the start; a stop's signal code or a late exit is a quit."""
@@ -653,7 +653,8 @@ class OperationsMixin:
                     self.config.save()
                 except OSError:
                     log.warning("could not save restored play history", exc_info=True)
-            self._refresh_library_cards()
+            if not self._library_stale:
+                self._refresh_library_cards()
         self._finish_launch_sheet(profile)
         self._mark_status_error(profile, message)
         # A refusal for missing graphics packages points at the banner: show it again (#2379).
@@ -681,6 +682,8 @@ class OperationsMixin:
                     log.warning("could not save official-art provenance", exc_info=True)
 
     def _on_succeeded(self, profile: str, operation: str, exit_code: int) -> None:
+        if operation == "login":
+            signin_offer.signin_ended(self.config, profile, ok=True)
         play = operation == "update" and self._forget_play_update(profile)
         if operation == "launch":
             self._finish_launch_sheet(profile)
@@ -734,8 +737,9 @@ class OperationsMixin:
         if profile == self._current_profile and not late_check:
             self.game.finish(operation, exit_code)
         if play and exit_code == 0:
-            # Play already passed the launch notices. The worker slot is free now (#2492).
-            if self._start(profile, "launch"):
+            # Play already passed the launch notices. The worker slot is free now (#2492). The new
+            # game version can need another runner than the old one did (#2609).
+            if self._confirm_runner(profile) and self._start(profile, "launch"):
                 return
         if operation == "status":
             self._after_status(profile)
@@ -778,9 +782,11 @@ class OperationsMixin:
         self._refresh_downloads()
         if profile == self._current_profile:
             self.game.set_status(status)
-            self._set_side_status(f"Error · {self._game_title(profile)}")
+            self._say_error(f"Error · {self._game_title(profile)}")
 
     def _on_failed(self, profile: str, operation: str, message: str) -> None:
+        if operation == "login":
+            signin_offer.signin_ended(self.config, profile, ok=False)
         if operation == "update":
             self._forget_play_update(profile)
         if operation == "launch":
@@ -822,6 +828,23 @@ class OperationsMixin:
             self._auto_failure(profile, friendly.split(message)[0])
             self._start(profile, "status", silent=True)
             return
+        self._notify_finished(profile, operation, False)
+        # A known problem may have a notice by now: read the feed again if the copy is
+        # half an hour old (#2093). Cached, silent on failure, off with the notices setting.
+        from ...core import notices
+
+        self._start_notices_check(fresh_seconds=notices.AFTER_FAILURE_SECONDS)
+        if operation in REPROBE_OPERATIONS:
+            # The failure may mean the files changed underneath us; never leave
+            # the last READY state (and an enabled PLAY) on the page.
+            self._mark_status_error(profile, message)
+            self._start(profile, "status", silent=True)
+        if operation == "launch":
+            self.controller.launch_ended(profile)
+            self._auto_update_resume_after_play()
+            self._maybe_finish_background_close()
+        # The box waits for the player, and its Retry starts the next operation: nothing about
+        # the failed one may come after it (#2807).
         if profile == self._current_profile:
             # The terms dialog below says what to do; a Retry box first only fails again.
             self.game.fail(
@@ -837,21 +860,6 @@ class OperationsMixin:
             )
         if profile in self._remember_notice:
             self._show_remember_notice(profile)
-        self._notify_finished(profile, operation, False)
-        # A known problem may have a notice by now: read the feed again if the copy is
-        # half an hour old (#2093). Cached, silent on failure, off with the notices setting.
-        from ...core import notices
-
-        self._start_notices_check(fresh_seconds=notices.AFTER_FAILURE_SECONDS)
-        if operation in REPROBE_OPERATIONS:
-            # The failure may mean the files changed underneath us; never leave
-            # the last READY state (and an enabled LAUNCH) on the page.
-            self._mark_status_error(profile, message)
-            self._start(profile, "status", silent=True)
-        if operation == "launch":
-            self.controller.launch_ended(profile)
-            self._auto_update_resume_after_play()
-            self._maybe_finish_background_close()
         if terms:
             self._offer_terms(profile, operation)
         if make_room:
@@ -957,15 +965,17 @@ class OperationsMixin:
         if self._closing:
             return
         title = self._game_title(profile)
-        # A login that stopped at the terms is a valid login: only Launch is left to press.
+        # A login that stopped at the terms is a valid login: only Play is left to press.
         self._set_side_status(
-            f"Terms accepted for {title}. Press Launch again."
+            f"Terms accepted for {title}. Press Play again."
             if operation == "launch"
-            else f"Terms accepted for {title}. You are logged in: press Launch."
+            else f"Terms accepted for {title}. You are logged in: press Play."
         )
         self._start(profile, "status", silent=True)
 
     def _on_cancelled(self, profile: str, operation: str) -> None:
+        if operation == "login":
+            signin_offer.signin_ended(self.config, profile, ok=False)
         if operation == "update":
             self._forget_play_update(profile)
         if operation == "launch":

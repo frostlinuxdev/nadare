@@ -21,8 +21,8 @@ def signed_feed(monkeypatch):
     public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     fingerprint = b"\x42" * 20
     pinned = releasesig.PinnedKey(fingerprint.hex().upper(), public)
-    verify = releasesig.verify_detached
-    monkeypatch.setattr(releasesig, "verify_detached", lambda p, s: verify(p, s, key=pinned))
+    verify = releasesig.verify_bytes
+    monkeypatch.setattr(releasesig, "verify_bytes", lambda p, s: verify(p, s, key=pinned))
     clock = _Clock()
     monkeypatch.setattr(runnerindex, "time", clock)
     feed = {"doc": {}, "error": None, "clock": clock}

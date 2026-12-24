@@ -30,7 +30,6 @@ from .theme import (
     INFO,
     LINE,
     LINE_SOFT,
-    LIVE,
     MUTED,
     OK,
     PANEL,
@@ -84,10 +83,8 @@ STYLESHEET = f"""
     font-size: 13px;
     font-family: "Inter", "Cantarell", "Noto Sans", "Segoe UI", sans-serif;
 }}
-QMainWindow, QWidget#Root, QWidget#Page, QStackedWidget {{
-    background: qradialgradient(cx:0.16, cy:-0.06, radius:1.15, fx:0.12, fy:-0.10,
-        stop:0 #27406b, stop:0.38 #131d31, stop:0.75 #0a0e16, stop:1 #06080d);
-}}
+QMainWindow, QWidget#Root, QScrollArea#GameScroll QWidget#Page {{ background: {BG}; }}
+QWidget#Page, QStackedWidget {{ background: transparent; }}
 QLabel {{ background: transparent; }}
 QMessageBox, QDialog {{ background: {PANEL}; }}
 QMessageBox QLabel {{
@@ -95,14 +92,22 @@ QMessageBox QLabel {{
     selection-background-color: {ACCENT_DEEP};
     selection-color: {TEXT};
 }}
+/* The box is measured before it is on its screen, where the font can be a little wider: spare
+   room at the end of the line keeps its last letter visible (#2824). */
+QMessageBox QLabel#qt_msgbox_label, QMessageBox QLabel#qt_msgbox_informativelabel {{
+    padding-right: 18px;
+}}
 
 /* ---- typography ------------------------------------------------------- */
 QLabel#Title {{ font-size: 21px; font-weight: 800; letter-spacing: 1.5px; }}
 QLabel#Brand {{ font-size: 22px; font-weight: 800; letter-spacing: 3px; }}
-QLabel#BrandCJK {{ color: {MUTED}; font-size: 12px; font-weight: 600; }}
 QLabel#BrandDot {{ color: {ACCENT}; font-size: 22px; font-weight: 800; }}
 QLabel#Subtitle {{ color: {MUTED}; font-size: 12px; }}
 QLabel#HeroTitle {{ font-size: 31px; font-weight: 800; letter-spacing: -0.5px; }}
+QScrollArea#GameScroll QLabel#HeroTitle {{
+    font-family: "Inter Display", "Inter", sans-serif;
+    font-size: 60px; font-weight: 700; letter-spacing: -0.6px; color: #f5f5f8;
+}}
 QLabel#HeroKicker {{ color: {MUTED}; font-size: 10px; font-weight: 700;
                      letter-spacing: 2px; }}
 QLabel#Section {{ color: {MUTED}; font-size: 10px; font-weight: 700;
@@ -149,58 +154,70 @@ QLabel#Pill[state="info"] {{
 }}
 
 /* ---- sidebar ---------------------------------------------------------- */
-QWidget#Sidebar {{
-    background: rgba(5, 8, 13, 0.72);
-    border-right: 1px solid {LINE_SOFT};
-}}
 QFrame#BrandMark {{
     background: {ACCENT};
     border-radius: 10px;
 }}
 QLabel#BrandGlyph {{ color: {ACCENT_INK}; font-size: 17px; font-weight: 900; }}
-QPushButton#NavItem {{
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    text-align: left;
-    padding: 10px 13px;
-    color: {MUTED};
-    font-weight: 650;
-}}
-QPushButton#NavItem:hover {{ background: {PANEL_3}; color: {TEXT}; }}
-QPushButton#NavItem[active="true"] {{
-    background: rgba(61, 139, 253, 0.10);
-    color: {ACCENT};
-    border: 1px solid rgba(61, 139, 253, 0.18);
-}}
-QFrame#SideDivider {{ background: {LINE}; max-height: 1px; border: none; }}
-
-/* ---- sidebar installed games ----------------------------------------- */
+QLabel#RailBeta {{ color: {ACCENT_HI}; font-size: 9px; font-weight: 700;
+    background: rgba(61, 139, 253, 0.14);
+    border: 1px solid rgba(110, 168, 255, 0.45); border-radius: 6px; padding: 1px 6px; }}
+QLabel#BrandCJK {{ color: #8fa6cf; font-size: 12px; font-weight: 600; letter-spacing: 3px; }}
+QWidget#LibraryBrand, QWidget#LibraryBrand QLabel {{ background: transparent; }}
+QWidget#LibraryBrand QLabel#BrandCJK {{ color: #dbe8ff; }}
+QWidget#LibraryBrand QLabel#RailBeta {{ color: #dbe8ff; background: rgba(10, 16, 28, 0.55);
+    border-color: rgba(110, 168, 255, 0.6); }}
+QLabel#SidebarHeading {{ color: #8b9dc0; font-size: 10px; font-weight: 700;
+    letter-spacing: 2px; }}
+QLabel#RailVersion {{ color: {DIM}; font-size: 10px; background: transparent; }}
 QScrollArea#SidebarScroll {{ background: transparent; border: none; }}
 QWidget#SidebarGamesContainer {{ background: transparent; }}
-QFrame#GameRow {{
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 8px;
-}}
-QFrame#GameRow:hover {{ background: {PANEL_3}; }}
-QFrame#GameRow[active="true"] {{
-    background: rgba(61, 139, 253, 0.10);
-    border: 1px solid rgba(61, 139, 253, 0.18);
-}}
-QLabel#GameRowTitle {{ color: {TEXT_SOFT}; font-size: 12px; font-weight: 600; }}
-QLabel#GameRowTitle[dim="true"] {{ color: #566073; }}
-QLabel#GameRowTitle[active="true"] {{ color: {ACCENT}; }}
-QFrame#GameRow:hover QLabel#GameRowTitle {{ color: {TEXT}; }}
-QLabel#GameRowIcon {{ background: {PANEL_3}; border-radius: 8px; }}
-QLabel#GameRowDot {{ background: {ACCENT}; border-radius: 4px; }}
-QLabel#GameRowDot[kind="update"] {{ background: {WARN}; }}
-QLabel#GameRowDot[kind="running"] {{ background: {LIVE}; }}
-QLabel#GameRowPlaying {{ color: {LIVE}; font-size: 10px; font-weight: 600; }}
+QFrame#SidebarDivider {{ background: rgba(255, 255, 255, 46); border: none; }}
+
+/* ---- short messages --------------------------------------------------- */
+QFrame#DownloadRow {{ background: #0c121e;
+    border: 1px solid #192232;
+    border-radius: 12px; }}
+QFrame#DownloadRow:hover {{ background: #101927;
+    border-color: rgba(255, 255, 255, 0.20); }}
+QFrame#DownloadRow:focus {{ border-color: {ACCENT}; }}
+QLabel#RowTitle {{ color: #f5f5f8; font-size: 17px; font-weight: 600; }}
+QLabel#RowTitle[state="runner"] {{ font-size: 13px; }}
+QLabel#RowPercent {{ font-family: "Inter Display", "Inter", sans-serif;
+    color: #ffffff; font-size: 28px; font-weight: 700; }}
+QProgressBar#RowBar {{ height: 6px; max-height: 6px; min-height: 6px; border-radius: 3px;
+    background: #192333; }}
+QProgressBar#RowBar::chunk {{ border-radius: 3px; }}
+QPushButton#RowPrimary {{ background: {ACCENT};
+    color: {ACCENT_INK}; font-weight: 600;
+    border: 1px solid {ACCENT}; border-radius: 8px; padding: 8px 16px; }}
+QPushButton#RowPrimary:hover {{ background: {ACCENT_HI}; border-color: {ACCENT_HI}; }}
+QPushButton#RowPrimary:pressed {{ background: {ACCENT_DEEP}; border-color: {ACCENT_DEEP}; }}
+QPushButton#RowPrimary:focus {{ border-color: {TEXT}; }}
+QPushButton#RowPrimary:disabled {{ background: #16283c; color: #6d8db8; border-color: #16283c; }}
+QLabel#EmptyTitle {{ font-family: "Inter Display", "Inter", sans-serif;
+    color: #f5f5f8; font-size: 22px; font-weight: 700; }}
+QLabel#EmptyText, QLabel#PageHint {{ color: #c7c7ca; font-size: 14px; }}
+QLabel#FieldLabel, QCheckBox#Toggle[setting="true"] {{ color: #d9d9dc; font-size: 14px; }}
+QFrame#Card QLabel#Subtitle, QFrame#Card QLabel#Muted, QFrame#DownloadRow QLabel#Muted {{
+    color: #a9a9ac; }}
+QLabel#Wordmark {{ font-family: "Inter Display", "Inter", sans-serif;
+    color: #ffffff; font-size: 21px; font-weight: 800; letter-spacing: 3px; }}
+QLabel#CardTitle {{ color: #f5f5f8; font-size: 16px; font-weight: 600; }}
+QPushButton#SectionLink {{ text-align: left; background: transparent; border: none;
+    border-radius: 8px; padding: 9px 12px; color: #c7c7ca; font-size: 14px; font-weight: 500; }}
+QPushButton#SectionLink:hover {{ background: rgba(255, 255, 255, 0.07); color: {TEXT}; }}
+QPushButton#SectionLink:checked {{ background: rgba(61, 139, 253, 0.24); color: #ffffff;
+    font-weight: 600; }}
+QPushButton#SectionLink:focus {{ background: #151d2b; color: #ffffff; }}
+QPushButton#Primary[compact="true"] {{ padding: 10px 22px; font-size: 14px; }}
+QFrame#Toast[error="true"] {{ background: #0d131f; border-color: #6b3038; }}
+QFrame#Toast {{ background: #0c121c; border: 1px solid #1c2639; border-radius: 12px; }}
+QLabel#ToastText {{ color: #ececef; font-size: 14px; background: transparent; }}
 
 /* ---- top bar / breadcrumbs ------------------------------------------- */
 QWidget#TopBar {{
-    background: rgba(17, 18, 20, 0.92);
+    background: rgba(10, 15, 24, 0.92);
     border-bottom: 1px solid {LINE_SOFT};
 }}
 QLabel#Breadcrumb {{ color: {DIM}; font-size: 11px; }}
@@ -208,8 +225,8 @@ QLabel#BreadcrumbStrong {{ color: {TEXT_SOFT}; font-size: 11px; font-weight: 600
 
 /* ---- cards ------------------------------------------------------------ */
 QFrame#Card {{
-    background: {PANEL_2};
-    border: 1px solid {LINE};
+    background: #0c121e;
+    border: 1px solid #192232;
     border-radius: {CARD_RADIUS}px;
 }}
 QFrame#Hero {{
@@ -217,41 +234,60 @@ QFrame#Hero {{
     border: 1px solid {BORDER};
     border-radius: 16px;
 }}
+/* On the game page the page paints the art, behind the hero and edge to edge. */
+QScrollArea#GameScroll QFrame#Hero {{ background: transparent; border: none; border-radius: 0; }}
 QFrame#StatsBar {{
     background: {PANEL};
     border: 1px solid {LINE_SOFT};
     border-radius: 10px;
 }}
 QFrame#GameCard, QFrame#GameCard:hover {{ background: transparent; border: none; }}
-QLabel#TileTitle {{ color: #eef3fb; font-size: 11px; font-weight: 600; }}
-QLabel#LibraryTitle {{ color: #dbe4f2; font-size: 10px; }}
-QLabel#LibraryMeta {{ color: #7d8aa0; font-size: 10px; }}
+QLabel#TileTitle {{ color: #f3f3f6; font-size: 11px; font-weight: 600; }}
+QLabel#LibraryTitle {{ color: #e3e3e6; font-size: 10px; }}
+QLabel#LibraryMeta {{ color: #89898c; font-size: 10px; }}
 /* A state on a library tile: a solid pill so it reads on any art. */
 QLabel#TileBadge {{
-    background: rgba(10, 14, 22, 0.92);
+    background: rgba(8, 12, 19, 0.92);
     border: 1px solid rgba(255, 255, 255, 0.18);
     border-radius: 9px;
     padding: 0px 8px;
     font-size: 9px;
     font-weight: 700;
     letter-spacing: 1px;
-    color: #c3cbd9;
+    color: #cacacd;
 }}
 QLabel#TileBadge[state="good"] {{ color: {ACCENT}; border-color: rgba(61, 139, 253, 0.6); }}
 QLabel#TileBadge[state="warn"] {{ color: {WARN}; border-color: rgba(245, 200, 106, 0.6); }}
 QLabel#TileBadge[state="bad"] {{ color: {BAD}; border-color: rgba(255, 138, 138, 0.6); }}
 QLabel#TileBadge[state="info"] {{ color: {INFO}; border-color: rgba(138, 180, 255, 0.6); }}
-QLabel#LibrarySection {{ color: #8194b0; font-size: 10px; font-weight: 700;
-                          letter-spacing: 2px; }}
+QLabel#LibrarySection {{ color: #f5f5f8; font-size: 17px; font-weight: 600; }}
+QLabel#PageTitle {{ font-family: "Inter Display", "Inter", sans-serif; color: #f5f5f8;
+    font-size: 28px; font-weight: 700; }}
+QLabel#PosterTitle {{ color: #f2f2f5; font-size: 13px; font-weight: 600; }}
+QLabel#PosterMeta {{ color: #98989b; font-size: 12px; }}
+QLabel#CardHeart {{ color: {ACCENT_HI}; font-size: 13px; }}
+QLabel#SpotKicker {{ color: #ceced1; font-size: 13px; font-weight: 600; }}
+QLabel#SpotTitle {{ font-family: "Inter Display", "Inter", sans-serif; color: #ffffff;
+    font-size: 40px; font-weight: 700; letter-spacing: -0.4px; }}
+QLabel#SpotTitle[compact="true"] {{ font-size: 30px; }}
+QLabel#SpotWhen {{ color: #ceced1; font-size: 14px; }}
+QFrame#Spotlight QPushButton#Primary {{ border-radius: 12px; font-size: 15px; font-weight: 600;
+    padding: 0px 24px; }}
 QLabel#NewPill {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #5b8cff, stop:1 #8a5cff);
-    color: white; border-radius: 7px; font-size: 9px; font-weight: 700;
+    background: {ACCENT}; color: {ACCENT_INK};
+    border-radius: 7px; font-size: 10px; font-weight: 700;
 }}
-QLineEdit#LibrarySearch {{ background: rgba(255,255,255,0.05);
-    border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 0px 16px; }}
-QPushButton#LibraryAdd {{ background: rgba(255,255,255,0.06);
-    border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 0px 14px;
-    font-size: 11px; }}
+QLineEdit#LibrarySearch {{ background: rgba(11, 17, 27, 0.82); font-size: 14px;
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 12px; padding: 0px 10px; }}
+QLineEdit#LibrarySearch:focus {{ border-color: {ACCENT}; background: #0b111b; }}
+QComboBox#PageFilter {{ background: rgba(11, 17, 27, 0.82); color: #f2f2f5; font-size: 14px;
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 12px; padding: 0px 14px; }}
+QComboBox#PageFilter:focus {{ border-color: {ACCENT}; }}
+QPushButton#LibraryAdd {{ background: rgba(11, 17, 27, 0.82); color: #f2f2f5;
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 12px; padding: 0px 16px;
+    font-size: 14px; font-weight: 500; }}
+QPushButton#LibraryAdd:hover {{ background: #1e2a3d; }}
+QPushButton#LibraryAdd:focus {{ border-color: {ACCENT}; }}
 QPushButton#QuickPlay {{ background: #5b8cff; color: white; border-radius: 16px;
     border: 1px solid rgba(255,255,255,0.4); padding: 0px; }}
 QPushButton#QuickPlay:hover {{ background: #8a5cff; }}
@@ -294,7 +330,7 @@ QLabel#LogHeader {{ color: {MUTED}; font-size: 10px; font-weight: 700;
 
 /* ---- news ------------------------------------------------------------- */
 QScrollArea#GameScroll {{ background: {BG}; border: none; }}
-QFrame#NewsSection {{
+QFrame#NewsSection, QFrame#BannerStrip {{
     background: {PANEL};
     border: 1px solid {LINE_SOFT};
     border-radius: 14px;
@@ -309,13 +345,6 @@ QFrame#NewsCard:hover {{
     border: 1px solid {BORDER_HI};
 }}
 QLabel#NewsThumb {{ background: {CONSOLE_BG}; border-radius: 10px; }}
-QLabel#Banner {{
-    background: {PANEL_2};
-    border: 1px solid {LINE};
-    border-radius: 10px;
-    padding: 0;
-}}
-QLabel#Banner:hover {{ border: 1px solid {BORDER_HI}; }}
 QLabel#NewsTitle {{ font-weight: 600; font-size: 13px; }}
 QLabel#NewsCategory {{
     background: rgba(61, 139, 253, 0.14);
@@ -418,31 +447,82 @@ QPushButton#Danger {{
 /* Keyboard focus. "QPushButton:focus" above loses to these #id rules, so without the lines
    below Tab moved through Launch, the sidebar and every ghost button with nothing to see.
    Only the border colour changes (same width), so nothing moves. */
-QPushButton#GhostButton:focus, QPushButton#NavItem:focus {{ border: 1px solid {ACCENT}; }}
+QPushButton#GhostButton:focus {{ border: 1px solid {ACCENT}; }}
 QPushButton#Primary:focus {{ border: 1px solid {TEXT}; }}
 QPushButton#Danger:focus {{ border: 1px solid #ffb3b3; }}
-/* Over the hero art a see-through button reads as part of the picture (user sim r2v 015):
-   give the hero's buttons a dark backing, disabled ones too. */
-/* The meta line sits on a dark backing over the art (#2427): the page greys are too dim there. */
-QFrame#Hero QLabel#Muted, QFrame#Hero QLabel#Dim {{ color: #b4bccb; }}
+/* The game page's text and controls, straight on the art and its scrims. */
+QLabel#Fact, QLabel#HeroLine {{ color: #d0d0d3; font-size: 16px; }}
+QLabel#HeroLine {{ font-size: 15px; }}
+QLabel#SwitchLabel, QCheckBox#Toggle {{ color: #d9d9dc; font-size: 15px; background: transparent; }}
+QComboBox#FlatCombo {{
+    font-size: 15px; font-weight: 600; min-height: 0; padding: 0; border: none;
+}}
+QFrame#Hero QLabel#Muted, QFrame#Hero QLabel#Dim {{ color: #d0d0d3; }}
 QFrame#Hero QPushButton#GhostButton {{
-    background: rgba(10, 14, 22, 0.82);
-    border-color: rgba(255, 255, 255, 0.16);
+    background: rgba(10, 16, 25, 0.78);
+    border: 2px solid transparent;
+    border-radius: 10px;
+    color: #ececef;
 }}
-QFrame#Hero QPushButton#GhostButton:hover {{
-    background: {PANEL_3};
-    color: {TEXT};
-    border-color: {BORDER_HI};
+QFrame#Hero QPushButton#GhostButton:hover {{ background: #1e2a3d; color: #ffffff; }}
+QFrame#Hero QPushButton#GhostButton:pressed,
+QFrame#Hero QPushButton#GhostButton:open {{ background: #1e2a3d; }}
+QFrame#Hero QPushButton#GhostButton:focus {{ border-color: {ACCENT_HI}; }}
+QFrame#Hero QPushButton#GhostButton:disabled {{ color: #939396; }}
+QFrame#Hero QPushButton#GhostButton[action="true"] {{
+    border-radius: 14px;
+    padding: 0 22px;
+    font-size: 15px;
+    font-weight: 600;
 }}
-QFrame#Hero QPushButton#GhostButton:focus {{ border: 1px solid {ACCENT}; }}
-QFrame#Hero QPushButton#GhostButton:disabled {{
-    background: rgba(10, 14, 22, 0.72);
-    color: #8a94a8;
-    border-color: rgba(255, 255, 255, 0.08);
+QScrollArea#GameScroll QPushButton#Primary, QScrollArea#GameScroll QPushButton#Danger,
+QScrollArea#GameScroll QPushButton#Playing, QScrollArea#GameScroll QPushButton#Playing:disabled {{
+    border-width: 2px;
+    border-radius: 14px;
+    padding: 0 26px;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0px;
 }}
+QScrollArea#GameScroll QPushButton#Danger {{ background: #35181d; border-color: #7a3a42; }}
+QScrollArea#GameScroll QPushButton#Danger:hover {{ background: #4a2027; }}
+QScrollArea#GameScroll QPushButton#Playing, QScrollArea#GameScroll QPushButton#Playing:disabled {{
+    border-color: transparent; background: #163255; color: #a9caff;
+}}
+QScrollArea#GameScroll QPushButton#StopButton {{
+    border: 2px solid transparent; border-radius: 14px; background: rgba(10, 16, 25, 0.86);
+}}
+QScrollArea#GameScroll QPushButton#StopButton:hover {{ background: #4a2027; }}
+QScrollArea#GameScroll QPushButton#StopButton:focus {{ border-color: {ACCENT_HI}; }}
+QFrame#ProgressStrip {{ background: rgba(10, 16, 25, 0.86); border: none; border-radius: 14px; }}
+QFrame#ProgressStrip QLabel#Hint {{ color: #ececef; font-size: 14px; }}
+QPushButton#StripLink {{
+    background: transparent; border: none; border-radius: 4px; padding: 0 2px;
+    color: {ACCENT_HI}; font-size: 13px; font-weight: 600; min-height: 0;
+}}
+QPushButton#StripLink:hover {{ color: #ffffff; }}
+QPushButton#StripLink:focus {{ color: #ffffff; text-decoration: underline; }}
+/* Known issues: a line on the art, and the card it opens. */
+QPushButton#IssueChip {{ font-size: 14px; font-weight: 500; }}
+QFrame#IssueLine {{ background: transparent; border: none; }}
+QFrame#IssuePopup {{ background: #0c121c; border: 1px solid #1c2639; border-radius: 14px; }}
+QLabel#IssueText {{ color: #ececef; font-size: 14px; }}
+QLabel#IssueFixed {{ color: {ACCENT_HI}; font-size: 13px; }}
+QPushButton#IssueUpdate, QPushButton#IssueLink {{
+    background: #171f2e; border: 2px solid transparent; border-radius: 8px;
+    padding: 5px 12px; color: #ececef; font-size: 13px; font-weight: 600;
+}}
+QPushButton#IssueUpdate {{ background: {ACCENT}; color: {ACCENT_INK}; }}
+QPushButton#IssueLink:hover {{ background: #1e2a3d; }}
+QPushButton#IssueUpdate:hover {{ background: {ACCENT_HI}; }}
+QPushButton#IssueUpdate:focus, QPushButton#IssueLink:focus {{ border-color: {ACCENT_HI}; }}
+/* The small news at the foot of the first screen: the picture and its title, no frame. */
+QFrame#NewsTile {{ background: transparent; border: none; border-radius: 12px; }}
+QFrame#NewsTile:hover {{ background: rgba(255, 255, 255, 0.08); }}
+QLabel#NewsTileTitle {{ color: #e0e0e3; font-size: 13px; font-weight: 500; }}
 /* Stop next to PLAYING: solid, so it is found on any art. */
 QPushButton#StopButton {{
-    background: rgba(10, 14, 22, 0.92);
+    background: rgba(8, 12, 19, 0.92);
     border: 1px solid rgba(255, 138, 138, 0.55);
     border-radius: 10px;
     color: {BAD};
@@ -470,16 +550,17 @@ QPushButton#Playing, QPushButton#Playing:disabled {{
 }}
 QPushButton::menu-indicator {{ image: none; width: 0; }}
 QMenu {{
-    background: {PANEL_2};
-    border: 1px solid {LINE};
-    border-radius: 8px;
-    padding: 4px;
+    background: #0c121c;
+    border: 1px solid #1c2639;
+    border-radius: 14px;
+    padding: 7px;
     color: {TEXT};
+    font-size: 14px;
 }}
-QMenu::item {{ padding: 7px 18px; border-radius: 6px; }}
-QMenu::item:selected {{ background: rgba(61, 139, 253, 0.14); color: {ACCENT}; }}
+QMenu::item {{ padding: 11px 16px; border-radius: 8px; }}
+QMenu::item:selected {{ background: #171f2e; color: #ffffff; }}
 QMenu::item:disabled {{ color: {DISABLED_TEXT}; }}
-QMenu::separator {{ height: 1px; background: {LINE}; margin: 4px 8px; }}
+QMenu::separator {{ height: 1px; background: #1c2639; margin: 6px 8px; }}
 QPushButton#Danger:hover {{ background: rgba(255, 138, 138, 0.22); }}
 QPushButton#Danger:pressed {{ background: rgba(255, 138, 138, 0.30); }}
 
@@ -612,6 +693,16 @@ QPlainTextEdit#Console {{
     selection-background-color: #16283c;
     selection-color: {ACCENT};
 }}
+QTextBrowser#Terms {{
+    background: #f3f5f9;
+    border: 1px solid {LINE_SOFT};
+    border-radius: 12px;
+    font-size: 14px;
+    color: #14181f;
+    padding: 10px 12px;
+    selection-background-color: #1a4fa3;
+    selection-color: #ffffff;
+}}
 QTextBrowser#Report {{
     background: {CONSOLE_BG};
     border: 1px solid {LINE_SOFT};
@@ -640,8 +731,9 @@ QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QScrollArea > QWidget {{ background: transparent; }}
 QScrollArea > QWidget#LibraryContainer {{ background: transparent; }}
 QScrollBar:vertical {{ background: transparent; width: 12px; margin: 2px; }}
-QScrollBar::handle:vertical {{ background: {SCROLL}; border-radius: 5px; min-height: 36px; }}
+QScrollBar::handle:vertical {{ background: {SCROLL}; border-radius: 3px; min-height: 36px; }}
 QScrollBar::handle:vertical:hover {{ background: {SCROLL_HI}; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QScrollBar:horizontal {{ background: transparent; height: 12px; margin: 2px; }}
 QScrollBar::handle:horizontal {{ background: {SCROLL}; border-radius: 5px; min-width: 36px; }}
@@ -654,4 +746,88 @@ QToolTip {{
     padding: 5px 7px;
     border-radius: 6px;
 }}
+
+/* ---- surfaces and controls: tones instead of outlines, round ends, one type scale ------- */
+QLabel#PageTitle {{ font-size: 32px; font-weight: 700; letter-spacing: -0.3px; }}
+QFrame#Card, QFrame#DownloadRow {{ background: rgba(16, 28, 50, 0.72);
+    border: 1px solid rgba(110, 168, 255, 0.24); border-radius: 20px; }}
+QFrame#DownloadRow:hover {{ background: rgba(28, 44, 74, 0.80); }}
+QFrame#DownloadRow:focus {{ border-color: {ACCENT}; }}
+QLabel#CardTitle {{ font-size: 18px; }}
+QFrame#Card QLabel#Subtitle, QFrame#Card QLabel#Muted, QFrame#DownloadRow QLabel#Muted {{
+    color: #a5a5ad; font-size: 14px; }}
+QLabel#FieldLabel, QCheckBox#Toggle[setting="true"] {{ color: #ececf0; font-size: 16px; }}
+QLabel#RowTitle {{ font-size: 20px; }}
+QLabel#RowTitle[state="runner"] {{ font-size: 15px; }}
+QLabel#PosterTitle {{ font-size: 15px; }}
+QLabel#PosterMeta {{ font-size: 13px; color: #b4b4ba; }}
+QPushButton#GhostButton {{ background: rgba(255, 255, 255, 0.10);
+    border: 2px solid rgba(110, 168, 255, 0.20);
+    border-radius: 18px;
+    padding: 9px 18px; color: #ececf0; font-size: 14px; font-weight: 600; }}
+QPushButton#GhostButton:hover {{ background: rgba(255, 255, 255, 0.18); color: #ffffff; }}
+QPushButton#GhostButton:focus {{ border-color: {ACCENT_HI}; }}
+QPushButton#GhostButton:disabled {{ background: rgba(255, 255, 255, 0.05); color: #3e567f; }}
+/* A dialog's unnamed buttons, message boxes included, look like the pages' own. */
+QDialog QPushButton {{ background: rgba(255, 255, 255, 0.10);
+    border: 2px solid rgba(110, 168, 255, 0.20); border-radius: 18px;
+    padding: 9px 18px; color: #ececf0; font-size: 14px; font-weight: 600; }}
+QDialog QPushButton:hover {{ background: rgba(255, 255, 255, 0.18); color: #ffffff; }}
+QDialog QPushButton:focus {{ border-color: {ACCENT_HI}; }}
+QDialog QPushButton:disabled {{ background: rgba(255, 255, 255, 0.05); color: #3e567f; }}
+QDialog QPushButton#Primary, QDialog QPushButton#Danger {{ border-width: 2px;
+    border-radius: 18px; font-weight: 700; letter-spacing: 0px; }}
+QTableWidget QPushButton#GhostButton {{ border-radius: 12px; padding: 5px 14px; }}
+/* Cancel first and the main button last, whatever the desktop's own order is. */
+QDialogButtonBox {{ button-layout: 3; }}
+QMessageBox {{ button-layout: 3; }}
+QPushButton#RowPrimary, QPushButton#Primary[compact="true"] {{ border-width: 2px;
+    border-radius: 19px; padding: 8px 22px; min-height: 18px; font-size: 14px; font-weight: 600;
+    letter-spacing: 0px; }}
+QFrame#Card QLineEdit, QFrame#Card QComboBox, QFrame#Card QAbstractSpinBox {{
+    background: rgba(255, 255, 255, 0.10); border: 2px solid transparent;
+    border-radius: 12px; padding: 9px 14px;
+    font-size: 15px; }}
+QFrame#Card QAbstractSpinBox {{ padding-right: 26px; }}
+QFrame#Card QLineEdit:hover, QFrame#Card QComboBox:hover, QFrame#Card QAbstractSpinBox:hover {{
+    background: rgba(255, 255, 255, 0.15); }}
+QFrame#Card QLineEdit:focus, QFrame#Card QComboBox:focus, QFrame#Card QAbstractSpinBox:focus {{
+    border-color: {ACCENT}; }}
+QFrame#Card QLineEdit:read-only, QFrame#Card QLineEdit:disabled {{
+    background: rgba(255, 255, 255, 0.05); }}
+QLineEdit#LibrarySearch, QComboBox#PageFilter {{ background: rgba(16, 25, 40, 0.72);
+    border: 2px solid rgba(110, 168, 255, 0.22); border-radius: 18px; font-size: 15px; }}
+QLineEdit#LibrarySearch:focus, QComboBox#PageFilter:focus {{ background: #151d2b;
+    border-color: {ACCENT}; }}
+QPushButton#LibraryAdd {{ background: rgba(16, 25, 40, 0.72);
+    border: 2px solid rgba(110, 168, 255, 0.22);
+    border-radius: 18px;
+    padding: 0px 20px; }}
+QPushButton#LibraryAdd:hover {{ background: rgba(255, 255, 255, 0.15); }}
+QPushButton#SectionLink {{ border-radius: 17px; padding: 11px 16px; font-size: 14px; }}
+QPushButton#SectionLink:checked {{ background: rgba(61, 139, 253, 0.20); color: #dbe8ff;
+    border: 1px solid rgba(110, 168, 255, 0.45); padding: 10px 15px; }}
+QTabBar::tab {{ font-size: 15px; }}
+QFrame#DownloadRow QLabel#Pill {{ background: transparent; border: none; padding: 0px;
+    color: #a5a5ad; font-size: 13px; letter-spacing: 0px; }}
+QLabel#TileBadge {{ border: none; border-radius: 11px; background: rgba(8, 12, 19, 0.78);
+    font-size: 11px; font-weight: 600; letter-spacing: 0px; padding: 0px 10px; }}
+QLabel#TileBadge[state="good"] {{ color: #ffffff; }}
+QFrame#Hero QPushButton#GhostButton {{ background: rgba(13, 20, 32, 0.62); }}
+QFrame#Hero QPushButton#GhostButton[inline="true"] {{ background: rgba(255, 255, 255, 0.14);
+    border-width: 1px; border-radius: 11px; padding: 0px 12px; font-size: 13px; }}
+QFrame#Hero QPushButton#GhostButton[action="true"] {{ background: rgba(40, 55, 81, 0.90); }}
+QFrame#Hero QPushButton#GhostButton:hover, QFrame#Hero QPushButton#GhostButton:open,
+QFrame#Hero QPushButton#GhostButton[action="true"]:hover,
+QFrame#Hero QPushButton#GhostButton[action="true"]:open {{
+    background: rgba(53, 73, 107, 0.94); }}
+QFrame#Hero QPushButton#GhostButton[action="true"],
+QScrollArea#GameScroll QPushButton#Primary, QScrollArea#GameScroll QPushButton#Danger,
+QScrollArea#GameScroll QPushButton#Playing, QScrollArea#GameScroll QPushButton#Playing:disabled,
+QScrollArea#GameScroll QPushButton#StopButton {{ border-radius: 26px; }}
+QFrame#Spotlight QPushButton#Primary {{ border-radius: 23px; font-size: 16px; }}
+/* Keyboard focus again, last: the rules above for the same buttons would hide it. */
+QPushButton#SectionLink:focus {{ border: 1px solid {ACCENT_HI}; padding: 10px 15px; }}
+QScrollArea#GameScroll QPushButton#Danger:focus {{ border-color: #ffb3b3; }}
+QPlainTextEdit#Console:focus {{ border-color: {ACCENT}; }}
 """

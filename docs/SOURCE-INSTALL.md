@@ -142,7 +142,7 @@ entry point (`app.run_gui` → `nadare.gui.run`).
 
 - **CZN:** INSTALL creates the prefix, installs Microsoft's WebView2 Runtime
   (downloaded from Microsoft), fetches the game (~270 MB) and builds the PCSDK
-  stub. LOG IN shows a QR code — approve it in the STOVE mobile app. LAUNCH
+  stub. LOG IN shows a QR code — approve it in the STOVE mobile app. PLAY
   refreshes the game token, applies updates, then starts the game, which
   downloads its own several-GB content on first run.
   - **Remember me / Log out:** *Settings → Account → Remember me* keeps the STOVE

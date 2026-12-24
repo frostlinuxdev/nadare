@@ -103,7 +103,7 @@ def test_paused_predownload_keeps_play_and_resumes_from_line(window):
     window.open_game("a")
     page = window.game
     page.set_status(Status("installed", data={"predownload_version": "4.0.0"}))
-    assert page.primary.text() == "LAUNCH"
+    assert page.primary.text() == "PLAY"
     assert page.cancel_paused_button.isHidden() and page.console.isHidden()
     assert "paused" in page.predownload_btn.text() and "Resume" in page.predownload_btn.text()
     page.action_requested.disconnect()

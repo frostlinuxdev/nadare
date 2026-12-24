@@ -7,7 +7,7 @@ Nadare can add games beyond its hand-built backends in two ways:
 | `direct-<game>` | Nadare installs the game directly. Some games still start through a publisher launcher. | Brown Dust 2, Wuthering Waves, GFL2 |
 | `launcher-<game>` | The publisher's own installer and launcher run under DW-Proton. | NIKKE |
 
-Every catalog game carries a support tier, shown on its card in the **Store** (the first item in the sidebar; search it and filter by tier) and again on its page:
+Every catalog game carries a support tier, shown on its card in the **Store** (in the sidebar; search it and filter by tier) and again on its page:
 
 | Tier | Meaning | Games |
 |---|---|---|
@@ -99,8 +99,8 @@ updates itself once (a minute or two).
 ### Manifests that are wrapped
 
 A few publishers wrap their file list. Neverness to Everness's `ResList.bin` is an AES-CBC
-wrapper around zlib-compressed XML; `core/sources/nte.py` unwraps it with the small AES decryptor
-in `core/sources/_aes.py`. Nadare ships no crypto library. How a given wrapper is opened is a
+wrapper around zlib-compressed XML; `core/sources/nte.py` unwraps it with the AES helper
+in `core/sources/_aes.py`, which uses the `cryptography` package. How a given wrapper is opened is a
 per-game project decision; keep research notes out of this repository.
 
 ## Launch options

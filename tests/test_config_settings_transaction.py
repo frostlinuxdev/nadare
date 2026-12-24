@@ -181,6 +181,38 @@ def test_settings_form_keeps_live_state_private_until_replace(config, monkeypatc
         app.processEvents()
 
 
+def test_a_failed_automatic_save_is_said_once_and_saved_by_the_next_change(config, monkeypatch):
+    from PyQt6.QtWidgets import QApplication, QMessageBox
+
+    from nadare.gui.settings import SettingsPage
+
+    app = QApplication.instance() or QApplication([])
+    page = SettingsPage()
+    shown = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: shown.append(args[2]))
+    real = os.replace
+
+    def broken(*args):
+        raise OSError("injected replace failure")
+
+    try:
+        page.load_app_only(config)
+        page.download_speed_limit.setValue(3)
+        monkeypatch.setattr("nadare.core.config.os.replace", broken)
+        page._save_app_now()
+        page._save_app_now()
+        assert len(shown) == 1
+        monkeypatch.setattr("nadare.core.config.os.replace", real)
+        page.check_updates.setChecked(not page.check_updates.isChecked())
+        page._save_app_now()
+        # The value that could not be written the first time is written now.
+        assert config.data["download_speed_limit"] == 3
+        assert not page._has_unsaved_changes()
+    finally:
+        page.deleteLater()
+        app.processEvents()
+
+
 def test_draft_save_preserves_symlink_and_publishes_only_after_replace(config, monkeypatch):
     link = config.path.with_name("link.json")
     link.symlink_to(config.path)

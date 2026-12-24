@@ -56,8 +56,8 @@ def test_a_heartbeat_that_loaded_before_the_end_does_not_reopen_the_session(monk
     real_load = playtime._load
     loaded, go = threading.Event(), threading.Event()
 
-    def slow_load(name):
-        data = real_load(name)
+    def slow_load(name, **kwargs):
+        data = real_load(name, **kwargs)
         if threading.current_thread().name == "beat" and not loaded.is_set():
             loaded.set()
             go.wait(2.0)  # the heartbeat has read the open session and is about to save it

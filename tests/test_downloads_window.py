@@ -65,7 +65,9 @@ def _window(tmp_path: Path, monkeypatch) -> MainWindow:
         config.add_profile(name, backend="direct-pgr", title=name.upper())
     config.add_profile("w", backend="wine", title="W")
     config.save()
-    return MainWindow(config)
+    window = MainWindow(config)
+    window.downloads.resize(1200, 700)  # wide enough for the state badges
+    return window
 
 
 def _close(window, qapp) -> None:

@@ -401,7 +401,7 @@ def test_game_page_and_settings_page_offer_the_button(qapp) -> None:
     view = GameView()
     view._profile = "demo"
     view.report_requested.connect(seen.append)
-    view.report.click()
+    view.report.trigger()
     page = SettingsPage()
     page._profile = "demo2"
     page.report_requested.connect(seen.append)

@@ -31,6 +31,8 @@ import zstandard
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from . import diskspace
+from .backends import BackendError
 from .events import Cancel, Cancelled, Event
 
 __all__ = [
@@ -280,10 +282,13 @@ class _Fields:
 
 def _zstd_decompress(data: bytes, size: int, label: str) -> bytes:
     try:
-        out = zstandard.ZstdDecompressor().decompress(data, max_output_size=size)
-    except Exception as exc:
+        # ``max_output_size`` holds only for a frame that does not state its own size: one that
+        # does is unpacked to that size, whatever the limit says.
+        if zstandard.frame_content_size(data) > size:
+            raise RailError(f"zstd {label} is larger than declared")
+        return zstandard.ZstdDecompressor().decompress(data, max_output_size=size)
+    except zstandard.ZstdError as exc:
         raise RailError(f"invalid zstd {label}") from exc
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -827,6 +832,8 @@ def _download_file(
         _refuse_symlinks(dest, parts)
         if target.is_symlink():
             raise RailError(f"refusing to replace the symlink {target}")
+        if cancel is not None:
+            cancel.raise_if_cancelled()  # Stop during the check: leave the old file
         os.replace(temporary, target)
         temporary = None
     finally:
@@ -837,6 +844,33 @@ def _download_file(
                 pass
             except OSError:
                 pass
+
+
+def _check_room(dest: Path, files: Iterable[tuple[Entry, tuple[str, ...]]]) -> None:
+    """Refuse (``BackendError``, code 4) when ``dest`` has no room for what changed.
+
+    By size only, before any file is read: a missing file counts in full, a replaced one for
+    what it grows. On top come the largest new file, which is complete beside its old copy
+    before it takes over, and the bundles, which are kept until the install ends.
+    """
+    growth = largest = 0
+    bundles: dict[int, int] = {}
+    for entry, parts in files:
+        try:
+            info = dest.joinpath(*parts).lstat()
+            have = info.st_size if stat.S_ISREG(info.st_mode) else 0
+        except FileNotFoundError:
+            have = -1
+        except OSError as exc:
+            raise RailError(f"cannot inspect {dest.joinpath(*parts)}: {exc}") from exc
+        if have == entry.size:
+            continue
+        growth += entry.size - max(0, have)
+        largest = max(largest, entry.size if have > 0 else 0)
+        for chunk in entry.chunks:
+            if isinstance(chunk, _PackedChunk):
+                bundles[chunk.group_id] = chunk.group_size
+    diskspace.check_space(dest, growth + largest + sum(bundles.values()))
 
 
 def _install(
@@ -904,6 +938,7 @@ def _install(
             raise RailError(f"cannot create directory {target}: {exc}") from exc
 
     files = [item for item in entries if not item[1].is_dir]
+    _check_room(dest, ((entry, parts) for _repo, entry, parts in files))
     total_files = len(files)
     total_bytes = sum(entry.size for _repo, entry, _parts in files)
     done_files = 0
@@ -1013,7 +1048,7 @@ def install(
     try:
         with ExitStack() as stack:
             return _install(_ChunkSource(fetch, stack), repos, dest, emit, cancel, ledger)
-    except (RailError, Cancelled):
+    except (RailError, BackendError, Cancelled):
         _drop_empty_partial_dir(dest)
         raise
     except Exception as exc:

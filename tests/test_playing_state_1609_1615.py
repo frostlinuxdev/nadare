@@ -118,7 +118,7 @@ def test_busy_launch_updates_sidebar_card_and_played_once(tmp_path, qtbot, monke
     assert calls == ["g"]
     assert config.profiles["g"]["last_played"]
     assert window._busy["g"] == "launch"
-    assert not window.sidebar_games._rows["g"].playing_label.isHidden()
+    assert window.sidebar_games._rows["g"].dot.property("kind") == "running"
     assert window.library._cards["g"].property("running") is True
     window.close()
 

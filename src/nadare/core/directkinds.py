@@ -245,7 +245,6 @@ BUILTIN_BACKENDS: dict[str, str] = {
     "stove-czn": "nadare.backends.czn.backend:CznBackend",
     "wine": "nadare.backends.wine:WineBackend",
     "steam": "nadare.backends.steam:SteamBackend",
-    "script": "nadare.backends.script:ScriptBackend",
     "arknights-yostar": "nadare.backends.arknights:ArknightsBackend",
     "stellasora-yostar": "nadare.backends.stellasora:StellaSoraBackend",
     "hbr-yostar": "nadare.backends.hbr:HbrBackend",
@@ -255,6 +254,7 @@ BUILTIN_BACKENDS: dict[str, str] = {
 }
 
 #: Each generic profile is a different game; any number of profiles is allowed.
+#: ``script`` no longer runs; an old settings file can still name it until it is retired.
 UNLIMITED_KINDS = frozenset({"wine", "script", "steam"})
 
 StorageClass = Literal["catalog", "generic"]

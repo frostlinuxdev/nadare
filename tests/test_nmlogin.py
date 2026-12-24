@@ -29,7 +29,7 @@ class FakeStore:
         self.gets = 0
         self.fail = False
 
-    def get(self, profile):
+    def get(self, profile, **_kw):
         self.gets += 1
         return self.data.get(profile)
 
@@ -343,7 +343,7 @@ def test_keyring_read_failure_is_retried_on_the_next_session_lookup(tmp_path, mo
     class FailOnceStore:
         calls = 0
 
-        def get(self, profile):
+        def get(self, profile, **_kw):
             self.calls += 1
             if self.calls == 1:
                 raise SecretStoreError("temporarily locked")
@@ -711,7 +711,7 @@ def test_a_chosen_helper_is_downloaded_on_the_first_sign_in(tmp_path, store, mon
     seen = helper_that(monkeypatch, make_jwt("P4"))
     installed = []
     monkeypatch.setattr(signin_helper, "command", lambda pin=None: ["h"] if installed else None)
-    monkeypatch.setattr(signin_helper, "wanted", lambda data, pin=None: True)
+    monkeypatch.setattr(signin_helper, "wanted", lambda data, *, profile: profile == "mongil")
     monkeypatch.setattr(
         signin_helper, "install", lambda pin=None, emit=None, cancel=None: installed.append(1)
     )
@@ -722,7 +722,7 @@ def test_a_chosen_helper_is_downloaded_on_the_first_sign_in(tmp_path, store, mon
 
 
 def test_a_failed_helper_download_falls_back_to_pasting(tmp_path, store, monkeypatch, sign_in):
-    monkeypatch.setattr(signin_helper, "wanted", lambda data, pin=None: True)
+    monkeypatch.setattr(signin_helper, "wanted", lambda data, *, profile: profile == "mongil")
 
     def broken(pin=None, emit=None, cancel=None):
         raise signin_helper.HelperError("the sign-in helper could not be downloaded (offline)")
@@ -736,7 +736,7 @@ def test_a_failed_helper_download_falls_back_to_pasting(tmp_path, store, monkeyp
 
 
 def test_without_a_yes_nothing_is_downloaded(tmp_path, store, monkeypatch, sign_in):
-    monkeypatch.setattr(signin_helper, "wanted", lambda data, pin=None: False)
+    monkeypatch.setattr(signin_helper, "wanted", lambda data, *, profile: False)
     monkeypatch.setattr(signin_helper, "install", lambda *a, **k: pytest.fail("downloaded unasked"))
     sign_in(make_jwt("P6"))
     b = make_backend(tmp_path)

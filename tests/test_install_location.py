@@ -80,8 +80,6 @@ def test_advanced_prefix_stops_following_and_persists(tmp_path, qapp):
         assert not d.prefix_row.isHidden()
         d.prefix.setText(custom)
         d.prefix.textEdited.emit(d.prefix.text())
-        d.prefix_toggle.click()
-        assert d.prefix_row.isHidden()
         d.set_install_dir(str(tmp_path / "other-game"))
         assert d.prefix.text() == custom
         assert d.create_profile() == "arknights"

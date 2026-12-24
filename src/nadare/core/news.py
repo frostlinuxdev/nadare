@@ -87,15 +87,14 @@ def https_on(value: Any, hosts: tuple[str, ...]) -> str | None:
     url = str(value or "").strip()
     if not url:
         return None
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError:  # a malformed address or port
+        return None
     if parsed.scheme != "https" or parsed.hostname not in hosts:
         return None
-    if parsed.username or parsed.password:
-        return None
-    try:
-        if parsed.port is not None:
-            return None
-    except ValueError:
+    if parsed.username or parsed.password or port is not None:
         return None
     return url
 
@@ -356,7 +355,7 @@ def normalize_item(raw: Any) -> dict[str, Any] | None:
     image = str(image).strip() if image else None
     try:
         published = int(raw.get("published_at") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         published = 0
     item = {
         "pinned": raw.get("pinned") is True,
@@ -423,7 +422,7 @@ def write_cache(key: str, result: NewsResult) -> None:
 def _is_fresh(entry: dict[str, Any], ttl: int, now_ms: int) -> bool:
     try:
         fetched = int(entry.get("fetched_at") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     age = now_ms - fetched
     return 0 <= age < ttl * 1000  # a future timestamp is stale, not eternally fresh
@@ -647,6 +646,7 @@ def load(
     now_ms: int | None = None,
     hero_categories: tuple[str, ...] = (),
     hero_key: Callable[[dict[str, Any]], Any] | None = None,
+    with_hero: bool = True,
     deadline: float = NEWS_DEADLINE,
     cancel=None,
 ) -> NewsResult:
@@ -658,6 +658,7 @@ def load(
     newest with an image when none match). A ``hero_key`` callable overrides
     both: the item with the greatest non-``None`` key wins. It is cached under
     ``{slug}-hero`` so the library/game page picks it up like any other art.
+    ``with_hero=False`` leaves it out, for a game whose background has a source of its own.
     """
     end = time.monotonic() + max(0.1, float(deadline))
     try:
@@ -684,7 +685,7 @@ def load(
                 if image and index < MAX_NEWS_IMAGES:
                     slug_ = f"{base_slug}-news-{_item_slug(item['id'])}"
                     tasks.append((("thumb", index), image, slug_, "thumb"))
-            chosen = _hero_index(items, hero_categories, hero_key)
+            chosen = _hero_index(items, hero_categories, hero_key) if with_hero else None
             if chosen is not None:
                 image = items[chosen].get("image")
                 tasks.append((("hero", chosen), image, base_slug, "official-hero"))

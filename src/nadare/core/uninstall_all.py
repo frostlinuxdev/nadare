@@ -85,11 +85,6 @@ UMU_NOTE = (
 )
 
 
-def umu_folder() -> Path:
-    """umu's own data folder: ``~/.local/share/umu`` whatever ``XDG_DATA_HOME`` says."""
-    return Path.home() / ".local" / "share" / "umu"
-
-
 def _running_from(root: Path) -> list[str]:
     """Processes whose program file is inside ``root`` (``"name (pid)"``), e.g. a game's
     pressure-vessel started by any umu app."""

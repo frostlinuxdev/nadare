@@ -7,11 +7,13 @@ from __future__ import annotations
 import html as _html
 import logging
 import os
-from collections.abc import Iterable, Mapping
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QItemSelection, QItemSelectionModel, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QFont, QFontDatabase
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -32,7 +34,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core import logfmt, logview, paths, report, runlog, timeline
-from . import i18n
+from . import i18n, waiting
 from .copy_feedback import flash_copied
 from .library_cards import FlowLayout
 from .theme import (
@@ -179,6 +181,10 @@ def _format_event_line(ev: timeline.TimelineEvent, *, redact: bool) -> tuple[str
     return f"{hms}  {tag}  {msg}", raw, color
 
 
+#: A line in the tree: its key or text, and how many earlier siblings have the same one.
+type _Name = tuple[str, int]
+
+
 class LogsDialog(QDialog):
     """Per-game unified chronological timeline viewer (#2508)."""
 
@@ -262,6 +268,7 @@ class LogsDialog(QDialog):
         row1 = QHBoxLayout()
         row1.setSpacing(8)
         self.scope_combo = QComboBox()
+        self.scope_combo.setAccessibleName(i18n.tr("Which logs to show"))
         self._populate_scopes()
         self.scope_combo.currentIndexChanged.connect(self._on_scope_changed)
         row1.addWidget(self.scope_combo)
@@ -281,6 +288,7 @@ class LogsDialog(QDialog):
 
         self.search = QLineEdit()
         self.search.setPlaceholderText(i18n.tr("Search…"))
+        self.search.setAccessibleName(i18n.tr("Search the log"))
         self.search.setClearButtonEnabled(True)
         row1.addWidget(self.search, 1)
 
@@ -571,6 +579,7 @@ class LogsDialog(QDialog):
                     break
             self._initialized_expansion = True
 
+        marked = self._marked_lines()
         self.tree.blockSignals(True)
         self.tree.clear()
         self._error_items = []
@@ -646,6 +655,83 @@ class LogsDialog(QDialog):
         self.tree.blockSignals(False)
         self.status_strip.setText(_status_strip_html(runs[0] if runs else None))
         self.jump_error_btn.setEnabled(bool(self._error_items))
+        self._mark_lines(*marked)
+
+    def _children_by_name(self, parent: QTreeWidgetItem) -> Iterator[tuple[_Name, QTreeWidgetItem]]:
+        """Each child with a name that a rebuilt tree gives the same line: its key or text, and
+        how many lines before it have the same one."""
+        seen: Counter[str] = Counter()
+        for idx in range(parent.childCount()):
+            child = parent.child(idx)
+            if child is None:
+                continue
+            text = str(child.data(0, _ROLE_KEY) or child.data(0, _ROLE_RAW) or "")
+            yield (text, seen[text]), child
+            seen[text] += 1
+
+    def _marked_lines(self) -> tuple[set[tuple[_Name, ...]], tuple[_Name, ...] | None]:
+        """The selected lines and the current one, by name, to find them after a rebuild."""
+        current = self.tree.currentItem()
+        items = self.tree.selectedItems()
+        wanted = [*items, current] if current is not None else items
+        root = self.tree.invisibleRootItem()
+        # The names below each parent, by the parent's own name: worked out once per parent.
+        below: dict[tuple[_Name, ...], list[_Name]] = {}
+
+        def name(item: QTreeWidgetItem) -> tuple[_Name, ...]:
+            parent = item.parent()
+            above = () if parent is None else name(parent)
+            holder = root if parent is None else parent
+            if above not in below:
+                below[above] = [key for key, _child in self._children_by_name(holder)]
+            return (*above, below[above][holder.indexOfChild(item)])
+
+        named = [name(item) for item in wanted]
+        return set(named[: len(items)]), named[-1] if current is not None else None
+
+    def _mark_lines(
+        self, selected: set[tuple[_Name, ...]], current: tuple[_Name, ...] | None
+    ) -> None:
+        """Select those lines again where they are still shown; the view does not move."""
+        wanted = selected | ({current} if current is not None else set())
+        if not wanted:
+            return
+        above = {path[:depth] for path in wanted for depth in range(1, len(path))}
+
+        now: QTreeWidgetItem | None = None
+        selection = QItemSelection()
+
+        def walk(parent: QTreeWidgetItem, path: tuple[_Name, ...]) -> None:
+            # One range per stretch of selected lines: selecting tens of thousands one by one
+            # took over a minute.
+            nonlocal now
+            first = last = None
+            for key, child in self._children_by_name(parent):
+                here = (*path, key)
+                if here == current:
+                    now = child
+                if here in selected:
+                    first, last = first or child, child
+                elif first is not None:
+                    selection.select(
+                        self.tree.indexFromItem(first), self.tree.indexFromItem(last)
+                    )
+                    first = None
+                if here in above:
+                    walk(child, here)
+            if first is not None:
+                selection.select(self.tree.indexFromItem(first), self.tree.indexFromItem(last))
+
+        walk(self.tree.invisibleRootItem(), ())
+        if now is not None:
+            self.tree.setAutoScroll(False)
+            self.tree.setCurrentItem(now, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
+            self.tree.setAutoScroll(True)
+            if now in self._error_items:
+                self._error_cursor = self._error_items.index(now) + 1
+        model = self.tree.selectionModel()
+        if model is not None and not selection.isEmpty():
+            model.select(selection, QItemSelectionModel.SelectionFlag.ClearAndSelect)
 
     def _ensure_run_built(self, run_item: QTreeWidgetItem) -> None:
         """Build the lines of a run shown collapsed, keeping Jump to error in order (#2571)."""
@@ -922,16 +1008,25 @@ class LogsDialog(QDialog):
 
     def selected_text(self) -> str:
         """Copy text of the current selection, or the full visible timeline if none selected."""
-        chosen = self.tree.selectedItems()
-        if not chosen:
+        if not self.tree.selectedItems():
             return self.current_text()
         lines: list[str] = []
-        for item in chosen:
-            if item.data(0, _ROLE_KIND) in {"run", "group", "orphans"}:
-                self._collect_item_lines(item, lines)
-            else:
-                raw = item.data(0, _ROLE_RAW) or item.text(0)
-                lines.append(str(raw))
+
+        def walk(parent: QTreeWidgetItem) -> None:
+            # In the order shown, not the order clicked, and a marked run's lines only once.
+            for idx in range(parent.childCount()):
+                item = parent.child(idx)
+                if item is None:
+                    continue
+                if not item.isSelected():
+                    walk(item)
+                elif item.data(0, _ROLE_KIND) in {"run", "group", "orphans"}:
+                    self._collect_item_lines(item, lines)
+                else:
+                    lines.append(str(item.data(0, _ROLE_RAW) or item.text(0)))
+                    walk(item)
+
+        walk(self.tree.invisibleRootItem())
         text = "\n".join(lines) + ("\n" if lines else "")
         return report.redact_for_share(text) if self.redact_box.isChecked() else text
 
@@ -969,16 +1064,18 @@ class LogsDialog(QDialog):
         )
         if not name:
             return
+        write = partial(
+            logview.diagnostic_bundle,
+            self._profiles,
+            self._directory,
+            name,
+            profile=self._profile,
+            redact=self.redact_box.isChecked(),
+            game_folders=self._game_folders,
+            app_only=self._scope == _SCOPE_APP,
+        )
         try:
-            logview.diagnostic_bundle(
-                self._profiles,
-                self._directory,
-                name,
-                profile=self._profile,
-                redact=self.redact_box.isChecked(),
-                game_folders=self._game_folders,
-                app_only=self._scope == _SCOPE_APP,
-            )
+            waiting.run(self, i18n.tr("Saving the logs…"), write)
         except OSError as exc:
             QMessageBox.warning(self, "Save logs as zip", f"Could not save the zip: {exc}")
 
@@ -1028,6 +1125,6 @@ __all__ = ["LogsDialog"]
 def _write_private(path: Path, text: str) -> None:
     """Write ``text`` readable by the user only: even redacted, a log says what they ran."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+    with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as handle:
         os.fchmod(handle.fileno(), 0o600)
         handle.write(text)

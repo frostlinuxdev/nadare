@@ -422,19 +422,6 @@ def test_a_linked_version_folder_is_never_used_by_the_update(tmp_path, monkeypat
     assert calls.sync[-1] == {"version": "3.4.0"}
 
 
-def test_clearing_a_linked_cache_root_removes_only_the_link(tmp_path, monkeypatch, calls):
-    backend = _zzz(tmp_path, monkeypatch)
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "precious.txt").write_text("keep me")
-    state = backend.install_dir() / ".nadare"
-    state.mkdir(parents=True, exist_ok=True)
-    (state / "predownload").symlink_to(outside, target_is_directory=True)
-    backend._clear_predownload_cache()
-    assert not (state / "predownload").is_symlink()
-    assert (outside / "precious.txt").read_text() == "keep me"
-
-
 # ---- #1828: a predownload the update could not use is not left behind ----------------------
 def test_an_update_past_the_predownload_removes_the_unused_cache(tmp_path, monkeypatch, calls):
     """A hotfix released after the predownload: Sophon uses only the exact version's cache."""

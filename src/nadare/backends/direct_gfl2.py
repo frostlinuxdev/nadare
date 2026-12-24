@@ -9,7 +9,6 @@ from typing import Any
 
 from ..core import directdl
 from ..core.backends import Option
-from ..core.diskspace import human_size
 from ..core.events import Event
 from ..core.sources import gfl2
 from . import gfl2_news
@@ -34,7 +33,7 @@ class Gfl2Backend(DirectBackend):
             "gfl2_voice",
             "Voice language",
             "choice",
-            "Nadare downloads this game's voices in one language only (#2080). Changing it "
+            "Nadare downloads this game's voices in one language only. Changing it "
             "makes the next Update download the new language and remove the others. A game "
             "installed before this setting existed keeps every language until you pick one.",
             default=gfl2.DEFAULT_VOICE,
@@ -47,9 +46,7 @@ class Gfl2Backend(DirectBackend):
         ),
     )
     page_notice = (
-        "This is the Darkwinter build, downloaded from Sunborn's CDN. Girls' Frontline 2 also "
-        "has a separate Haoplay global build, listed on its own; the two are different "
-        "installs, so pick the one you play.",
+        "Darkwinter build. If your account is with Haoplay, pick the Haoplay build.",
         "https://store.steampowered.com/app/3347400/",
         "Steam page",
     )
@@ -112,18 +109,8 @@ class Gfl2HaoplayBackend(WebView2SignInMixin, Gfl2Backend):
     #: app id makes Proton run it through steam.exe and it hangs. A profile ``extra_env`` wins.
     umu_id = "0"
 
-    page_summary = (
-        f"Nadare downloads the game files (about {human_size(GFL2_HAOPLAY_BYTES)}) from "
-        "Haoplay's servers. If the sign-in page misbehaves, try the other Display backend in "
-        "Settings."
-    )
     page_notice = (
-        "This is the Haoplay global build; the Darkwinter build is a separate listing. Nadare "
-        "downloads the game files and the Haoplay client straight from Haoplay's servers "
-        f"(no launcher), about {human_size(GFL2_HAOPLAY_BYTES)} for the whole data set. Nadare "
-        "installs one voice language (Japanese by default); change it in this game's settings. "
-        "Nadare installs Microsoft's WebView2 Runtime into this game's prefix for sign-in. If "
-        "the sign-in page misbehaves, try the other Display backend in Settings.",
+        "Haoplay build. If your account is with Darkwinter, pick the Darkwinter build.",
         "https://gf2.haoplay.com/",
         "Official site",
     )

@@ -10,17 +10,14 @@ import time
 from dataclasses import replace
 from typing import Any
 
-from PyQt6.QtCore import QEvent, QObject, QRunnable, Qt, pyqtSignal
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QObject, QRunnable, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPushButton,
     QScrollArea,
-    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -29,37 +26,20 @@ from PyQt6.QtWidgets import (
 from ..core import artwork, upcoming
 from ..core.diskspace import human_size
 from ..core.storecatalog import StoreEntry, store_games, unavailable_games
+from . import pooltasks
 from .banner import InfoBanner
+from .controls import ScrollHandle
 from .images import ImageLoader
-from .library import FlowLayout, _drop_shadow
+from .library_cards import CARD_WIDTH, TileLayout, _elide_name
 from .links import open_external
 from .logs_dialog import LogsDialog
-from .theme import ACCENT, cover_pixmap
+from .posters import PosterArt, art_height_for, art_shape, caption_rects, poster_height_for
+from .shadows import CastShadows
+from .theme import scaled, svg_icon
 from .workers import CallTask
-
-#: Store tiles are landscape: most covers are wide key art, which then fills the tile whole.
-CARD_WIDTH = 330
-#: Cards share the row between them within these widths, so no wide empty gutter is left (#857).
-CARD_MIN_WIDTH = 300
-CARD_MAX_WIDTH = 420
-CARD_GAP = 18
-CARD_ART_H = 186
-CARD_HEIGHT = CARD_ART_H + 148
-
-def card_width_for(available: int) -> int:
-    """The card width that makes whole cards fill ``available`` pixels of one row.
-
-    As many cards as fit at the minimum width, grown evenly up to the maximum; a window too
-    narrow for one card keeps the minimum and scrolls.
-    """
-    per_row = max(1, (available + CARD_GAP) // (CARD_MIN_WIDTH + CARD_GAP))
-    width = (available - (per_row - 1) * CARD_GAP) // per_row
-    return max(CARD_MIN_WIDTH, min(CARD_MAX_WIDTH, width))
 
 #: How long a cover that failed to download waits before it is asked for again (#900).
 COVER_RETRY_SECONDS = 60.0
-
-_FOCUS_RING = f"QFrame#StoreCard:focus {{ border: 2px solid {ACCENT}; }}"
 
 log = logging.getLogger(__name__)
 
@@ -75,13 +55,23 @@ class _FetchArt(QRunnable):
     runnable on a pool thread, and a QObject made on the GUI thread must not die there.
     """
 
-    def __init__(self, kind: str, title: str, signals: _FetchSignals) -> None:
+    def __init__(
+        self, kind: str, title: str, signals: _FetchSignals, *, wide_too: bool = False
+    ) -> None:
         super().__init__()
+        #: A game in the library also shows its wide art, at the top of that page.
+        self.wide_too = wide_too
         self.kind = kind
         self.title = title
         self.signals = signals
 
     def run(self) -> None:
+        if pooltasks.exiting():
+            return
+        with pooltasks.droppable():
+            self._fetch()
+
+    def _fetch(self) -> None:
         try:
             from ..core import steamstore
 
@@ -91,13 +81,17 @@ class _FetchArt(QRunnable):
             appid = steamstore.app_id_of(self.kind)
             if appid:
                 profile["steam_app_id"] = appid
-            # A store tile is landscape: prefer the curated wide key art, then Steam's own
-            # main capsule, and fall back to the portrait cover when neither exists.
-            path = artwork.fetch(profile, self.title, "cover", art="wide")
+            path = artwork.fetch(profile, self.title, "cover")
+            width, height = art_shape(str(path)) if path else (0, 0)
+            upright = height > width > 0
+            if self.wide_too or not upright:
+                wide = artwork.fetch(profile, self.title, "cover", art="wide")
+                # A wide cover that was picked by hand stays, as in the Library; the game's
+                # background only stands in for one that was not.
+                if not upright and not (path and artwork.is_first_index_cover(self.kind, path)):
+                    path = wide or path
             if path is None:
                 path = artwork.fetch(profile, self.title, "tile")
-            if path is None:
-                path = artwork.fetch(profile, self.title, "cover")
         except Exception:  # noqa: BLE001 - missing art degrades to the placeholder
             path = None
         try:
@@ -106,8 +100,82 @@ class _FetchArt(QRunnable):
             pass
 
 
-class StoreCard(QFrame):
-    """Focusable, clickable card for one built-in catalog entry."""
+class _Poster(QFrame):
+    """A poster with two lines of text under it, for a game that can be added or is coming."""
+
+    resized = pyqtSignal()
+
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._title, self._meta = title, ""
+        self._art_source: Any = None
+        self.setObjectName("StoreCard")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName(title)
+        self.setToolTip(title)
+        self.art = PosterArt(self)
+        self.title_label = QLabel(self)
+        self.title_label.setObjectName("PosterTitle")
+        self.meta_label = QLabel(self)
+        self.meta_label.setObjectName("PosterMeta")
+        for label in (self.title_label, self.meta_label):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def activate(self) -> None:
+        """What a click, Enter or Space does."""
+
+    def resize_tile(self, width: int) -> None:
+        tall = art_height_for(width)
+        self.setFixedSize(width, poster_height_for(width))
+        self.art.setGeometry(0, 0, width, tall)
+        self.art.show_art(self._art_source, self._title)
+        self._write()
+        self.resized.emit()
+
+    def _write(self) -> None:
+        name, meta = caption_rects(self.width())
+        _elide_name(self.title_label, self._title, name)
+        _elide_name(self.meta_label, self._meta, meta)
+
+    def set_art(self, pixmap: Any) -> None:
+        self._art_source = pixmap
+        self.art.show_art(pixmap, self._title)
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self.art.set_hover(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self.art.set_hover(False)
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().focusInEvent(event)
+        self.art.update()
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().focusOutEvent(event)
+        self.art.update()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.activate()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
+            self.activate()
+        super().mouseReleaseEvent(event)
+
+
+class StoreCard(_Poster):
+    """Focusable, clickable poster for one built-in catalog entry."""
 
     activated = pyqtSignal(str)
 
@@ -121,7 +189,7 @@ class StoreCard(QFrame):
         has_art: bool | None = None,
         kinds: tuple[str, ...] = (),
     ) -> None:
-        super().__init__(parent)
+        super().__init__(entry.title, parent)
         self.entry = entry
         self.setEnabled(entry.available)
         #: The title the cover is looked up by (a game with several builds shows the game's name).
@@ -132,72 +200,28 @@ class StoreCard(QFrame):
         self.has_art = entry.has_art if has_art is None else has_art
         #: Every build this card stands for.
         self.kinds = kinds or (entry.kind,)
-        self.setObjectName("StoreCard")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setAccessibleName(entry.title)
-        self.setToolTip(entry.title)
-        self.setStyleSheet(_FOCUS_RING)
-        self._card_width = CARD_WIDTH
-        self._art_source: Any = None
-        self.setFixedSize(CARD_WIDTH, CARD_HEIGHT)
-        self._shadow = _drop_shadow(self, 18, 70)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(1, 1, 1, 0)
-        root.setSpacing(0)
-
-        self.art = QLabel()
-        self.art.setFixedSize(CARD_WIDTH - 2, CARD_ART_H)
-        self.art.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.art.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.art.setPixmap(cover_pixmap(None, CARD_WIDTH - 2, CARD_ART_H, entry.title, radius=13))
-        root.addWidget(self.art)
-
-        footer = QWidget()
-        footer.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        content = QVBoxLayout(footer)
-        content.setContentsMargins(14, 10, 14, 12)
-        content.setSpacing(6)
-        self.title_label = QLabel(entry.title)
-        self.title_label.setObjectName("CardTitle")
-        self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.title_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.title_label.setWordWrap(True)
-        self.title_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        self.title_label.setToolTip(entry.title)
-        content.addWidget(self.title_label)
-
-        tags = QHBoxLayout()
-        tags.setContentsMargins(0, 0, 0, 0)
-        tags.setSpacing(6)
-        self.tier_badge = QLabel(entry.tier)
-        self.tier_badge.setObjectName("Pill")
-        self.tier_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.tier_badge.setToolTip(entry.tier_help)
-        tags.addWidget(self.tier_badge, 0, Qt.AlignmentFlag.AlignLeft)
-        tags.addStretch(1)
-        self.added_marker = QLabel("Added")
-        self.added_marker.setObjectName("Pill")
+        size = f"~{human_size(entry.size_bytes)}" if entry.size_bytes else ""
+        # How it is delivered matters once the game is picked; there the dialog says it.
+        extra = size or (entry.delivery_label if entry.delivery_label.endswith("versions") else "")
+        self._meta = " · ".join(part for part in (entry.tier, extra) if part)
+        self.setToolTip("\n".join((entry.title, entry.delivery_label, entry.tier_help)))
+        self.added_marker = QLabel("In library", self)
+        self.added_marker.setObjectName("TileBadge")
+        self.added_marker.setProperty("state", "good")
         self.added_marker.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.added_marker.setVisible(entry.installed)
-        tags.addWidget(self.added_marker, 0, Qt.AlignmentFlag.AlignRight)
-        content.addLayout(tags)
-
-        self.delivery_label = QLabel(entry.delivery_label)
-        self.delivery_label.setObjectName("CardMeta")
-        self.delivery_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.delivery_label.setWordWrap(True)
-        content.addWidget(self.delivery_label)
-
-        self.size_label = QLabel(f"~{human_size(entry.size_bytes)}" if entry.size_bytes else "")
-        self.size_label.setObjectName("CardMeta")
-        self.size_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.size_label.setVisible(bool(entry.size_bytes))
-        content.addWidget(self.size_label)
-        content.addStretch(1)  # top-align, so a card without a size line matches its neighbours
-        root.addWidget(footer)
+        self.resize_tile(CARD_WIDTH)
         self._describe()
+
+    def activate(self) -> None:
+        self.activated.emit(self.entry.kind)
+
+    def resize_tile(self, width: int) -> None:
+        super().resize_tile(width)
+        self.added_marker.ensurePolished()
+        self.added_marker.setGeometry(
+            scaled(10), scaled(10), self.added_marker.sizeHint().width(), scaled(22)
+        )
 
     def _describe(self) -> None:
         """What a screen reader says after the title: tier, delivery, size, added."""
@@ -212,107 +236,25 @@ class StoreCard(QFrame):
         self.added_marker.setVisible(added)
         self._describe()
 
-    def set_art(self, pixmap: Any) -> None:
-        self._art_source = pixmap
-        self._draw_art()
 
-    def _draw_art(self) -> None:
-        self.art.setPixmap(
-            cover_pixmap(
-                self._art_source, self._card_width - 2, CARD_ART_H, self.entry.title, radius=13
-            )
-        )
-
-    def set_card_width(self, width: int) -> None:
-        """Resize the card (height stays) and redraw its cover for the new width."""
-        if width == self._card_width:
-            return
-        self._card_width = width
-        self.setFixedSize(width, CARD_HEIGHT)
-        self.art.setFixedSize(width - 2, CARD_ART_H)
-        self._draw_art()
-
-    def enterEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        self._shadow.setBlurRadius(34)
-        self._shadow.setColor(QColor(0, 0, 0, 120))
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        self._shadow.setBlurRadius(18)
-        self._shadow.setColor(QColor(0, 0, 0, 70))
-        super().leaveEvent(event)
-
-    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            self.activated.emit(self.entry.kind)
-            event.accept()
-            return
-        super().keyPressEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
-            event.position().toPoint()
-        ):
-            self.activated.emit(self.entry.kind)
-        super().mouseReleaseEvent(event)
-
-
-class UpcomingCard(QFrame):
-    """Plain information card; its only action visits the official website."""
+class UpcomingCard(_Poster):
+    """A game that is not out yet; a click visits its official website."""
 
     def __init__(self, item: upcoming.Upcoming, parent: QWidget) -> None:
-        super().__init__(parent)
+        super().__init__(item.title, parent)
         self.item = item
-        self._art_source: Any = None
-        #: The *Official page* button, when the entry carries a usable link.
-        self.button: QPushButton | None = None
-        self.setObjectName("StoreCard")
-        self.setAccessibleName(item.title)
-        self._card_width = CARD_WIDTH
-        self.setFixedSize(CARD_WIDTH, CARD_HEIGHT)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(1, 1, 1, 0)
-        layout.setSpacing(0)
-        self.art = QLabel()
-        self.art.setFixedHeight(CARD_ART_H)
-        self.art.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.art)
-        footer = QWidget()
-        content = QVBoxLayout(footer)
-        content.setContentsMargins(14, 10, 14, 12)
-        content.setSpacing(6)
-        for text, name in (
-            (item.title, "CardTitle"),
-            (item.publisher, "CardMeta"),
-            (item.when, "CardMeta"),
-        ):
-            label = QLabel(text)
-            label.setTextFormat(Qt.TextFormat.PlainText)
-            label.setObjectName(name)
-            label.setWordWrap(True)
-            content.addWidget(label)
+        self._meta = " · ".join(part for part in (item.when, item.publisher) if part)
+        self.setAccessibleDescription(self._meta)
         if item.link:
-            button = QPushButton("Official page")
-            button.setObjectName("Link")
-            button.setAccessibleName(f"Official page: {item.title}")
-            button.clicked.connect(lambda: open_external(item.link))
-            content.addWidget(button)
-            self.button = button
-        content.addStretch(1)
-        layout.addWidget(footer)
-        self.set_card_width(CARD_WIDTH)
+            self.setToolTip(f"{item.title}\nOpen the official page")
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.resize_tile(CARD_WIDTH)
 
-    def set_art(self, pixmap: Any) -> None:
-        self._art_source = pixmap
-        self.set_card_width(self._card_width)
-
-    def set_card_width(self, width: int) -> None:
-        self._card_width = width
-        self.setFixedSize(width, CARD_HEIGHT)
-        self.art.setFixedSize(width - 2, CARD_ART_H)
-        self.art.setPixmap(
-            cover_pixmap(self._art_source, width - 2, CARD_ART_H, self.item.title, radius=13)
-        )
+    def activate(self) -> None:
+        if self.item.link:
+            open_external(self.item.link)
 
 
 class StorePage(QWidget):
@@ -334,9 +276,10 @@ class StorePage(QWidget):
         self._unavailable_reported = False
         self._upcoming_items: list[upcoming.Upcoming] = []
         self._upcoming_cards: list[UpcomingCard] = []
-        self._upcoming_started = False
+        self._upcoming_loading = False
         self._upcoming_art_paths: dict[str, str] = {}
         self._upcoming_art_requested: set[str] = set()
+        self._upcoming_art_failed: set[str] = set()
         self._art_requested: set[str] = set()
         #: When each cover that failed last failed, so it is retried later, not all session.
         self._art_failed_at: dict[str, float] = {}
@@ -347,30 +290,45 @@ class StorePage(QWidget):
         self._art_signals.finished.connect(self._on_art_fetched)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(32, 28, 32, 28)
-        root.setSpacing(18)
-
-        heading = QLabel("Store")
-        heading.setObjectName("Title")
-        root.addWidget(heading)
-
-        self.unavailable_banner = InfoBanner()
-        self.unavailable_banner.action_clicked.connect(self._open_logs)
-        root.addWidget(self.unavailable_banner)
+        # The list reaches both sides of the page and up to the search line, so that the
+        # posters' shadows have room; its content keeps the distance instead.
+        root.setContentsMargins(0, scaled(26), 0, 0)
+        root.setSpacing(scaled(6))
 
         controls = QHBoxLayout()
-        controls.setSpacing(12)
+        controls.setContentsMargins(scaled(32), 0, scaled(32), 0)
+        controls.setSpacing(scaled(10))
+        heading = QLabel("Store")
+        heading.setObjectName("PageTitle")
+        controls.addWidget(heading)
+        controls.addStretch(1)
         self.search = QLineEdit()
+        self.search.setObjectName("LibrarySearch")
         self.search.setPlaceholderText("Search games")
         self.search.setAccessibleName("Search games")
         self.search.setClearButtonEnabled(True)
-        controls.addWidget(self.search, 1)
+        self.search.setFixedHeight(scaled(40))
+        self.search.setMinimumWidth(scaled(180))
+        self.search.setMaximumWidth(scaled(300))
+        self.search.addAction(
+            svg_icon("search", scaled(17)), QLineEdit.ActionPosition.LeadingPosition
+        )
+        controls.addWidget(self.search, 3)
 
         self.tier_filter = QComboBox()
+        self.tier_filter.setObjectName("PageFilter")
+        self.tier_filter.setFixedHeight(scaled(40))
         self.tier_filter.setAccessibleName("Filter by support tier")
         self.tier_filter.addItems(("All tiers", "Verified", "Experimental"))
         controls.addWidget(self.tier_filter)
         root.addLayout(controls)
+
+        self.unavailable_banner = InfoBanner()
+        self.unavailable_banner.action_clicked.connect(self._open_logs)
+        banner_row = QVBoxLayout()
+        banner_row.setContentsMargins(scaled(32), scaled(12), scaled(32), 0)
+        banner_row.addWidget(self.unavailable_banner)
+        root.addLayout(banner_row)
         QWidget.setTabOrder(self.search, self.tier_filter)
 
         self.scroll = QScrollArea()
@@ -378,28 +336,37 @@ class StorePage(QWidget):
         self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        # Over the page: a bar beside it would shrink every poster once the list is long.
+        self.scroll_handle = ScrollHandle(self.scroll)
         self._container = QWidget()
         self._container.setObjectName("StoreContainer")
-        self._flow = FlowLayout(self._container, margin=2, spacing=18)
+        self._flow = TileLayout(self._container)
         self._container.setLayout(self._flow)
         content = QWidget()
         content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setContentsMargins(scaled(32), scaled(12), scaled(32), scaled(40))
+        CastShadows(content, lambda: content.findChildren(PosterArt))
+        content_layout.setSpacing(scaled(34))
         content_layout.addWidget(self._container)
         self.upcoming_row = QWidget()
         row_layout = QVBoxLayout(self.upcoming_row)
-        row_layout.setContentsMargins(0, 12, 0, 0)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(scaled(14))
         coming_heading = QLabel("Coming soon")
-        coming_heading.setObjectName("Section")
+        coming_heading.setObjectName("LibrarySection")
         row_layout.addWidget(coming_heading)
         self._upcoming_container = QWidget()
-        self._upcoming_flow = FlowLayout(self._upcoming_container, margin=2, spacing=CARD_GAP)
+        self._upcoming_flow = TileLayout(self._upcoming_container)
         row_layout.addWidget(self._upcoming_container)
         content_layout.addWidget(self.upcoming_row)
         content_layout.addStretch(1)
         self.upcoming_row.hide()
         self.scroll.setWidget(content)
-        self.scroll.viewport().installEventFilter(self)
+        #: Cards whose size changed: their art is decoded again once resizing stops.
+        self._redecode = QTimer(self)
+        self._redecode.setSingleShot(True)
+        self._redecode.setInterval(150)
+        self._redecode.timeout.connect(self._decode_all)
 
         self.empty_label = QLabel("No games match your search.")
         self.empty_label.setObjectName("Muted")
@@ -411,14 +378,6 @@ class StorePage(QWidget):
 
         self.search.textChanged.connect(self.refresh)
         self.tier_filter.currentTextChanged.connect(self.refresh)
-
-    def insert_section(self, widget: QWidget) -> None:
-        """Place a section (e.g. an account's store) above the catalog grid."""
-        root = self.layout()
-        if root is None:
-            return
-        index = root.indexOf(self.results)
-        root.insertWidget(index if index >= 0 else root.count() - 1, widget)
 
     def _open_logs(self) -> None:
         """Open the app log, where each unavailable backend was just named."""
@@ -447,16 +406,13 @@ class StorePage(QWidget):
             dismissible=False,
         )
 
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
-        if watched is self.scroll.viewport() and event.type() == QEvent.Type.Resize:
-            self._fit_cards()
-        return super().eventFilter(watched, event)
-
-    def _fit_cards(self) -> None:
-        """Give every card the width that fills its row, between the minimum and maximum."""
-        width = card_width_for(self.scroll.viewport().width() - 4)  # the layout's own margins
-        for card in [*self._cards.values(), *self._upcoming_cards]:
-            card.set_card_width(width)
+    def _decode_all(self) -> None:
+        for card in tuple(self._cards.values()):
+            self._apply_art(card)
+        for coming in tuple(self._upcoming_cards):
+            path = self._upcoming_art_paths.get(coming.item.art or "")
+            if path is not None:
+                self._show_upcoming_art(coming, path)
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
@@ -466,16 +422,29 @@ class StorePage(QWidget):
         if not self._built:
             self._built = True
             self.refresh()
-        if not self._upcoming_started:
-            self._upcoming_started = True
-            from PyQt6.QtCore import QThreadPool
-
-            task = CallTask(upcoming.load)
-            task.signals.done.connect(self._on_upcoming_loaded)
-            task.signals.failed.connect(self._on_upcoming_failed)
-            QThreadPool.globalInstance().start(task)
+        self._load_upcoming()
         self._art_started = True
         self._request_visible_art()
+
+    def _load_upcoming(self) -> None:
+        """Read the "Coming soon" list on every visit; its disk cache decides about the network.
+
+        One read per start left the row, or a picture, missing until a restart after one visit
+        without a network.
+        """
+        self._upcoming_art_requested -= self._upcoming_art_failed
+        self._upcoming_art_failed.clear()
+        for card in self._upcoming_cards:
+            self._request_upcoming_art(card, missing_only=True)
+        if self._upcoming_loading:
+            return
+        self._upcoming_loading = True
+        from PyQt6.QtCore import QThreadPool
+
+        task = CallTask(upcoming.load)
+        task.signals.done.connect(self._on_upcoming_read)
+        task.signals.failed.connect(self._on_upcoming_failed)
+        QThreadPool.globalInstance().start(task)
 
     def set_installed_kinds(self, kinds: frozenset[str]) -> None:
         self._installed_kinds = frozenset(kinds)
@@ -522,7 +491,7 @@ class StorePage(QWidget):
                 kinds=kinds,
             )
             card.activated.connect(self.entry_activated.emit)
-            card.set_card_width(card_width_for(self.scroll.viewport().width() - 4))
+            card.resized.connect(self._redecode.start)
             self._flow.addWidget(card)
             self._cards[primary.kind] = card
             for kind in kinds:
@@ -537,14 +506,20 @@ class StorePage(QWidget):
         if self._art_started:
             self._request_visible_art()
 
+    def _on_upcoming_read(self, items) -> None:
+        self._upcoming_loading = False
+        if items != self._upcoming_items:  # an unchanged row keeps its cards and the focus
+            self._on_upcoming_loaded(items)
+
     def _on_upcoming_loaded(self, items) -> None:
         self._upcoming_items = items
         self._rebuild_upcoming()
         self.results.setCurrentWidget(
-            self.scroll if self._cards or self._upcoming_cards else self.empty_label)
+            self.scroll if self._cards or self._upcoming_cards else self.empty_label
+        )
 
     def _on_upcoming_failed(self, _message: str) -> None:
-        self._on_upcoming_loaded([])
+        self._upcoming_loading = False  # what is shown stays; the next visit tries again
 
     def _rebuild_upcoming(self) -> None:
         self._upcoming_cards.clear()
@@ -554,19 +529,22 @@ class StorePage(QWidget):
                 widget.setParent(None)
                 widget.deleteLater()
         # Compare with the whole catalog, regardless of the active search or tier.
-        titles = {title.strip().casefold() for game in store_games()
-                  for title in (game.title, *(entry.title for entry in game.entries))}
+        titles = {
+            title.strip().casefold()
+            for game in store_games()
+            for title in (game.title, *(entry.title for entry in game.entries))
+        }
         titles.update(title.strip().casefold() for _, title in unavailable_games())
         for item in self._upcoming_items:
             if item.title.strip().casefold() in titles:
                 continue
             card = UpcomingCard(item, self._upcoming_container)
+            card.resized.connect(self._redecode.start)
             self._upcoming_cards.append(card)
             self._upcoming_flow.addWidget(card)
             if item.art:
                 self._request_upcoming_art(card)
         self.upcoming_row.setVisible(bool(self._upcoming_cards))
-        self._fit_cards()
         self._order_tabs()
 
     def _order_tabs(self) -> None:
@@ -577,28 +555,33 @@ class StorePage(QWidget):
             QWidget.setTabOrder(tail, cards[0])
             tail = cards[-1]
         for card in self._upcoming_cards:
-            if card.button is not None:
-                QWidget.setTabOrder(tail, card.button)
-                tail = card.button
+            if card.item.link:
+                QWidget.setTabOrder(tail, card)
+                tail = card
 
-    def _request_upcoming_art(self, card: UpcomingCard) -> None:
+    def _request_upcoming_art(self, card: UpcomingCard, *, missing_only: bool = False) -> None:
         item = card.item
         if item.art is None:
             return
         path = self._upcoming_art_paths.get(item.art)
         if path is not None:
-            self._show_upcoming_art(card, path)
+            if not missing_only:
+                self._show_upcoming_art(card, path)
             return
         if item.art in self._upcoming_art_requested:
             return
         self._upcoming_art_requested.add(item.art)
         slug = "upcoming-" + hashlib.sha256(item.art.encode()).hexdigest()[:20]
-        task = CallTask(
-            lambda: (
-                item.art,
-                artwork.download(item.art, slug, "cover", allowed_hosts=upcoming.art_hosts()),
-            )
-        )
+
+        def fetch() -> tuple[str, Any]:
+            try:
+                hosts = upcoming.art_hosts()
+                return item.art, artwork.download(item.art, slug, "cover", allowed_hosts=hosts)
+            except Exception:  # noqa: BLE001 - only a picture; the next visit asks again
+                log.debug("upcoming art failed for %s", item.art, exc_info=True)
+                return item.art, None
+
+        task = CallTask(fetch)
         task.signals.done.connect(self._on_upcoming_art_fetched)
         from PyQt6.QtCore import QThreadPool
 
@@ -607,6 +590,7 @@ class StorePage(QWidget):
     def _on_upcoming_art_fetched(self, result) -> None:
         url, path = result
         if not path:
+            self._upcoming_art_failed.add(url)
             return
         self._upcoming_art_paths[url] = str(path)
         for current in self._upcoming_cards:
@@ -618,7 +602,8 @@ class StorePage(QWidget):
             if card in self._upcoming_cards:
                 card.set_art(pixmap)
 
-        self._images.request([path], card._card_width - 2, CARD_ART_H, apply, cover=True)
+        size = card.art.size()
+        self._images.request([path], size.width(), size.height(), apply, cover=True)
 
     def focus_search(self) -> None:
         self.search.setFocus()
@@ -654,7 +639,14 @@ class StorePage(QWidget):
             if failed is not None and time.monotonic() - failed < COVER_RETRY_SECONDS:
                 continue
             self._art_requested.add(card.art_kind)
-            pool.start(_FetchArt(card.art_kind, card.art_title, self._art_signals))
+            mine = any(kind in self._installed_kinds for kind in card.kinds)
+            pool.start(_FetchArt(card.art_kind, card.art_title, self._art_signals, wide_too=mine))
+
+    def renew_art(self) -> None:
+        """Ask for the covers again, now that the current list of covers is here."""
+        if self._art_requested:  # else the grid was not opened yet and asks by itself
+            self._art_requested.clear()
+            self._request_visible_art()
 
     def _on_art_fetched(self, kind: str, path: object) -> None:
         if not path:
@@ -679,7 +671,8 @@ class StorePage(QWidget):
             if card in self._cards.values():
                 card.set_art(pixmap)
 
-        self._images.request([path], CARD_WIDTH - 2, CARD_ART_H, apply, cover=True)
+        size = card.art.size()
+        self._images.request([path], size.width(), size.height(), apply, cover=True)
 
     def _clear_cards(self) -> None:
         self._cards.clear()

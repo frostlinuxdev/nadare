@@ -187,6 +187,7 @@ def test_the_shared_stop_fixture_never_reads_this_hosts_proc(tmp_path, monkeypat
 
 
 def test_stop_runs_the_saved_taskkill_inside_the_sandbox(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNRELATED", "host")
     backend, _events, clock, alive, calls = _stop_setup(tmp_path, monkeypatch)
     monkeypatch.setattr(sandboxjoin, "enter_argv", lambda pids: ["nsenter", "-t", "5", "-m", "--"])
     sent: list[list[int]] = []
@@ -195,6 +196,7 @@ def test_stop_runs_the_saved_taskkill_inside_the_sandbox(tmp_path, monkeypatch):
 
     def helper(argv, env, _deadline):
         ran.append(list(argv))
+        assert "UNRELATED" not in env
         assert env["WINEPREFIX"] == "/p"
         alive.clear()  # the game closed
         return True

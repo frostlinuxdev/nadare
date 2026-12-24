@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, QUrl, pyqtSignal
+from PyQt6.QtCore import QObject, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -907,7 +907,8 @@ class ProfileFoldersDialog(QDialog):
                 )
             )
             row = QHBoxLayout()
-            row.addWidget(box, 1)
+            # Without the alignment the box fills the button's height and its tick sits on top.
+            row.addWidget(box, 1, Qt.AlignmentFlag.AlignVCenter)
             row.addWidget(open_button)
             body_layout.addLayout(row)
             self.boxes.append(box)

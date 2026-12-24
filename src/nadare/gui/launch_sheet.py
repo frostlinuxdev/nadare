@@ -37,7 +37,7 @@ class LaunchSheet(QWidget):
         self.setObjectName("launchSheet")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(
-            f"#launchSheet {{ background: rgba(7, 9, 13, 235); }}"
+            f"#launchSheet {{ background: rgba(6, 10, 18, 225); }}"
             f"#launchCard {{ background: {theme.PANEL_2}; border: 1px solid {theme.BORDER};"
             f" border-radius: 16px; }}"
         )
@@ -71,7 +71,7 @@ class LaunchSheet(QWidget):
         self.stop = QPushButton(i18n.tr("Stop"))
         self.stop.setObjectName("Primary")
         self.stop.setMinimumWidth(140)
-        self.stop.setMinimumHeight(48)
+        self.stop.setProperty("compact", True)
         self.stop.clicked.connect(self._stop)
         self.hide_button = QPushButton(i18n.tr("Hide"))
         self.hide_button.setObjectName("GhostButton")

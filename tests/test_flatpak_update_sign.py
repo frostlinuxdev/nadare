@@ -137,17 +137,6 @@ def test_the_store_is_the_first_choice(window, qapp, monkeypatch):
     assert default == ["Open software store"]
 
 
-def test_the_sidebar_button_shows_its_whole_text(window, qapp):
-    w = window()
-    assert _shown(w, qapp)
-    w.show()
-    qapp.processEvents()
-    button = w.update_button
-    assert button.text().startswith("Update: v")
-    button.setText("Update: v0.1.0b45")
-    assert button.sizeHint().width() <= button.width()
-
-
 def test_the_steps_can_open_the_software_store(window, qapp, monkeypatch):
     from nadare.gui.main_window_parts import selfupdate as part
 

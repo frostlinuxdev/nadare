@@ -5,19 +5,19 @@ import time
 
 from PyQt6.QtWidgets import QApplication, QScrollArea
 
-from nadare.gui import library, theme
+from nadare.gui import library, posters, theme
 
 
 def test_card_width_helper():
-    minimum, maximum, gap = theme.scaled(130 * 0.75), theme.scaled(211 * 0.75), theme.scaled(14)
-    assert library.card_width_for(minimum - 1) == minimum
-    for available in (1280, 2560, 10000):
-        width = library.card_width_for(available)
-        assert minimum < width <= maximum
-        per_row = (available + gap) // (width + gap)
-        assert per_row * width + (per_row - 1) * gap <= available
-        assert (per_row + 1) * width + per_row * gap > available
-    assert library.card_width_for(2560) > library.card_width_for(1280)
+    gap = theme.scaled(posters.GAP)
+    for available in (900, 1280, 1699, 2560, 10000):
+        width = library.card_width_for(theme.scaled(available))
+        columns = posters.poster_columns(theme.scaled(available))
+        used = columns * width + (columns - 1) * gap
+        # Whole posters fill the row: less than a pixel per poster is left over.
+        assert 0 <= theme.scaled(available) - used < columns
+        assert theme.scaled(160) < width < theme.scaled(235)
+    assert library.card_width_for(1) == theme.scaled(96)
 
 
 def test_shown_library_cards_grow_and_request_resized_art(monkeypatch):
@@ -44,20 +44,20 @@ def test_shown_library_cards_grow_and_request_resized_art(monkeypatch):
             app.processEvents()
         width = cards[0].width()
         assert width > narrow_width
-        assert width == library.tile_width_for(page._container.width())
+        assert width == library.card_width_for(page._container.width())
         assert cards[0].art.height() > narrow_art_h
-        assert all(c.art.height() == round(c.width() * 9 / 16) for c in cards)
+        assert all(c.art.height() == round(c.width() * 3 / 2) for c in cards)
         assert add.size() == cards[0].size()
         page._art_timer.timeout.emit()
         assert (width, cards[0].art.height()) in [(r[1], r[2]) for r in requests]
-        columns = (page._container.width() + theme.scaled(14)) // (width + theme.scaled(14))
+        columns = posters.poster_columns(page._container.width())
         assert sum(c.y() == cards[0].y() for c in cards) == columns
         scroll = page.findChild(QScrollArea)
         assert scroll.horizontalScrollBar().maximum() == 0
         page.resize(356, 1000)
         for _ in range(5):
             app.processEvents()
-        assert all(c.width() >= theme.scaled(130 * 0.75) for c in cards)
+        assert all(c.width() >= theme.scaled(96) for c in cards)
         assert scroll.horizontalScrollBar().maximum() == 0
     finally:
         page.close()
@@ -105,14 +105,13 @@ def test_a_drag_resize_decodes_each_cover_once_after_it_settles(monkeypatch):
         app.processEvents()
 
 
-def test_cards_are_tile_sized():
+def test_a_card_is_a_poster_with_two_lines_under_it():
     app = QApplication.instance() or QApplication([])
-    assert library.CARD_SCALE == 0.75
-    assert (library.CARD_WIDTH, library.CARD_HEIGHT) == (library.TILE_WIDTH, library.TILE_ART_H)
     card, add = library.GameCard("a", "A"), library.AddGameCard()
-    assert card.size() == add.size() == library.RecentTile("b", "B", "").size()
-    for available, expected in ((892, 99), (1212, 122), (1852, 158)):
-        assert library.card_width_for(theme.scaled(available)) == theme.scaled(expected)
+    assert card.size() == add.size()
+    assert (card.width(), card.height()) == (library.CARD_WIDTH, library.CARD_HEIGHT)
+    assert card.art.height() == round(card.width() * 3 / 2)
+    assert card.meta_label.geometry().bottom() < card.height() <= card.art.height() + 60
     card.deleteLater()
     add.deleteLater()
     app.processEvents()

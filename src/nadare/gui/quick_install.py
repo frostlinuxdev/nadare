@@ -3,13 +3,12 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -24,8 +23,8 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core import libraries
-from ..core.directkinds import DIRECT_HELP, DIRECT_HELP_BY_KIND, DIRECT_LABEL
-from .dialog_layout import fit_dialog, make_scroll_body
+from ..core.relink import RelinkError
+from .dialog_layout import fit_dialog, make_scroll_body, reflow
 from .drive_advice import (
     MARK,
     is_windows_library,
@@ -41,15 +40,6 @@ VARIANT_CHANGED = 2
 #: Library list items on a Windows drive (#2565).
 _WINDOWS_ROLE = Qt.ItemDataRole.UserRole + 7
 
-#: One line on what each way of delivering a game means (was on the Store detail page).
-DELIVERY_FACTS = {
-    DIRECT_LABEL: DIRECT_HELP,
-    "Publisher's launcher": (
-        "Runs the publisher's own launcher under Wine/Proton. "
-        "Anti-cheat or launcher updates can break it."
-    ),
-}
-
 
 @dataclass(frozen=True)
 class StoreFacts:
@@ -60,8 +50,6 @@ class StoreFacts:
     delivery: str = ""
     #: ``(text, url)`` or ``(text, url, link label)``: the game's own notice.
     notice: tuple[str, ...] | None = None
-    #: The game's own delivery explanation, in place of the generic one (#1979).
-    delivery_help: str = ""
 
 
 def facts_for(kind: str) -> StoreFacts:
@@ -76,7 +64,6 @@ def facts_for(kind: str) -> StoreFacts:
         entry.tier_help,
         entry.delivery_label,
         entry.notice,
-        DIRECT_HELP_BY_KIND.get(kind, ""),
     )
 
 
@@ -88,31 +75,16 @@ def _elide_middle(text: str, limit: int = 64) -> str:
     return f"{text[:head]}…{text[-(limit - head - 1) :]}"
 
 
-_LIST_ITEM = re.compile(r"\s*(?:[-*\u2022]|\d+[.)])\s")
-
-
-def _reflow(text: str) -> str:
-    """Join hard-wrapped lines into paragraphs; blank lines and list items stay."""
-    paragraphs = []
-    for block in re.split(r"\n\s*\n", text.strip()):
-        lines: list[str] = []
-        for line in block.splitlines():
-            if lines and not _LIST_ITEM.match(line):
-                lines[-1] = f"{lines[-1].rstrip()} {line.strip()}"
-            else:
-                lines.append(line.rstrip())
-        paragraphs.append("\n".join(lines))
-    return "\n\n".join(paragraphs)
-
-
 class QuickInstallDialog(QDialog):
     """Size, free space, the unofficial-launcher and account notices, the install folder, once.
 
     ``describe(chosen)`` returns ``(folder, free, summary)`` for the folder the user picked
     (``None`` = the default), so what is shown is where the game will really go.
     ``summary_text``, ``notice_text`` and ``account_notice_text`` are empty when there is
-    nothing to say.
+    nothing to say. ``folder_changed`` fires after another folder is shown.
     """
+
+    folder_changed = pyqtSignal()
 
     def __init__(
         self,
@@ -131,6 +103,7 @@ class QuickInstallDialog(QDialog):
         account_notice: str = "",
         change_location: bool = True,
         split_offer: Callable[[str | None], str] | None = None,
+        library_for: Callable[[str], str] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("Root")
@@ -144,6 +117,8 @@ class QuickInstallDialog(QDialog):
         # For the folder picked (None: the default library), the note that the game is split
         # there, or "" when it is not (#2544).
         self._split_offer = split_offer
+        # The Library entry a picked folder means, when the caller knows better than its path.
+        self._library_for = library_for
         self.notice_text = notice
         self.account_notice_text = account_notice
         # The first Linux library can precede a Windows Default library (#2555).
@@ -193,14 +168,14 @@ class QuickInstallDialog(QDialog):
             head.setStyleSheet("font-weight: 600;")
             head.setWordWrap(True)
             layout.addWidget(head)
-            layout.addWidget(self._label(_reflow(notice)))
+            layout.addWidget(self._label(reflow(notice)))
 
         if account_notice:
             head = QLabel("Account notice")
             head.setStyleSheet("font-weight: 600;")
             head.setWordWrap(True)
             layout.addWidget(head)
-            layout.addWidget(self._label(_reflow(account_notice)))
+            layout.addWidget(self._label(reflow(account_notice)))
 
         self.library_combo: QComboBox | None = None
         if libraries:
@@ -255,6 +230,7 @@ class QuickInstallDialog(QDialog):
             "Install",
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
+        self.install_button.setObjectName("Primary")
         self.cancel_button = buttons.addButton("Cancel", QDialogButtonBox.ButtonRole.RejectRole)
         self.install_button.setDefault(True)
         self.install_button.setEnabled(not self._default_unreadable)
@@ -290,15 +266,13 @@ class QuickInstallDialog(QDialog):
         self.tier_help_label = self._label(facts.tier_help)
         self.tier_help_label.setVisible(bool(facts.tier_help))
         layout.addWidget(self.tier_help_label)
-        explanation = facts.delivery_help or DELIVERY_FACTS.get(facts.delivery)
-        delivery = f"{facts.delivery} — {explanation}" if explanation else facts.delivery
-        self.delivery_label = self._label(delivery)
-        self.delivery_label.setVisible(bool(delivery))
+        self.delivery_label = self._label(facts.delivery)
+        self.delivery_label.setVisible(bool(facts.delivery))
         layout.addWidget(self.delivery_label)
         notice = facts.notice or ()
         self._notice_url = str(notice[1]) if len(notice) > 1 else ""
         self.page_notice_label = self._label(str(notice[0]) if notice else "")
-        self.page_notice_label.setVisible(bool(notice))
+        self.page_notice_label.setVisible(bool(notice and notice[0]))
         layout.addWidget(self.page_notice_label)
         self.page_notice_link = QPushButton(
             (str(notice[2]) if len(notice) > 2 else "Learn more") if self._notice_url else ""
@@ -371,7 +345,7 @@ class QuickInstallDialog(QDialog):
             self.folder_text, self._free, self.summary_text = self._describe(
                 self.chosen_folder or None
             )
-        except OSError as exc:
+        except (OSError, RelinkError) as exc:
             # The shown numbers belong to the previous choice: put it back rather than show a
             # size that is not the one picked (#1207 b213).
             self._restore_choice(exc)
@@ -379,7 +353,7 @@ class QuickInstallDialog(QDialog):
         self._applied_choice = self.choice_value
         self._show_folder()
 
-    def _restore_choice(self, exc: OSError) -> None:
+    def _restore_choice(self, exc: Exception) -> None:
         combo = self.choice_combo
         previous = getattr(self, "_applied_choice", None)
         if combo is not None:
@@ -390,7 +364,7 @@ class QuickInstallDialog(QDialog):
                 combo.blockSignals(False)
                 if self._on_choice is not None and previous is not None:
                     self._on_choice(previous)
-        reason = exc.strerror or str(exc)
+        reason = getattr(exc, "strerror", None) or str(exc)
         self.summary_label.setText(f"Nadare cannot work out that choice's size ({reason}).")
         self.summary_label.setVisible(True)
 
@@ -436,7 +410,11 @@ class QuickInstallDialog(QDialog):
         if chosen:
             # A library's own "Nadare" folder means that library: select it, not a new entry.
             chosen = str(libraries.library_of(chosen))
-        if not chosen or not self._use_folder(chosen):
+        if not chosen:
+            return
+        if self._library_for is not None:
+            chosen = self._library_for(chosen)
+        if not self._use_folder(chosen or None):
             return
         combo = self.library_combo
         if combo is not None:
@@ -471,17 +449,20 @@ class QuickInstallDialog(QDialog):
         """Show what installing into ``chosen`` (``None``: the default library) means."""
         try:
             folder_text, free, summary = self._describe(chosen)
-        except OSError as exc:
+        except (OSError, RelinkError) as exc:
             # A folder we may not look into: keep the one in use, and put the page's state back
             # (describe records the pick before it fails).
             try:
                 self._describe(self.chosen_folder or None)
-            except OSError:
+            except (OSError, RelinkError):
                 pass
-            reason = exc.strerror or str(exc)
-            self.summary_label.setText(
-                f"Nadare cannot use {chosen} ({reason}). Pick another folder."
-            )
+            if isinstance(exc, RelinkError):
+                text = str(exc)  # already says what to do
+            else:
+                reason = exc.strerror or str(exc)
+                text = f"Nadare cannot use {chosen} ({reason}). Pick another folder."
+            # The folder in use still applies: its size, and why Install may be off.
+            self.summary_label.setText(f"{text}\n{self.summary_text}".strip())
             self.summary_label.setVisible(True)
             self._fit_height()
             return False
@@ -492,4 +473,5 @@ class QuickInstallDialog(QDialog):
             self.install_button.setEnabled(True)
         self._show_folder()
         self._update_split(chosen)
+        self.folder_changed.emit()
         return True

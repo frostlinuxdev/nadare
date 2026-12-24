@@ -58,11 +58,11 @@ def test_an_unplayed_game_is_not_labelled_now_playing(qapp):
     view = GameView()
     try:
         view.set_profile("czn", {"backend": "stove-czn", "title": "CZN"})
-        assert view.kicker.text() == "NOT PLAYED YET"
+        assert view.primary.text() != "PLAYING"
         view.set_status(Status("not_installed"))
-        assert view.kicker.text() == "NOT PLAYED YET"
+        assert view.primary.text() != "PLAYING"
         view.set_status(Status("running", running=True))
-        assert view.kicker.text() == "NOW PLAYING"
+        assert view.primary.text() == "PLAYING"
     finally:
         view.deleteLater()
         qapp.processEvents()
@@ -90,7 +90,7 @@ def test_settings_and_removal_name_the_game_not_its_profile_key(tmp_path, qapp, 
     page = SettingsPage()
     page.load(config, "czn")
     try:
-        assert page.heading.text() == "Settings — Chaos Zero Nightmare"
+        assert page.heading.text() == "Chaos Zero Nightmare settings"
         assert any(label.text() == "Game ID" for label in page.findChildren(QLabel))
     finally:
         page.deleteLater()
@@ -132,6 +132,10 @@ def test_wizard_lists_only_the_supported_games(tmp_path, qapp):
         labels = [label.text() for label in dialog.findChildren(QLabel)]
         assert not any("Pick a supported game" in text for text in labels)
         assert any(text.startswith("Choose your game.") for text in labels)
+        # The list is below this text, and it has no "Advanced" part to point at.
+        intro = next(text for text in labels if text.startswith("Choose your game."))
+        assert "above" not in intro
+        assert "Advanced" not in intro
         for title in ("Wine / Proton game", "Steam game", "Script"):
             assert not any(text.startswith(title) for text in texts)
     finally:

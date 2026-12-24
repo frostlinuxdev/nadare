@@ -425,7 +425,7 @@ def test_a_normal_run_of_the_newest_version_is_unchanged(backend):
     assert externalops.status(backend, TOOL.id) == "applied"
     done = [e.message for e in backend.ctx.events if e.kind == "done"]
     assert done == [
-        "Translated with CPDD. Press Launch in Nadare to start the game; "
+        "Translated with CPDD. Press Play in Nadare to start the game; "
         "CPDD does not need to be open."
     ]
 

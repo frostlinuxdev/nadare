@@ -9,6 +9,7 @@ check used only when a folder is saved now runs when the status is read and once
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 import pytest
@@ -180,6 +181,7 @@ class _Window:
             profiles=profiles,
             data={"flatpak_reach_seen": list(seen or [])},
             save=self._save,
+            locked=contextlib.nullcontext,
         )
         self.emitted = []
         self.flatpak_reach_found = SimpleNamespace(emit=self.emitted.append)

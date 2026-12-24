@@ -176,3 +176,11 @@ def test_logs_timeline_handles_broken_pipe_cleanly(
     monkeypatch.setattr(builtins, "print", broken_print)
     rc = app_mod.run_cli(["--config", str(cfg_path), "logs", "timeline", "-p", "nte"])
     assert rc == 0
+
+
+@pytest.mark.parametrize("spec", ["99999999999d", "9999999d", "99999999999999999999s"])
+def test_since_further_back_than_any_date_is_refused(spec):
+    from nadare import logs_cli
+
+    with pytest.raises(ValueError, match="invalid --since value"):
+        logs_cli.parse_since(spec)

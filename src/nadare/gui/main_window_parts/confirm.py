@@ -8,6 +8,7 @@ Split out of :mod:`nadare.gui.main_window`; the code is unchanged.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import logging
 import os
@@ -15,6 +16,7 @@ import threading
 import time
 from collections.abc import Mapping
 from concurrent.futures import Future
+from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import QTimer
@@ -28,9 +30,15 @@ from ...core import backends as core_backends
 from ...core import (
     diskspace,
     gamefacts,
+    gamerunner,
+    libraries,
     location,
+    newplace,
     operation_policy,
     paths,
+    relink,
+    runnerindex,
+    runners,
 )
 from ...core.catalogspecs import PREFIX_ONLY_KINDS
 from ...core.config import Config, profile_value
@@ -152,7 +160,125 @@ class ConfirmMixin:
 
             if not confirm_signin(self, self.config, profile):
                 return False
-        return operation != "launch" or self._play_current(profile)
+        if operation != "launch":
+            return True
+        # After the update check: an update can be what makes a newer runner necessary.
+        check = runnerindex.start_check(self.config.data)
+        ready = self._play_current(profile)
+        return self._finish_pin_check(profile, check, wait=ready) and (
+            ready and self._confirm_runner(profile))
+
+    def _finish_pin_check(
+        self, profile: str, check: runnerindex.PlayCheck | None, *, wait: bool = True
+    ) -> bool:
+        """Take the runner check's answer, or play on without it; False: do not start.
+
+        Started before the game's own update check, so both share one wait (#2609).
+        """
+        if check is None:
+            return True
+        if wait and not check.done.is_set():
+            self._wait_before_play(profile, check.done)
+        self._collect_pin_check(check)
+        return profile in self.config.profiles and not self._auto_exiting()
+
+    def _collect_pin_check(self, check: runnerindex.PlayCheck) -> None:
+        """Show what the check found; the thread itself never touches the window."""
+        if not check.done.is_set():
+            self._startup_timer(1000, lambda: self._collect_pin_check(check))
+        elif check.changes and not self._auto_exiting():
+            self._show_runner_pin_updated(check.changes)
+
+    def _wait_before_play(self, profile: str, done: threading.Event) -> bool:
+        """Show "Checking for updates…" until ``done``, Skip or the time limit; True when done."""
+        dialog = QProgressDialog(i18n.tr("Checking for updates…"), i18n.tr("Skip"), 0, 0, self)
+        dialog.setWindowTitle(self._game_title(profile))
+        timer = QTimer(dialog)
+        timer.timeout.connect(lambda: dialog.accept() if done.is_set() else None)
+        timer.start(30)
+        QTimer.singleShot(PLAY_CHECK_MS, dialog.reject)
+        dialog.exec()
+        timer.stop()
+        dialog.deleteLater()
+        return done.is_set()
+
+    def _confirm_runner(self, profile: str) -> bool:
+        """Say before Play that the game needs a newer runner or another family (#2609).
+
+        The player's choice changes only when they say so; "Play anyway" holds for this session.
+        """
+        data = self.config.profiles.get(profile) or {}
+        behind = gamerunner.needs_newer(data)
+        other = None if behind else gamerunner.needs_family(data, self.config.data)
+        if behind:
+            build, tag = behind
+            family = runners.runner_family(build)
+        elif other:
+            build, family, tag = other
+        else:
+            return True
+        if os.environ.get("NADARE_ASSUME_NOTICES"):
+            return True
+        accepted = self.__dict__.setdefault("_old_runner_accepted", set())
+        if (profile, build, tag) in accepted:
+            return True
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        game = self._game_title(profile)
+        if other:
+            box.setWindowTitle(i18n.tr("Another runner needed"))
+            box.setText(
+                i18n.tr("{game} needs {family}, not {build}.",
+                        game=game, family=runners.RUNNERS[family].name, build=build)
+            )
+            box.setInformativeText(
+                i18n.tr("This game was tested with {tag} and may not start or run correctly on "
+                        "another runner.", tag=tag)
+            )
+        else:
+            box.setWindowTitle(i18n.tr("Runner too old"))
+            box.setText(
+                i18n.tr("{game} needs a newer runner than {build}.", game=game, build=build)
+            )
+            box.setInformativeText(
+                i18n.tr("This game is set to {build}. It was tested with {tag} and may not start "
+                        "or run correctly on an older one.", build=build, tag=tag)
+            )
+        switch = box.addButton(i18n.tr("Use recommended runner"), QMessageBox.ButtonRole.AcceptRole)
+        anyway = box.addButton(i18n.tr("Play anyway"), QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(switch)
+        box.exec()
+        clicked = box.clickedButton()
+        box.deleteLater()
+        if clicked is anyway:
+            accepted.add((profile, build, tag))
+            return True
+        return clicked is switch and self._follow_recommended_runner(profile, family)
+
+    def _follow_recommended_runner(self, profile: str, family: str | None) -> bool:
+        """Make the profile follow ``family``; the launch then gets its recommended build."""
+        data = self.config.profiles.get(profile)
+        if data is None or family is None:
+            return False
+        try:
+            with self.config.locked():
+                before = copy.deepcopy(data)
+                gamerunner.follow_default(data, family, self.config.data)
+                try:
+                    self.config.save()
+                except OSError:
+                    data.clear()
+                    data.update(before)
+                    raise
+        except OSError as exc:
+            QMessageBox.critical(
+                self,
+                i18n.tr("Launch blocked"),
+                i18n.tr("Could not save this choice: {error}", error=exc),
+            )
+            return False
+        return True
 
     def _quick_version(self, profile: str) -> str | None:
         """Bound Play's wait even when a publisher's resolver blocks in network I/O."""
@@ -472,6 +598,44 @@ class ConfirmMixin:
             return False
         return True
 
+    def _library_now(self, profile: str) -> Path | None:
+        """The library the game's folder is in now; None for a folder of the player's own."""
+        data = self.config.profiles[profile]
+        folder = location.game_folder(data, profile)
+        if folder is None:  # no record of who made it: the layout still names the library
+            raw = profile_value(data, "install_dir") or profile_value(data, "prefix")
+            folder = Path(str(raw)).expanduser().parent if raw else None
+        return libraries.library_of_game_dir(folder) if folder is not None else None
+
+    def _other_libraries(self, profile: str) -> list[tuple[str, str]]:
+        """The Library list for a game already in the Library: where it goes now, then others."""
+        here = self._library_now(profile)
+        if here is None:
+            label = i18n.tr("Current folder")
+        elif here == libraries.default_root():
+            label = i18n.tr("Default library")
+        else:
+            label = libraries.display_path(here)
+        others = [
+            (text, root)
+            for text, root in self._library_choices()
+            if root and Path(root).resolve() != here
+        ]
+        return [(label, ""), *others]
+
+    def _save_place(self, profile: str, place: newplace.Place) -> bool:
+        """Save the folder picked in the install window; False: say why and start nothing."""
+        try:
+            newplace.commit(self.config, profile, place)
+        except (relink.RelinkError, OSError) as exc:
+            text = str(exc)
+            if isinstance(exc, OSError):
+                text = i18n.tr("Could not save the install folder: {error}", error=exc)
+            QMessageBox.warning(self, i18n.tr("Install"), text)
+            return False
+        self.refresh_library()
+        return True
+
     def _confirm_download(self, profile: str) -> bool:
         """One sheet for a fresh install: size, unofficial and account notices (#1605)."""
         if not self._fresh_install(profile):
@@ -487,20 +651,21 @@ class ConfirmMixin:
         asked = core_backends.install_choice(kind)
         option = asked[0] if asked else None
         kept = self._kept_bytes(profile)
-        facts: dict[str, _InstallFacts] = {}
+        # By choice (WuWa's quality) and picked folder ("": where the game goes now).
+        facts: dict[tuple[str, str], _InstallFacts] = {}
         saved = picked = ""
         try:
             if option is None:
-                facts[""] = self._install_facts(profile, self.config, kept)
+                facts["", ""] = self._install_facts(profile, self.config, kept)
             else:
                 backend = core_backends.create(profile, self.config)
                 saved = picked = _choice_value(option, data, backend)
-                facts[saved] = self._install_facts(profile, self.config, kept)
+                facts[saved, ""] = self._install_facts(profile, self.config, kept)
         except core_backends.BackendError as exc:
             log.warning("%s: install refused: %s", profile, exc.message)
             self._set_side_status(exc.message)
             return False
-        shown = facts[saved]
+        shown = facts[saved, ""]
         show_unofficial = core_backends.unofficial_notice(kind) and not self._unofficial_accepted()
         notice = (self._notice_for(profile) or "") if self._needs_notice(profile) else ""
         if (
@@ -515,32 +680,62 @@ class ConfirmMixin:
         if asked is not None and option is not None:
             sizes = dict(asked[1])
             for _label, value in option.choices or ():
-                if value not in facts:
+                if (value, "") not in facts:
                     config = self.config.snapshot()
                     config.profiles[profile][option.key] = value
                     try:
-                        facts[value] = self._install_facts(profile, config, None)
+                        facts[value, ""] = self._install_facts(profile, config, None)
                     except core_backends.BackendError as exc:
                         log.warning("%s: cannot size %s: %s", profile, value, exc.message)
                         continue
-                if facts[value].download:
-                    sizes[value] = facts[value].download
+                if facts[value, ""].download:
+                    sizes[value] = facts[value, ""].download
             option = dataclasses.replace(
                 option,
                 default=saved,
-                choices=tuple(c for c in option.choices or () if c[1] in facts),
+                choices=tuple(c for c in option.choices or () if (c[1], "") in facts),
             )
 
+        place: newplace.Place | None = None
+
         def pick(value: str) -> None:
-            nonlocal picked, shown
-            picked, shown = value, facts[value]
+            nonlocal picked
+            picked = value
+
+        def describe(chosen: str | None) -> tuple[str, str, str]:
+            """What Install means in the ``chosen`` folder; nothing is saved here."""
+            nonlocal place, shown
+            target = newplace.plan(self.config, profile, chosen) if chosen else None
+            key = (picked, str(target.home) if target is not None else "")
+            if key not in facts:
+                config = self.config.snapshot()
+                if option is not None:
+                    config.profiles[profile][option.key] = picked
+                if target is not None:
+                    newplace.point_at(config, profile, target)
+                try:
+                    facts[key] = self._install_facts(profile, config, None)
+                except core_backends.BackendError as exc:
+                    raise relink.RelinkError(exc.message) from exc
+            place, shown = target, facts[key]
+            return shown.where, shown.free, shown.summary
+
+        movable = not kept and newplace.can_change(self.config, profile)
+        here = self._library_now(profile) if movable else None
+
+        def library_for(chosen: str) -> str:
+            """The Library entry a picked folder means; "" is where the game goes now."""
+            library = newplace.library_for(self.config, profile, chosen)
+            return "" if here is not None and library == here else str(library)
 
         dialog = QuickInstallDialog(
             self._game_title(profile),
             notice=core_backends.UNOFFICIAL_NOTICE if show_unofficial else "",
             account_notice=notice,
-            describe=lambda chosen: (shown.where, shown.free, shown.summary),
-            change_location=False,
+            describe=describe,
+            change_location=movable,
+            libraries=self._other_libraries(profile) if movable else None,
+            library_for=library_for if movable else None,
             parent=self,
             choice=option,
             choice_sizes=sizes,
@@ -553,6 +748,7 @@ class ConfirmMixin:
         allow_install()
         if dialog.choice_combo is not None:
             dialog.choice_combo.currentIndexChanged.connect(lambda _index: allow_install())
+        dialog.folder_changed.connect(allow_install)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         dialog.deleteLater()
         if shown.space_error is not None:
@@ -560,6 +756,8 @@ class ConfirmMixin:
             self._set_side_status(shown.space_error.message)
             return False
         if not accepted:
+            return False
+        if place is not None and not self._save_place(profile, place):
             return False
         if option is not None and picked != saved:
             if not self._save_install_choice(profile, option.key, picked):

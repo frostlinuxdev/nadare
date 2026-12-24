@@ -253,7 +253,7 @@ def qapp():
     yield app
 
 
-def test_settings_shows_the_backup_and_deletes_it_after_confirmation(env, qapp, monkeypatch):
+def test_settings_shows_the_backup_and_deletes_it_after_confirmation(env, qapp, monkeypatch, qtbot):
     from PyQt6.QtWidgets import QMessageBox
 
     from nadare.gui.settings import SettingsPage
@@ -280,6 +280,7 @@ def test_settings_shows_the_backup_and_deletes_it_after_confirmation(env, qapp, 
         assert f"Old prefix backup: {backup}" in page._backup_label.text()
         assert page._backup_button.isVisibleTo(page.tabs.widget(1))
         page._backup_button.click()
+        qtbot.waitUntil(page._backup_button.isEnabled, timeout=5000)
         assert calls == [(cfg, "gone", backup)]
     finally:
         page.deleteLater()
@@ -397,7 +398,7 @@ def test_a_ticked_backup_is_still_the_one_deleted_if_an_earlier_one_vanished(env
     assert not second.exists()
 
 
-def test_settings_offers_the_first_backup_that_can_really_be_deleted(env, qapp, monkeypatch):
+def test_settings_offers_the_first_backup_that_can_really_be_deleted(env, qapp, monkeypatch, qtbot):
     from PyQt6.QtWidgets import QMessageBox
 
     from nadare.gui.settings import SettingsPage
@@ -419,6 +420,7 @@ def test_settings_offers_the_first_backup_that_can_really_be_deleted(env, qapp, 
         page.load(cfg, "gone")
         assert f"Old prefix backup: {valid}" in page._backup_label.text()
         page._backup_button.click()
+        qtbot.waitUntil(page._backup_button.isEnabled, timeout=5000)
         assert not valid.exists() and stale.is_dir()
         assert not page._backup_button.isVisibleTo(page.tabs.widget(1))
     finally:

@@ -228,48 +228,6 @@ def looks_like_token(text: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*", text))
 
 
-_TOKEN_KEYS = ("accessToken", "access_token", "launcher_token", "launcherToken", "token")
-
-
-def _pick_token(values: Mapping[str, object]) -> str | None:
-    for key in _TOKEN_KEYS:
-        value = values.get(key)
-        if isinstance(value, str) and looks_like_token(value):
-            return value
-    return None
-
-
-def extract_token(text: str) -> str | None:
-    """Find a launcher token in a pasted redirect URL, query string, JSON or bare token."""
-    try:
-        text = text.strip()
-        if not text:
-            return None
-        if text.startswith("{"):
-            try:
-                data = json.loads(text)
-            except Exception:
-                data = None
-            if isinstance(data, dict):
-                token = _pick_token(data)
-                if token:
-                    return token
-        elif "?" in text:
-            query = text.split("?", 1)[1].split("#", 1)[0]
-            token = _pick_token(dict(parse_qsl(query)))
-            if token:
-                return token
-        elif "=" in text and not any(ch.isspace() for ch in text):
-            token = _pick_token(dict(parse_qsl(text)))
-            if token:
-                return token
-        if looks_like_token(text):
-            return text
-    except Exception:
-        return None
-    return None
-
-
 def session_from_token(
     token: str, device_key: str, *, now: float | None = None, name: str = ""
 ) -> Session:

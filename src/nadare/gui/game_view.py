@@ -9,18 +9,14 @@ those signals to workers.
 
 from __future__ import annotations
 
-import html
 import time as time  # noqa: E402, F401
 from dataclasses import dataclass
 from typing import Any
 
 from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import (
-    QPixmap,
-)
+from PyQt6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -31,7 +27,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QStyle,
+    QSpacerItem,
     QVBoxLayout,
     QWidget,
 )
@@ -40,16 +36,25 @@ from PyQt6.QtWidgets import (
 # game_view_parts/ (#1248). Re-exported so ``game_view.X`` is the same object.
 from PyQt6.QtWidgets import QMessageBox as QMessageBox  # noqa: E402, F401
 
-from ..core import fstype, pairedstorage, safetycheck
+from ..core import fstype, pairedstorage, safetycheck, storecatalog
 from ..core.backends import (
     Status,
     install_choice_label,
     page_notice,
-    page_summary,
 )
 from ..core.eta import EtaEstimator, SpeedMeter
 from ..core.news import CREDIT
 from . import i18n
+from .controls import (
+    ActionButton,
+    FactLabel,
+    FlatCombo,
+    MoreButton,
+    ScrollHandle,
+    ToggleSwitch,
+    WrapLabel,
+    round_menu,
+)
 from .game_view_parts.busy import (
     _ANNOUNCED_ON_SUCCESS,
     _BUSY_STATES,
@@ -71,6 +76,7 @@ from .game_view_parts.console import (
 from .game_view_parts.known_issues import KnownIssueRow, KnownIssuesMixin
 from .game_view_parts.news import (
     NewsMixin,
+    NewsStrip,
 )
 from .game_view_parts.qr import (
     QrMixin,
@@ -100,29 +106,75 @@ from .game_view_parts.switches import (
     SwitchesMixin,
 )
 from .game_view_parts.widgets import (  # noqa: F401 - widget compatibility
-    _BACKING_PAD_X,
-    _BACKING_PAD_Y,
     _BANNER_H,
     _LONG_WORD,
     _LONG_WORD_RE,
     _ZWSP,
-    HERO_BACKING,
-    HERO_LINK,
+    FIRST_SCREEN_PEEK,
     BannerStrip,
     HeroCard,
     _BannerCard,
     _GamePage,
     _NotifyLabel,
-    _text_shadow,
     breakable,
 )
 from .images import ImageLoader
 from .library import FlowLayout, backend_label, profile_art_candidates, profile_title
 from .links import open_external
-from .theme import cover_pixmap, set_state_property
+from .theme import cover_pixmap, scaled, set_state_property, svg_icon
 
 #: Backends whose label ("Steam game", "Wine / Proton game") adds nothing on the game page.
 _SELF_EVIDENT_BACKENDS = frozenset({"steam", "wine"})
+
+
+#: Room kept below the first screen while the output is open.
+_OUTPUT_ROOM = 320
+#: The art is decoded once at this size and cropped to the window from there.
+HERO_ART_SIZE = (3840, 1440)
+#: Longest text line, side margin below the first screen and action button height (px).
+_COPY_WIDTH, _SIDE_MARGIN, _ACTION_H = 760, 56, 60
+#: The first screen's own margins: left, top, right, bottom.
+_HERO_MARGINS = (56, 24, 48, 48)
+
+
+#: The height of the line with the switches and choices.
+_SWITCH_LINE_H = 24
+
+
+def _line_sized(button: QPushButton) -> None:
+    """The small look of a button on the switch line: the page's padding would hide its text."""
+    button.setProperty("inline", True)
+    button.setFixedHeight(scaled(_SWITCH_LINE_H))
+
+
+def _capped(widget: QWidget) -> QHBoxLayout:
+    """A row for a widget with a maximum width, which must not cap the whole page.
+
+    In a column the narrowest maximum holds for the column too: the page then drew in from
+    both sides, moving every button, whenever such a widget came into view.
+    """
+    row = QHBoxLayout()
+    row.setSpacing(0)
+    row.addWidget(widget, 1)
+    row.addStretch(0)
+    return row
+
+
+def _choice_box(label: QLabel, *widgets: QWidget) -> QWidget:
+    """A label with its choice, one item of the switch line; hidden until it has a use."""
+    box = QWidget()
+    row = QHBoxLayout(box)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(6)
+    label.setObjectName("SwitchLabel")
+    for widget in (label, *widgets):
+        widget.setVisible(False)
+        row.addWidget(widget)
+    box.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+    # As the switches beside it: the line never changes height.
+    box.setFixedHeight(scaled(_SWITCH_LINE_H))
+    box.setVisible(False)
+    return box
 
 
 @dataclass
@@ -152,7 +204,6 @@ class GameView(
     """The single-game launch page."""
 
     action_requested = pyqtSignal(str)  # operation name
-    notice_preference_changed = pyqtSignal(bool)  # "How this game runs" opened or closed
     console_preference_changed = pyqtSignal(bool)  # the user pressed Show/Hide output
     cancel_requested = pyqtSignal()
     skip_step_requested = pyqtSignal()
@@ -223,6 +274,8 @@ class GameView(
         #: follows it, so the stale status cannot offer the same action again.
         self._awaiting_status = False
         self._primary_grace_until = 0.0
+        self._news_tiles = 0  # how many small articles fit on the first screen
+        self._peek = 0  # how much of the page below shows under the first screen
         self._news_shown = False  # intended news visibility (hidden while busy)
         self._started_at = 0.0
         self._last_step_at = 0.0  # last phase step; play time is counted from it
@@ -260,33 +313,41 @@ class GameView(
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        # The page height depends on its width (16:9 thumbnails, wrapped titles),
-        # so an as-needed bar can flip on and off with each resize it causes and
-        # recurse until the stack overflows. Always reserve the (transparent) track.
-        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        # The page height depends on its width (16:9 thumbnails, wrapped titles), so an
+        # as-needed bar can flip on and off with each resize it causes and recurse until the
+        # stack overflows. No bar in the layout at all: a thin handle is drawn over the page.
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         outer.addWidget(self.scroll)
+        self.scroll_handle = ScrollHandle(self.scroll)
 
         content = _GamePage(self)
         content.setObjectName("Page")
         self.scroll.setWidget(content)
         root = QVBoxLayout(content)
-        root.setContentsMargins(32, 24, 32, 28)
-        root.setSpacing(16)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # ---- breadcrumb header --------------------------------------------
-        header = QHBoxLayout()
-        header.setSpacing(12)
-        self.back = QPushButton("←  Library")
-        self.back.setObjectName("GhostButton")
-        self.back.clicked.connect(self.back_requested.emit)
-        header.addWidget(self.back)
-        header.addStretch(1)
-        self.settings = QPushButton("Settings")
+        # ---- first screen: the key art, with everything else laid over it ---
+        # The warnings sit at its top, the title and actions at its foot. Its height
+        # follows the window (``_sync_first_screen``), so PLAY never moves with the news.
+        hero = HeroCard()
+        self.hero = hero
+        first = QVBoxLayout(hero)
+        first.setContentsMargins(*_HERO_MARGINS)
+        first.setSpacing(12)
+        # The rail leads back to the library; from the keyboard Alt+Left does.
+        back = QShortcut(QKeySequence(QKeySequence.StandardKey.Back), self)
+        back.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        back.activated.connect(self.back_requested.emit)
+        self.settings = QPushButton()
         self.settings.setObjectName("GhostButton")
+        self.settings.setIcon(svg_icon("gear", scaled(24)))
+        self.settings.setIconSize(QSize(scaled(24), scaled(24)))
+        self.settings.setAccessibleName(i18n.tr("Settings"))
+        self.settings.setToolTip(i18n.tr("Settings"))
         self.settings.clicked.connect(self.settings_requested.emit)
-        header.addWidget(self.settings)
         # Move and Remove used to be three levels down in Settings.
-        self.more_button = QPushButton(i18n.tr("More") + " ▾")
+        self.more_button = MoreButton(i18n.tr("More"))
         self.more_button.setObjectName("GhostButton")
         self.more_button.setAccessibleName("More")
         self.more_button.setToolTip(
@@ -294,20 +355,25 @@ class GameView(
         )
         self.more_menu = QMenu(self.more_button)
         self.more_menu.setToolTipsVisible(True)
+        round_menu(self.more_menu)
         # While the primary says UPDATE this action plays the installed version instead, so
         # the page never shows two Update buttons and a failing update check never locks
         # the game (#1907). ``_refresh_actions`` sets its text and what it does.
         self.update_btn = self.more_menu.addAction("Update")
         self._update_btn_op = "update"
         self.update_btn.triggered.connect(lambda: self.action_requested.emit(self._update_btn_op))
-        self.verify = self.more_menu.addAction("Check game files")
+        # The checks share one entry, so More stays short enough to read at a glance.
+        self.check_menu = self.more_menu.addMenu(i18n.tr("Check and repair"))
+        self.check_menu.setToolTipsVisible(True)
+        round_menu(self.check_menu)
+        self.verify = self.check_menu.addAction("Check game files")
         self.verify.setToolTip(
             "Compares the installed game files with the official list. "
             "Does not change or download anything."
         )
         self._verify_tip = self.verify.toolTip()
         self.verify.triggered.connect(lambda: self.action_requested.emit("verify"))
-        self.quick_check_btn = self.more_menu.addAction(i18n.tr("Quick check"))
+        self.quick_check_btn = self.check_menu.addAction(i18n.tr("Quick check"))
         self.quick_check_btn.setToolTip(
             i18n.tr(
                 "Checks that every game file is there at its expected size, in seconds. "
@@ -317,13 +383,13 @@ class GameView(
         self._quick_check_tip = self.quick_check_btn.toolTip()
         self.quick_check_btn.triggered.connect(lambda: self.action_requested.emit("verify_quick"))
         self.quick_check_btn.setVisible(False)
-        self.repair_btn = self.more_menu.addAction("Repair files")
+        self.repair_btn = self.check_menu.addAction("Repair files")
         self.repair_btn.setToolTip(
             "Re-check every game file and re-download the ones that are missing or damaged"
         )
         self._repair_tip = self.repair_btn.toolTip()
         self.repair_btn.triggered.connect(lambda: self.action_requested.emit("repair"))
-        self.safety = self.more_menu.addAction(i18n.tr("Safety check"))
+        self.safety = self.check_menu.addAction(i18n.tr("Safety check"))
         self.safety.setToolTip(
             i18n.tr(
                 "Looks for signs of known attacks in this game's files. "
@@ -331,6 +397,9 @@ class GameView(
             )
         )
         self.safety.triggered.connect(lambda: self.safety_check_requested.emit(self._profile))
+        # Seldom needed, and Open logs beside LAUNCH offers it too.
+        self.report = self.more_menu.addAction(i18n.tr("Report a problem"))
+        self.report.triggered.connect(lambda: self.report_requested.emit(self._profile))
         self.more_menu.addSeparator()
         self.more_menu.addAction("Move game…").triggered.connect(
             lambda: self.move_requested.emit(self._profile)
@@ -338,20 +407,22 @@ class GameView(
         self.more_menu.addAction("Uninstall or remove…").triggered.connect(
             lambda: self.remove_requested.emit(self._profile)
         )
-        # App menu / desktop / Steam (#1759, #2342): the label says what a click does now.
+        # App menu / desktop / Steam (#1759, #2342) share one entry, as the checks do. Each
+        # label says what a click does now.
         self.more_menu.addSeparator()
-        self.menu_shortcut_action = self.more_menu.addAction(i18n.tr("Add to app menu"))
+        self.shortcut_menu = self.more_menu.addMenu(i18n.tr("Shortcuts"))
+        self.shortcut_menu.setToolTipsVisible(True)
+        round_menu(self.shortcut_menu)
+        self.menu_shortcut_action = self.shortcut_menu.addAction(i18n.tr("Add to app menu"))
         self.menu_shortcut_action.triggered.connect(lambda: self._emit_shortcut("menu"))
-        self.desktop_shortcut_action = self.more_menu.addAction(i18n.tr("Add to desktop"))
+        self.desktop_shortcut_action = self.shortcut_menu.addAction(i18n.tr("Add to desktop"))
         self.desktop_shortcut_action.triggered.connect(lambda: self._emit_shortcut("desktop"))
-        self.steam_shortcut_action = self.more_menu.addAction(i18n.tr("Add to Steam"))
+        self.steam_shortcut_action = self.shortcut_menu.addAction(i18n.tr("Add to Steam"))
         self.steam_shortcut_action.setToolTip(i18n.tr("As a non-Steam game; Steam must be closed"))
         self.steam_shortcut_action.triggered.connect(lambda: self._emit_shortcut("steam"))
         self._shortcut_present = {"menu": False, "desktop": False, "steam": False}
         self.more_menu.aboutToShow.connect(self._refresh_shortcut_actions)
         self.more_button.setMenu(self.more_menu)
-        header.addWidget(self.more_button)
-        root.addLayout(header)
 
         # ---- a compromised result stays visible until the player dismisses it -----
         self.safety_banner = QFrame()
@@ -372,7 +443,7 @@ class GameView(
         self.safety_dismiss.clicked.connect(self._dismiss_safety)
         banner_row.addWidget(self.safety_dismiss)
         self.safety_banner.setVisible(False)
-        root.addWidget(self.safety_banner)
+        first.addWidget(self.safety_banner)
 
         # ---- a Wine prefix from before #2544 on NTFS: remove the game, then add it again ----
         self.ntfs_banner = QFrame()
@@ -390,143 +461,95 @@ class GameView(
         )
         ntfs_row.addWidget(self.ntfs_remove_button)
         self.ntfs_banner.setVisible(False)
-        root.addWidget(self.ntfs_banner)
+        first.addWidget(self.ntfs_banner)
 
-        # ---- hero ----------------------------------------------------------
-        hero = HeroCard()
-        self.hero = hero
-        hero_layout = QHBoxLayout(hero)
-        hero_layout.setContentsMargins(18, 24, 18, 24)
-        hero_layout.setSpacing(16)
+        first.addStretch(1)
 
+        # ---- title, facts and actions ----------------------------------------
+        hero_layout = QHBoxLayout()
+        hero_layout.setSpacing(32)
+        main = QVBoxLayout()
+        main.setSpacing(0)
+        main.addStretch(1)  # beside a taller cover the lines stay together, at its foot
         copy = QVBoxLayout()
-        copy.setSpacing(9)
-        self.kicker = QLabel("NOT PLAYED YET")
-        self.kicker.setObjectName("HeroKicker")
-        copy.addWidget(self.kicker)
-
+        copy.setSpacing(14)
         self.title = QLabel("")
         self.title.setObjectName("HeroTitle")
         self.title.setTextFormat(Qt.TextFormat.PlainText)
         self.title.setWordWrap(True)
         copy.addWidget(self.title)
 
-        meta_row = FlowLayout(spacing=9)  # wraps in a narrow window, like the buttons below
-        self.badge = QLabel("")
-        self.badge.setObjectName("Pill")
-        meta_row.addWidget(self.badge)
-        self.sandbox_pill = QLabel("SANDBOX")
-        self.sandbox_pill.setObjectName("Pill")
+        # One line of plain facts with dots between them, painted by the hero.
+        meta_row = FlowLayout(spacing=scaled(24), row_spacing=scaled(6))
+        self.meta_row = meta_row
+        self.badge = FactLabel("")
+        self.sandbox_pill = FactLabel("SANDBOX")
         set_state_property(self.sandbox_pill, "info")
         self.sandbox_pill.setToolTip(_SANDBOX_TIP)
-        self.sandbox_pill.setVisible(False)
-        meta_row.addWidget(self.sandbox_pill)
-        self.backend_label = QLabel("")
-        self.backend_label.setObjectName("Muted")
-        meta_row.addWidget(self.backend_label)
-        self.version_label = QLabel("")
-        self.version_label.setObjectName("Dim")
-        meta_row.addWidget(self.version_label)
+        self.build_label = FactLabel("")  # which build, for a game that has more than one
+        self.backend_label = FactLabel("")
+        self.version_label = FactLabel("")
         # The resource quality a game was installed with (WuWa SD/HD/UHD, #990).
-        self.choice_label = QLabel("")
-        self.choice_label.setObjectName("Dim")
+        self.choice_label = FactLabel("")
         self.choice_label.setToolTip("Change it in Settings → Game options.")
-        self.choice_label.setVisible(False)
-        meta_row.addWidget(self.choice_label)
-        self.account_label = QLabel("")
-        self.account_label.setObjectName("Muted")
-        self.account_label.setVisible(False)
-        meta_row.addWidget(self.account_label)
-        meta_row.addWidget(self._build_maintenance_pill())  # from the publisher's news (#2155)
-        copy.addLayout(meta_row)
-
-        # Paired storage locations (shown only for split games, #2517).
-        self.location_label = QLabel("")
-        self.location_label.setObjectName("Dim")
-        self.location_label.setWordWrap(True)
-        self.location_label.setVisible(False)
-        copy.addWidget(self.location_label)
-
-        # One line, elided, with the whole step in the tooltip (#1737): a wrapped
-        # status used to draw two lines inside one line of pill height and clip both.
-        self.detail_label = OneLineLabel("")
-        self.detail_label.setObjectName("Hint")
-        # A soft pill sized to its text: readable over white key art without reading as a
-        # second, empty progress bar across the page.
-        self.detail_label.setStyleSheet(
-            "color: rgba(255, 255, 255, 235); background-color: rgba(10, 14, 22, 165); "
-            "border: 1px solid rgba(255, 255, 255, 28); padding: 3px 10px; border-radius: 10px;"
-        )
-        copy.addWidget(self.detail_label, 0, Qt.AlignmentFlag.AlignLeft)
-
-        # Informational note from the backend (e.g. "coming to Steam").
-        self.notice_label = QLabel("")
-        self.notice_label.setObjectName("Hint")
-        self.notice_label.setWordWrap(True)
-        self.notice_label.setTextFormat(Qt.TextFormat.RichText)
-        # Internal links fold the notice (#992); outside ones go through _open_external.
-        self.notice_label.setOpenExternalLinks(False)
-        self.notice_label.linkActivated.connect(self._on_notice_link)
-        self.notice_label.setVisible(False)
-        self._notice_kind = ""
-        self._notice_open: bool | None = None  # None: whole before install, short after
-        copy.addWidget(self.notice_label)
-        # The scrims leave the top right of light key art bright; a soft shadow keeps the lines
-        # under the title readable there (2026-11-20 user simulation).
-        for label in (
-            self.title,
+        self.account_label = FactLabel("")
+        for fact in (
+            self.badge,
+            self.build_label,
+            self.sandbox_pill,
             self.backend_label,
             self.version_label,
             self.choice_label,
             self.account_label,
-            self.location_label,
-            self.detail_label,
-            self.notice_label,
+            self._build_maintenance_pill(),  # from the publisher's news (#2155)
         ):
-            _text_shadow(label)
-        hero.set_backed(
-            [
-                self.backend_label,
-                self.version_label,
-                self.choice_label,
-                self.account_label,
-                self.location_label,
-                self.notice_label,
-            ]
-        )
-        copy.addStretch(1)
+            fact.setObjectName("Fact")
+            meta_row.addWidget(fact)
+        for fact in (self.sandbox_pill, self.choice_label, self.account_label):
+            fact.setVisible(False)
+        copy.addLayout(meta_row)
 
-        self.primary = QPushButton("LAUNCH")
+        # One line, elided, with the whole step in the tooltip (#1737): a wrapped
+        # status used to draw two lines inside one line of height and clip both.
+        self.detail_label = OneLineLabel("")
+        self.detail_label.setObjectName("HeroLine")
+        copy.addWidget(self.detail_label, 0, Qt.AlignmentFlag.AlignLeft)
+
+        # What the player has to know before installing: one short line, for few games.
+        self.notice_label = WrapLabel("")
+        self.notice_label.setObjectName("HeroLine")
+        self.notice_label.setWordWrap(True)
+        self.notice_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.notice_label.setVisible(False)
+        self._notice_kind = ""
+        copy.addLayout(_capped(self.notice_label))
+        # Known issues: the project's notices for this game (#2093).
+        copy.addWidget(self._build_known_issues())
+
+        self.primary = ActionButton("PLAY")
         self.primary.setObjectName("Primary")
         self.primary.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.primary.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.primary.setMinimumHeight(52)
+        self.primary.setMinimumWidth(scaled(190))
+        self.primary.setFixedHeight(_ACTION_H)
         self.primary.clicked.connect(self._on_primary)
-        primary_row = QHBoxLayout()
-        primary_row.setSpacing(8)
-        primary_row.addWidget(self.primary, 1)
         # Like Steam: the big button says PLAYING and a small x ends the session.
         self.stop_button = QPushButton("\u2715")
         self.stop_button.setObjectName("StopButton")  # solid over the art (user sim r2v 015)
         self.stop_button.setAccessibleName("Stop game")
         self.stop_button.setToolTip("Stop game")
         self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.stop_button.setMinimumHeight(52)
-        self.stop_button.setMinimumWidth(52)
+        self.stop_button.setFixedSize(_ACTION_H, _ACTION_H)
         self.stop_button.clicked.connect(self._on_stop_clicked)
         self.stop_button.setVisible(False)
-        primary_row.addWidget(self.stop_button)
-        copy.addLayout(primary_row)
 
-        # A text action below Play becomes a plain receipt when the files are ready (#2583).
+        # A text action above Play becomes a plain receipt when the files are ready (#2583).
         self.predownload_btn = QPushButton()
         self.predownload_btn.setObjectName("PredownloadLink")
         self.predownload_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.predownload_btn.clicked.connect(self._on_predownload_clicked)
         self.predownload_btn.hide()
-        copy.addWidget(self.predownload_btn)
+        copy.addWidget(self.predownload_btn, 0, Qt.AlignmentFlag.AlignLeft)
         self.predownload_ready_label = QLabel()
-        self.predownload_ready_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.predownload_ready_label.setTextFormat(Qt.TextFormat.PlainText)
         self.predownload_ready_label.setWordWrap(True)
         self.predownload_ready_label.hide()
@@ -534,8 +557,8 @@ class GameView(
 
         # An icon, not a word: the pause symbol reads the same in every language.
         self.pause_button = QPushButton()
-        self.pause_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPause))
-        self.pause_button.setIconSize(QSize(22, 22))
+        self.pause_button.setIcon(svg_icon("pause", scaled(24)))
+        self.pause_button.setIconSize(QSize(scaled(24), scaled(24)))
         self.pause_button.setAccessibleName("Pause")
         self.pause_button.setObjectName("GhostButton")
         self.pause_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -544,7 +567,6 @@ class GameView(
         )
         self.pause_button.clicked.connect(self.pause_requested.emit)
         self.pause_button.setVisible(False)
-        copy.addWidget(self.pause_button)
 
         # A paused download has no CANCEL on the primary (it reads RESUME): give it its own way out.
         self.cancel_paused_button = QPushButton("Stop download")
@@ -555,7 +577,6 @@ class GameView(
         )
         self.cancel_paused_button.clicked.connect(self.cancel_requested.emit)
         self.cancel_paused_button.setVisible(False)
-        copy.addWidget(self.cancel_paused_button)
 
         # Only while the install waits for a free slot: no dragging, just two plain choices.
         self.queue_row = QWidget()
@@ -582,7 +603,8 @@ class GameView(
         # Wraps onto a second line in a narrow window: a single row (up to eight buttons) beside
         # the cover made the page wider than the smallest window, and the header's Settings and
         # More buttons (Remove, Move) fell off the right edge (b23-rc2 click-through).
-        secondary = FlowLayout(spacing=8)
+        actions = FlowLayout(spacing=18, row_spacing=12)
+        self.actions_row = actions
         self.login = QPushButton("Log in")
         self.login.setObjectName("GhostButton")
         self.login.clicked.connect(lambda: self.action_requested.emit("login"))
@@ -591,6 +613,7 @@ class GameView(
         self.logout.setObjectName("GhostButton")
         self.logout.clicked.connect(lambda: self.action_requested.emit("logout"))
         self.logout.setVisible(False)
+        self._account_supported = False
         self.steam_setup_btn = QPushButton("Set up")
         self.steam_setup_btn.setObjectName("GhostButton")
         self.steam_setup_btn.setToolTip(
@@ -602,121 +625,180 @@ class GameView(
         self.logs = QPushButton("Open logs")
         self.logs.setObjectName("GhostButton")
         self.logs.clicked.connect(self._open_logs)
-        self.report = QPushButton("Report a problem")
-        self.report.setObjectName("GhostButton")
-        self.report.clicked.connect(lambda: self.report_requested.emit(self._profile))
+        actions.addWidget(self.primary)
+        actions.addWidget(self.stop_button)
         for button in (
-            self.login,
-            self.logout,
+            self.pause_button,
+            self.cancel_paused_button,
             self.steam_setup_btn,
             self.logs,
-            self.report,
+            self.settings,
+            self.more_button,
+            # Last: it comes, goes and changes its text, and nothing may move for that.
+            self.login,
+            self.logout,
         ):
-            secondary.addWidget(button)
-        copy.addLayout(secondary)
+            button.setProperty("action", True)  # the page-sized look of the row beside PLAY
+            button.setFixedHeight(_ACTION_H)
+            actions.addWidget(button)
+        self.settings.setFixedWidth(_ACTION_H)
+        self.pause_button.setFixedWidth(_ACTION_H)
 
-        self.safety_status = QLabel("")
+        self.safety_status = WrapLabel("")
         self.safety_status.setObjectName("Muted")
         self.safety_status.setWordWrap(True)
         self.safety_status.setVisible(False)
-        copy.addWidget(self.safety_status)
+        copy.addLayout(_capped(self.safety_status))
 
-        self.remember = QCheckBox(_REMEMBER_TEXT)
+        # Above the buttons, so a starting operation never moves them under the pointer.
+        progress_frame = QFrame()
+        progress_frame.setObjectName("ProgressStrip")
+        progress_layout = QVBoxLayout(progress_frame)
+        progress_layout.setContentsMargins(20, 14, 20, 18)
+        progress_layout.setSpacing(8)
+        step_row = QHBoxLayout()
+        self.step_label = _NotifyLabel("")
+        self.step_label.setObjectName("Hint")
+        self.step_label.text_changed.connect(self._sync_progress_frame)
+        self.step_label.setWordWrap(True)
+        step_row.addWidget(self.step_label, 1)
+        self.skip_button = QPushButton("Skip this step")
+        self.skip_button.setObjectName("GhostButton")
+        self.skip_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.skip_button.setToolTip(
+            "Stops the installer and unpacks the component's files instead. The launch carries on."
+        )
+        self.skip_button.setHidden(True)
+        self.skip_button.clicked.connect(self._on_skip_clicked)
+        step_row.addWidget(self.skip_button, 0, Qt.AlignmentFlag.AlignRight)
+        self.elapsed_label = QLabel("")
+        self.elapsed_label.setObjectName("Muted")
+        step_row.addWidget(self.elapsed_label, 0, Qt.AlignmentFlag.AlignRight)
+        # The output opens below the first screen, so its switch is here as well.
+        self.progress_output = QPushButton(i18n.tr("Show output"))
+        self.progress_output.setObjectName("StripLink")
+        self.progress_output.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.progress_output.clicked.connect(self._toggle_console)
+        step_row.addWidget(self.progress_output, 0, Qt.AlignmentFlag.AlignRight)
+        progress_layout.addLayout(step_row)
+        self.progress = QProgressBar()
+        self._eta = EtaEstimator()
+        self._speed = SpeedMeter()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(True)
+        self.progress.setVisible(False)
+        progress_layout.addWidget(self.progress)
+        self.progress_frame = progress_frame
+        progress_frame.setMaximumWidth(scaled(_COPY_WIDTH))
+        copy.addLayout(_capped(progress_frame))
+        self._sync_progress_frame()
+
+        main.addLayout(copy)
+        main.addSpacing(30)
+        # The buttons and switches.
+        controls = QVBoxLayout()
+        controls.setSpacing(12)
+        controls.addStretch(1)
+        controls.addLayout(actions)
+        self._switch_gap = QSpacerItem(0, 16, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        controls.addItem(self._switch_gap)
+        main.addLayout(controls)
+
+        self.switch_row = FlowLayout(spacing=36, row_spacing=12)
+        controls.addLayout(self.switch_row)
+        self.remember = ToggleSwitch(_REMEMBER_TEXT)
         self.remember.setToolTip(_REMEMBER_TIP)
         self.remember.setVisible(False)
         self.remember.clicked.connect(self._on_remember_clicked)
-        copy.addWidget(self.remember)
+        self.switch_row.addWidget(self.remember)
 
-        self.sandbox = QCheckBox("Sandbox: hide my home folder")
+        self.sandbox = ToggleSwitch("Sandbox")
         self.sandbox.setToolTip(_SANDBOX_TIP)
         self.sandbox.setVisible(False)
         self.sandbox.clicked.connect(self._on_sandbox_clicked)
-        self.switch_row = FlowLayout(spacing=12)
         self.switch_row.addWidget(self.sandbox)
         self.page_switches: dict[str, QCheckBox] = {}
-        copy.addLayout(self.switch_row)
 
-        # The Graphics API choice for the games marked for it (#2219): the Settings value.
-        graphics_row = QHBoxLayout()
-        graphics_row.setContentsMargins(0, 0, 0, 0)
-        graphics_row.setSpacing(8)
-        self.graphics_label = QLabel(i18n.tr("Graphics API"))
-        self.graphics_label.setVisible(False)
-        graphics_row.addWidget(self.graphics_label)
-        self.graphics_combo = QComboBox()
-        self.graphics_combo.setVisible(False)
-        self.graphics_combo.currentIndexChanged.connect(self._on_graphics_index_changed)
-        graphics_row.addWidget(self.graphics_combo)
-        graphics_row.addStretch(1)
-        copy.addLayout(graphics_row)
-
-        # The English patch (#1866): ticked means the patched files are in the install.
-        patch_row = QHBoxLayout()
-        patch_row.setContentsMargins(0, 0, 0, 0)
-        patch_row.setSpacing(8)
-        self.patch_switch = QCheckBox("English patch (KiboTL, unofficial)")
+        # The English patch (#1866): on means the patched files are in the install.
+        self.patch_switch = ToggleSwitch("English patch (KiboTL, unofficial)")
         self.patch_switch.setToolTip(_PATCH_TIP)
         self.patch_switch.setVisible(False)
         self.patch_switch.clicked.connect(self._on_patch_clicked)
-        patch_row.addWidget(self.patch_switch)
+        self.switch_row.addWidget(self.patch_switch)
         self.patch_update_btn = QPushButton(i18n.tr("Update patch"))
         self.patch_update_btn.setObjectName("GhostButton")
+        _line_sized(self.patch_update_btn)
         self.patch_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.patch_update_btn.setToolTip(_PATCH_UPDATE_TIP)
         self.patch_update_btn.setVisible(False)
         self.patch_update_btn.clicked.connect(self._on_patch_update_clicked)
-        patch_row.addWidget(self.patch_update_btn)
-        patch_row.addStretch(1)
-        copy.addLayout(patch_row)
-        # Why the patch is not active, e.g. the game updated itself to another build (#1894).
-        self.patch_note = QLabel("")
-        self.patch_note.setObjectName("Muted")
-        self.patch_note.setWordWrap(True)
-        self.patch_note.setVisible(False)
-        copy.addWidget(self.patch_note)
+        self.switch_row.addWidget(self.patch_update_btn)
 
-        # The Language row (#2054): translations from third-party patchers, each run after its
-        # own notice.
-        external_row = QHBoxLayout()
-        external_row.setContentsMargins(0, 0, 0, 0)
-        external_row.setSpacing(8)
+        # The Graphics API choice for the games marked for it (#2219): the Settings value.
+        self.graphics_label = QLabel(i18n.tr("Graphics API"))
+        self.graphics_combo = FlatCombo()
+        self.graphics_label.setBuddy(self.graphics_combo)
+        self.graphics_combo.currentIndexChanged.connect(self._on_graphics_index_changed)
+        self.graphics_box = _choice_box(self.graphics_label, self.graphics_combo)
+        self.switch_row.addWidget(self.graphics_box)
+
+        # The Language choice (#2054): translations from third-party patchers, each run after
+        # its own notice.
         self.language_label = QLabel(i18n.tr("Language"))
-        self.language_label.setVisible(False)
-        external_row.addWidget(self.language_label)
-        self.language_combo = QComboBox()
-        self.language_combo.setVisible(False)
+        self.language_combo = FlatCombo()
+        self.language_label.setBuddy(self.language_combo)
         self.language_combo.currentIndexChanged.connect(self._on_language_picked)
-        external_row.addWidget(self.language_combo)
         self.external_btn = QPushButton("")
         self.external_btn.setObjectName("GhostButton")
+        _line_sized(self.external_btn)
         self.external_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.external_btn.setVisible(False)
         self.external_btn.clicked.connect(self._on_external_clicked)
-        external_row.addWidget(self.external_btn)
-        external_row.addStretch(1)
-        copy.addLayout(external_row)
+        self.language_box = _choice_box(
+            self.language_label, self.language_combo, self.external_btn
+        )
+        self.switch_row.addWidget(self.language_box)
+
+        # Why the patch is not active, e.g. the game updated itself to another build (#1894).
+        self.patch_note = QLabel("")
+        self.patch_note.setObjectName("HeroLine")
+        self.patch_note.setWordWrap(True)
+        self.patch_note.setVisible(False)
+        controls.addWidget(self.patch_note)
+
         # Below the button and wrapped: the lines say what to do next and run long (rc3).
         self.external_status = QLabel("")
-        self.external_status.setObjectName("Muted")
+        self.external_status.setObjectName("HeroLine")
         self.external_status.setWordWrap(True)
         # It can carry a reason from the index (#2060): text only, never markup.
         self.external_status.setTextFormat(Qt.TextFormat.PlainText)
         self.external_status.setVisible(False)
-        copy.addWidget(self.external_status)
+        controls.addWidget(self.external_status)
         # The site's guide to the flow: the tools' guide_url, set by
         # _apply_external_row. Opened by _open_external (http(s) only), never by Qt itself.
         self.language_guide = QLabel("")
-        self.language_guide.setObjectName("Muted")
+        self.language_guide.setObjectName("HeroLine")
         self.language_guide.setTextFormat(Qt.TextFormat.RichText)
         self.language_guide.setOpenExternalLinks(False)
         self.language_guide.setWordWrap(True)
         # Looked up at click time, like the notice's links, so a patched opener is honoured.
         self.language_guide.linkActivated.connect(lambda url: self._open_external(url))
         self.language_guide.setVisible(False)
-        copy.addWidget(self.language_guide)
+        controls.addWidget(self.language_guide)
 
-        hero_layout.addLayout(copy, 1)
+        hero_layout.addLayout(main, 1)
 
+        # The newest articles, in a place of their own that is kept while there are none:
+        # news that arrives late then moves neither the text nor the buttons.
+        self._news_place = QWidget()
+        place = QVBoxLayout(self._news_place)
+        place.setContentsMargins(0, 0, 0, 0)
+        self.news_strip = NewsStrip()
+        self.news_strip.hide()
+        place.addWidget(self.news_strip, 0, Qt.AlignmentFlag.AlignBottom)
+        hero_layout.addWidget(self._news_place, 0, Qt.AlignmentFlag.AlignBottom)
+
+        self._poster_shown = True
         self.art = QFrame()
         self.art.setObjectName("ArtFrame")
         self.art.setFixedSize(212, 268)
@@ -725,21 +807,26 @@ class GameView(
         self.art_label = QLabel()
         self.art_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         art_layout.addWidget(self.art_label)
-        hero_layout.addWidget(self.art, 0, Qt.AlignmentFlag.AlignTop)
+        hero_layout.addWidget(self.art, 0, Qt.AlignmentFlag.AlignBottom)
+        first.addLayout(hero_layout)
 
-        # The header keeps its own height: without news (or console) to fill the page it used to
-        # take the spare room and push LAUNCH to the bottom. The spare room goes
-        # to the spacer added last instead.
+        # The scrims reach up to the first line of text, and dots go between the facts.
+        hero.set_text_block(self.title, meta_row)
+
+        # As tall as the window or as its own content, never stretched by the page below.
         hero.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         root.addWidget(hero)
+
+        # ---- below the first screen ----------------------------------------
+        below = QVBoxLayout()
+        self._below = below  # its margins count only while something in it shows
+        below.setSpacing(16)
+        root.addLayout(below, 1)
 
         # ---- operation banners (official media) ---------------------------
         self.banners = BannerStrip(self, loader=self.images)
         self.banners.clicked.connect(self._open_external)
-        root.addWidget(self.banners)
-
-        # ---- known issues (the project's notices for this game, #2093) ----
-        root.addWidget(self._build_known_issues())
+        below.addWidget(self.banners)
 
         # ---- news (publisher's own feed, when the backend has one) --------
         self.news_frame = QFrame()
@@ -779,44 +866,7 @@ class GameView(
         self._news_key: tuple | None = None
         self._news_fallback: list[str] = []
         self._set_news_visible(False)
-        root.addWidget(self.news_frame, 1)
-
-        # ---- progress / step ----------------------------------------------
-        progress_frame = QFrame()
-        progress_frame.setObjectName("StatsBar")
-        progress_layout = QVBoxLayout(progress_frame)
-        progress_layout.setContentsMargins(16, 12, 16, 14)
-        progress_layout.setSpacing(8)
-        step_row = QHBoxLayout()
-        self.step_label = _NotifyLabel("")
-        self.step_label.setObjectName("Hint")
-        self.step_label.text_changed.connect(self._sync_progress_frame)
-        self.step_label.setWordWrap(True)
-        step_row.addWidget(self.step_label, 1)
-        self.skip_button = QPushButton("Skip this step")
-        self.skip_button.setObjectName("GhostButton")
-        self.skip_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.skip_button.setToolTip(
-            "Stops the installer and unpacks the component's files instead. The launch carries on."
-        )
-        self.skip_button.setHidden(True)
-        self.skip_button.clicked.connect(self._on_skip_clicked)
-        step_row.addWidget(self.skip_button, 0, Qt.AlignmentFlag.AlignRight)
-        self.elapsed_label = QLabel("")
-        self.elapsed_label.setObjectName("Muted")
-        step_row.addWidget(self.elapsed_label, 0, Qt.AlignmentFlag.AlignRight)
-        progress_layout.addLayout(step_row)
-        self.progress = QProgressBar()
-        self._eta = EtaEstimator()
-        self._speed = SpeedMeter()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress.setTextVisible(True)
-        self.progress.setVisible(False)
-        progress_layout.addWidget(self.progress)
-        self.progress_frame = progress_frame
-        root.addWidget(progress_frame)
-        self._sync_progress_frame()
+        below.addWidget(self.news_frame, 1)
 
         # ---- QR (STOVE login only) -----------------------------------------
         # The auth worker emits a step event whose data carries the QR png path;
@@ -851,16 +901,18 @@ class GameView(
         clear.setObjectName("GhostButton")
         clear.clicked.connect(self._clear_console)
         log_head.addWidget(clear)
-        root.addWidget(self.output_head)
 
         self.console = QPlainTextEdit()
         self.console.setObjectName("Console")
         self.console.setReadOnly(True)
         self.console.setMaximumBlockCount(5000)
         self.console.setPlaceholderText("Nadare's progress messages will appear here…")
-        root.addWidget(self.console, 1)
+        self.console.setMinimumHeight(180)
+        # Above the news: an error opens the output, and it has to be in view then.
+        below.insertWidget(0, self.output_head)
+        below.insertWidget(1, self.console, 1)
         # Takes the spare height only while nothing with a stretch (news, console) is shown.
-        root.addStretch(0)
+        below.addStretch(0)
 
         self._set_console_expanded(self._console_preference)
         self._refresh_actions()
@@ -870,55 +922,14 @@ class GameView(
         self._render_notice()
 
     def _render_notice(self) -> None:
-        """The backend's notice: whole before the game is installed, one line after (#992)."""
+        """The backend's one line, only while the game is not installed."""
         notice = page_notice(self._notice_kind)
-        if not notice:
-            self.notice_label.clear()
-            self.notice_label.setVisible(False)
-            return
-        text, url = notice[0], notice[1]
-        label = notice[2] if len(notice) > 2 else "Learn more"
-        summary = page_summary(self._notice_kind)
-        foldable = bool(summary) and summary != text.strip()
+        text = notice[0] if notice else ""
         status = getattr(self, "_status", None)
         interrupted = status is not None and (status.data or {}).get("update_interrupted")
         installed = status is not None and (status.state != "not_installed" or interrupted)
-        whole = not foldable or (
-            self._notice_open if self._notice_open is not None else not installed
-        )
-        link = self._notice_link(url, label)
-        if not foldable:
-            body = f"{html.escape(text)} {link}"
-        elif whole:
-            body = f"{html.escape(text)} {self._notice_link('nadare:less', 'Show less')} · {link}"
-        else:
-            more = self._notice_link(
-                "nadare:more", i18n.tr("Show more") if interrupted else "How this game runs"
-            )
-            body = f"{html.escape(summary)} {more} · {link}"
-        self.notice_label.setText(body)
-        self.notice_label.setVisible(True)
-
-    @staticmethod
-    def _notice_link(href: str, text: str) -> str:
-        """A notice link in a blue that reads on the hero's dark backing (#2427)."""
-        return (
-            f'<a href="{html.escape(href, quote=True)}" style="color:{HERO_LINK}">'
-            f"{html.escape(text)}</a>"
-        )
-
-    def _on_notice_link(self, href: str) -> None:
-        if href in ("nadare:more", "nadare:less"):
-            self._notice_open = href == "nadare:more"
-            self.notice_preference_changed.emit(self._notice_open)
-            self._render_notice()
-            return
-        self._open_external(href)
-
-    def set_notice_preference(self, expanded: bool | None) -> None:
-        """The saved "How this game runs" choice; ``None`` lets the install state decide."""
-        self._notice_open = expanded
-        self._render_notice()
+        self.notice_label.setText(text)
+        self.notice_label.setVisible(bool(text) and not installed)
 
     # ---- profile -----------------------------------------------------------
     def set_safety_result(self, result: safetycheck.SafetyResult | None) -> None:
@@ -1067,10 +1078,12 @@ class GameView(
         self._failed_op = None
         self._awaiting_status = False
         self._primary_grace_until = 0.0
-        title = profile_title(name, profile)
+        title, build = storecatalog.page_name(
+            str(profile.get("backend") or ""), profile_title(name, profile)
+        )
         self.title.setText(title)
-        self.kicker.setText("NOT PLAYED YET")
-        self.kicker.setVisible(False)
+        self.build_label.setText(build)
+        self.build_label.setVisible(bool(build))
         kind = str(profile.get("backend") or "")
         self.backend_label.setText(backend_label(kind))
         # "Steam game" and "Wine / Proton game" say what the page already shows.
@@ -1078,39 +1091,17 @@ class GameView(
         self._set_page_notice(str(profile.get("backend") or ""))
         self._render_known_issues()
         self.version_label.setText("")
+        self.version_label.setVisible(False)  # an empty fact would still get a dot
         self.version_label.setToolTip("")
         choice = install_choice_label(kind, profile)
         self.choice_label.setText(choice)
         self.choice_label.setVisible(bool(choice))
-        from ..core import libraries as core_libraries
-        from ..core import pairedstorage
-        from .i18n import tr
-
-        paired = pairedstorage.active_layout(profile)
-        if paired is not None:
-            install_shown = core_libraries.display_path(
-                paired.install.folder or paired.install.path
-            )
-            prefix_shown = core_libraries.display_path(
-                paired.prefix.folder or paired.prefix.path
-            )
-            self.location_label.setText(
-                tr(
-                    "Game files: {install}  ·  Wine prefix: {prefix}",
-                    install=install_shown,
-                    prefix=prefix_shown,
-                )
-            )
-            self.location_label.setToolTip(
-                f"Game files: {paired.install.path}\nWine prefix: {paired.prefix.path}"
-            )
-            self.location_label.setVisible(True)
-        else:
-            self.location_label.setText("")
-            self.location_label.setToolTip("")
-            self.location_label.setVisible(False)
-        self.hero.set_source(None)
-        self.art.setVisible(True)  # until this game's hero art lands, the poster is the art
+        page_art = self._page_art(profile, snapshot)
+        if not page_art:
+            self.hero.set_source(None)
+            self._show_poster(True)  # until this game's hero art lands, the poster is the art
+        # With a picture on disk the last page's stays until it is decoded, a moment later:
+        # an empty page in between is a flash.
         self.banners.set_banners([])
         self.safety_status.setText("")
         self.safety_status.setVisible(False)
@@ -1139,10 +1130,25 @@ class GameView(
             if snapshot.news is not None:
                 self.set_news(snapshot.news)
             if snapshot.media is not None:
-                self.set_media(snapshot.media.get("hero"), snapshot.media.get("banners") or [])
+                self.set_media(page_art, snapshot.media.get("banners") or [])
             if snapshot.qr:
                 self._show_qr(snapshot.qr)
+        if page_art and (snapshot is None or snapshot.media is None):
+            self.set_media(page_art)  # the lookup may still bring a newer one, and the banners
         self._refresh_actions()
+
+    @staticmethod
+    def _page_art(profile: dict[str, Any], snapshot: GameSnapshot | None) -> str | None:
+        """What the last lookup found, or before the first one the picture already on disk."""
+        if snapshot is not None and snapshot.media is not None:
+            return snapshot.media.get("hero")
+        from ..core import artwork
+
+        try:
+            found = artwork.page_art(profile)
+        except Exception:  # noqa: BLE001 - the lookup that follows still brings the art
+            return None
+        return str(found) if found is not None else None
 
     def _load_profile_art(self, candidates: list[str], title: str) -> None:
         """Decode the profile cover off the GUI thread; placeholder until ready."""
@@ -1180,17 +1186,17 @@ class GameView(
                 try:
                     if pixmap is None or pixmap.isNull():
                         self.hero.set_source(None)
-                        self.art.setVisible(True)
+                        self._show_poster(True)
                         return
                     self.hero.set_source(pixmap)
-                    self.art.setVisible(False)
+                    self._show_poster(False)
                 except RuntimeError:
                     return  # the widget was destroyed while the decode was pending
 
-            self.images.request([str(hero_path)], 1600, 640, apply, crop=True)
+            self.images.request([str(hero_path)], *HERO_ART_SIZE, apply, crop=False)
         else:
             self.hero.set_source(None)
-            self.art.setVisible(True)
+            self._show_poster(True)
         self.banners.set_banners(list(banners or []))
 
     def wait_for_images(self, timeout_ms: int = 5000) -> None:
@@ -1267,8 +1273,67 @@ class GameView(
         widget.style().polish(widget)
 
     # ---- news ---------------------------------------------------------------
+    def _sync_first_screen(self) -> None:
+        """Fit the hero to the window, leaving the top of what is below it in view."""
+        if getattr(self, "console", None) is None:
+            return
+        width, height = self.width(), self.height()
+        left, _top, right, _bottom = _HERO_MARGINS
+        # The smallest window keeps every action on one line, without the cover beside them.
+        tight = width < scaled(860)
+        self.art.setVisible(self._poster_shown and not tight)
+        room = width - left - right - (0 if self.art.isHidden() else self.art.width() + 32)
+        for widget in (self.notice_label, self.safety_status):
+            widget.setMaximumWidth(scaled(_COPY_WIDTH))
+        self._news_tiles = NewsStrip.count_for(room - scaled(_COPY_WIDTH) - 32)
+        self._news_place.setVisible(self._news_tiles > 0)
+        self._news_place.setFixedWidth(NewsStrip.width_for(self._news_tiles))
+        self._sync_news_strip()
+        self.primary.setMinimumWidth(scaled(164 if tight else 190))
+        self.actions_row.set_spacing(10 if tight else 18)
+        # A window without room for the small news shows the top of the page below instead.
+        # The cover is left out of that: it goes when the art arrives, and nothing may move.
+        fits = NewsStrip.count_for(width - left - right - scaled(_COPY_WIDTH) - 32) > 0
+        self._peek = 0 if fits else FIRST_SCREEN_PEEK
+        below = self._peek
+        if not self.console.isHidden():
+            below = _OUTPUT_ROOM
+        self.hero.setMinimumHeight(max(0, height - below))
+        parts = (self.output_head, self.console, self.banners, self.news_frame)
+        edge = 0 if all(part.isHidden() for part in parts) else 20
+        self._below.setContentsMargins(left, edge, right, edge)
+
+    def art_height(self) -> int:
+        """The art runs on under the strip of the page below that shows in a narrow window."""
+        return self.hero.height() + self._peek
+
+    def paint_art_beside(self, painter: QPainter, width: int, offset: int) -> bool:
+        """Paint the ``width`` px of art left of the page, for the icon rail over it.
+
+        ``offset`` is how far the page's top is below the rail's. ``False``: there is no art.
+        """
+        if not self.hero.has_art() or self.hero.art_inset != width:
+            return False
+        painter.save()
+        painter.translate(0, offset - self.scroll.verticalScrollBar().value())
+        self.hero._paint_art(painter, self.scroll.viewport().width() + width, self.art_height())
+        painter.restore()
+        return True
+
+    def _sync_news_strip(self) -> None:
+        """The small news follows the news section: hidden while an operation runs."""
+        shown = self._news_shown and self._busy_op is None
+        self.news_strip.show_first(self._news_tiles if shown else 0)
+
+    def _show_poster(self, shown: bool) -> None:
+        """The cover stands in for the art until the game has any."""
+        self._poster_shown = shown
+        self._sync_first_screen()
+
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
+        self._sync_first_screen()
+        self.issue_popup.reposition()
         if getattr(self, "qr_frame", None) is not None and not self.qr_frame.isHidden():
             self.qr_frame.reposition()
         if getattr(self, "news_grid", None) is None:

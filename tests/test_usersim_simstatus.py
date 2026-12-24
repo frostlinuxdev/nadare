@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from PyQt6.QtGui import QColor, QPixmap
-from PyQt6.QtWidgets import QGraphicsDropShadowEffect, QMessageBox
+from PyQt6.QtWidgets import QMessageBox
 
 from nadare.core import artwork
 from nadare.core.backends import Status
@@ -62,20 +62,6 @@ def test_idle_header_returns_on_every_end(view, ending):
     assert view.detail_label.text() == idle
     view.set_status(Status("installed", message="Ready to play"))
     assert view.detail_label.text() == "Ready to play"
-
-
-def test_header_has_readable_backing_over_white_art(view):
-    image = QPixmap(1600, 640)
-    image.fill(QColor("white"))
-    view.hero.set_source(image)
-    view.set_status(Status("not_installed", message="Installation incomplete; click RESUME"))
-    effect = view.detail_label.graphicsEffect()
-    assert isinstance(effect, QGraphicsDropShadowEffect)
-    assert effect.color().alpha() >= 200
-    # A dark backing gives small status text reliable contrast even on white key art.
-    style = view.detail_label.styleSheet()
-    assert "background-color: rgba(" in style and "border-radius" in style
-    assert "color: #ffffff" in style or "color: rgba(255, 255, 255" in style
 
 
 def test_header_backing_hugs_its_text_not_the_page(view):

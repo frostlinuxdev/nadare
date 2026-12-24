@@ -62,6 +62,21 @@ _VARIANTS: dict[str, tuple[str, str]] = {
     "direct-gfl2-haoplay": ("Girls' Frontline 2", "Haoplay global build"),
 }
 
+#: The same builds on a game's own page: its title, and the build as a fact below it.
+_PAGE_NAMES: dict[str, tuple[str, str]] = {
+    "direct-gfl2": ("Girls' Frontline 2: Exilium", "Darkwinter"),
+    "direct-gfl2-haoplay": ("Girls' Frontline 2", "Haoplay"),
+}
+
+
+def page_name(kind: str, title: str) -> tuple[str, str]:
+    """The title and build a game's page shows; a title the player chose is kept."""
+    if kind not in _PAGE_NAMES:
+        return title, ""
+    name, build = _PAGE_NAMES[kind]
+    catalog = next((row[1] for row in DIRECT_WIZARD if row[0] == kind), "")
+    return (name if title == catalog else title), build
+
 
 def _catalog_rows() -> list[tuple[str, str, str, str]]:
     """Return kind/title/delivery/tier rows from the same plain source as the wizard."""

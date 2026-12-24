@@ -15,10 +15,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
-from urllib.parse import urlparse
 
 from ...core import maintenance
-from ...core.news import NewsError, NewsResult, http_get_json
+from ...core.news import NewsError, NewsResult, http_get_json, https_on
 
 #: Public STOVE CWMS article list (no auth, no browser impersonation).
 API = "https://api.onstove.com/cwms/v3.0/article_group/BOARD/{board}/article/list"
@@ -70,7 +69,7 @@ def _article_id(value: Any) -> str | None:
 def _board_seq(value: Any) -> int | None:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -89,20 +88,7 @@ def image_url(raw: Any) -> str | None:
         return None
     if url.startswith("//"):
         url = "https:" + url
-    parsed = urlparse(url)
-    if parsed.scheme != "https":
-        return None
-    if parsed.hostname != IMAGE_HOST:
-        return None
-    if parsed.username or parsed.password:
-        return None
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    if port is not None:
-        return None
-    return url
+    return https_on(url, IMAGE_HOSTS)
 
 
 def _article(raw: Any) -> dict[str, Any] | None:
@@ -126,7 +112,7 @@ def _article(raw: Any) -> dict[str, Any] | None:
         return None
     try:
         published = int(raw.get("create_datetime") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         published = 0
     item = {
         "id": article_id,

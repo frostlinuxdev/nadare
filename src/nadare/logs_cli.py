@@ -98,15 +98,11 @@ def parse_since(spec: str | None, *, now: datetime | None = None) -> datetime | 
     ref = now or datetime.now(UTC)
     m = _REL_SINCE_RE.fullmatch(spec.strip())
     if m:
-        val = int(m["num"])
-        unit = m["unit"].lower()
-        delta = {
-            "s": timedelta(seconds=val),
-            "m": timedelta(minutes=val),
-            "h": timedelta(hours=val),
-            "d": timedelta(days=val),
-        }[unit]
-        return ref - delta
+        unit = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}[m["unit"].lower()]
+        try:
+            return ref - timedelta(**{unit: int(m["num"])})
+        except (OverflowError, ValueError) as exc:  # older than any date: refused like other typos
+            raise ValueError(f"invalid --since value: {spec!r}") from exc
     parsed = timeline.parse_utc(spec)
     if parsed is not None:
         return parsed
@@ -314,7 +310,7 @@ def _run_bundle(args: argparse.Namespace, config: Any, logs_dir: Path) -> int:
 
     profile = _resolve_scope(args, config)
     profiles = list((getattr(config, "profiles", None) or {}).keys())
-    label = profile or "all"
+    label = report.shared_game(profile) if profile else "all"
     target = args.output or Path.cwd() / (
         f"nadare-diagnostics-{label}-{date.today().isoformat()}.zip"
     )

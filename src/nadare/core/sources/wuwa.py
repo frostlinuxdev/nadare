@@ -14,7 +14,7 @@ while 3.8.0 was out, #1960), so a token never pins it.
 from __future__ import annotations
 
 from .. import directdl
-from . import Fetch, kuro
+from . import Fetch, kuro, overrides
 
 BUILTIN_TOKEN = "obOHXFrFanqsaIEOmuKroCcbZkQRBC7c"
 INDEX_URL = (
@@ -61,10 +61,18 @@ def resolve_legacy(
     )
 
 
-def resolve(
-    fetch: Fetch | None = None, token: str | None = None, quality: str = DEFAULT_QUALITY
-) -> directdl.Plan:
-    tier = quality_of(quality)
+def _resolve(fetch: Fetch | None, token: str | None, tier: str, *, predownload: bool):
+    source = overrides.lookup("wuwa")
+    if source and source.reader == "kuro-token" and tier == DEFAULT_QUALITY:
+        return kuro.resolve_game(
+            source.url, game_tag="wuwa", exe=EXE, fetch=source.fetcher(fetch),
+            refused_hint=_HINT, predownload=predownload,
+        )
+    if source and source.reader == "kuro-bundle":
+        return kuro.resolve_bundle(
+            source.url, game_tag="wuwa", exe=EXE, tier=tier, fetch=source.fetcher(fetch),
+            refused_hint=_HINT, predownload=predownload,
+        )
     try:
         return kuro.resolve_bundle(
             BUNDLE_INDEX_URL,
@@ -73,29 +81,22 @@ def resolve(
             tier=tier,
             fetch=fetch,
             refused_hint=_HINT,
+            predownload=predownload,
         )
     except directdl.DirectError:
         if tier != DEFAULT_QUALITY:
             raise  # the older index has HD only: never hand out a different quality silently
-    return resolve_legacy(fetch, token)
+    return resolve_legacy(fetch, token, predownload=predownload)
+
+
+def resolve(
+    fetch: Fetch | None = None, token: str | None = None, quality: str = DEFAULT_QUALITY
+) -> directdl.Plan:
+    return _resolve(fetch, token, quality_of(quality), predownload=False)
 
 
 def resolve_predownload(
     fetch: Fetch | None = None, token: str | None = None, quality: str = DEFAULT_QUALITY
 ) -> directdl.Plan | None:
     """The next version when Kuro offers a predownload window, else ``None``."""
-    tier = quality_of(quality)
-    try:
-        return kuro.resolve_bundle(
-            BUNDLE_INDEX_URL,
-            game_tag="wuwa",
-            exe=EXE,
-            tier=tier,
-            fetch=fetch,
-            refused_hint=_HINT,
-            predownload=True,
-        )
-    except directdl.DirectError:
-        if tier != DEFAULT_QUALITY:
-            raise  # the older index has HD only: never hand out a different quality silently
-    return resolve_legacy(fetch, token, predownload=True)
+    return _resolve(fetch, token, quality_of(quality), predownload=True)

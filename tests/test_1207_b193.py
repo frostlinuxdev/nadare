@@ -14,6 +14,8 @@ try:
 except Exception:  # pragma: no cover - optional GUI deps
     pytest.skip("PyQt6 is not importable", allow_module_level=True)
 
+from _gui_settle import settle
+
 from nadare.core.config import Config
 from nadare.gui import main_window as mw
 from nadare.gui.main_window import MainWindow
@@ -49,6 +51,7 @@ def test_a_failed_remember_me_undo_does_not_turn_it_off(tmp_path, qapp, monkeypa
     window._remember_notice["p"] = "Remember me unavailable"
     try:
         window._show_remember_notice("p")
+        settle(qapp)
         assert window.config.profiles["p"]["remember_me"] is True
         assert "turned off" not in shown[-1]
     finally:

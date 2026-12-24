@@ -19,7 +19,6 @@ from PyQt6.QtCore import Qt, pyqtSignal
 # settings_parts/ (#1248). Re-exported so ``settings.X`` is the same object.
 from PyQt6.QtGui import QDesktopServices as QDesktopServices  # noqa: E402, F401
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -44,8 +43,11 @@ from ..core import flatpakmove, gamefolders, importmove, sandbox, steamdeck
 from ..core import libraries as core_libraries
 from ..core.backends import Option
 from ..core.config import Config
+from ..core.news import CREDIT
 from . import i18n
+from .controls import SettingSwitch, WrapBox, tinted_icon
 from .disk_space_panel import DiskSpacePanel
+from .game_view_parts.shared import OneLineLabel
 from .libraries_panel import LibrariesPanel
 from .library import FlowLayout
 from .library_picker import LibraryPicker, resolve_other_folder
@@ -84,15 +86,21 @@ from .settings_parts.search import (
     SettingsSearchCard,
     SettingsSearchForm,
 )
+from .settings_parts.sections import SectionList
 from .settings_parts.shared import (
     _ENV_NAME,
     GAME_SUBTITLE,
     _fill_monitor_combo,
     _text_to_env,
 )
+from .theme import MUTED, scaled, text_scaled
 
 if TYPE_CHECKING:
     from ..core import relink as relink_core
+
+#: The page's own width, and the page width from which the list of cards has room.
+COLUMN_WIDTH = 1120
+SECTIONS_FROM = 1000
 
 #: Native language names for the picker; an unknown code shows as-is.
 LANGUAGE_NAMES = {"en": "English"}
@@ -124,6 +132,7 @@ class SettingsPage(
     """Editable settings for one profile plus the shared language/update options."""
 
     saved = pyqtSignal(str)  # profile name
+    app_saved = pyqtSignal()  # Nadare's own settings changed; the page stays open
     #: A sentence to show after the page closes (the side status): profile, text.
     notice = pyqtSignal(str, str)
     #: A changed WuWa quality whose files the player wants now (#1335).
@@ -187,33 +196,43 @@ class SettingsPage(
         self._search_titles: list[str] | None = None
         self._search_tab = 0
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(32, 24, 32, 28)
-        root.setSpacing(16)
+        # A column of its own width: a row and its switch must stay close on a wide screen.
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        column = QWidget()
+        column.setMaximumWidth(scaled(COLUMN_WIDTH))
+        outer.addWidget(column, 1)
+        outer.addStretch(0)
+        root = QVBoxLayout(column)
+        root.setContentsMargins(scaled(32), scaled(22), scaled(32), scaled(20))
+        root.setSpacing(scaled(12))
 
         header = QHBoxLayout()
+        header.setSpacing(scaled(14))
         self.back = QPushButton("←  Back")
         self.back.setObjectName("GhostButton")
         self.back.clicked.connect(self._request_back)
         header.addWidget(self.back)
-        header.addStretch(1)
-        root.addLayout(header)
-
-        intro = QVBoxLayout()
-        intro.setSpacing(6)
-        kicker = QLabel("CONFIGURATION")
-        kicker.setObjectName("Section")
-        intro.addWidget(kicker)
-        self.heading = QLabel("Settings")
-        self.heading.setObjectName("Title")
-        intro.addWidget(self.heading)
-        self.subtitle = QLabel(GAME_SUBTITLE)
-        self.subtitle.setObjectName("Subtitle")
-        intro.addWidget(self.subtitle)
-        root.addLayout(intro)
-
+        self.heading = OneLineLabel()
+        self.heading.setTextFormat(Qt.TextFormat.PlainText)
+        self.heading.setText("Settings")
+        self.heading.setObjectName("PageTitle")
+        header.addWidget(self.heading, 1)
         self._build_search()
-        root.addWidget(self.search)
+        self.search.setObjectName("LibrarySearch")
+        self.search.addAction(
+            tinted_icon("search", 16, MUTED), QLineEdit.ActionPosition.LeadingPosition
+        )
+        self.search.setFixedHeight(scaled(40))
+        self.search.setMinimumWidth(scaled(180))
+        self.search.setMaximumWidth(scaled(300))
+        self.search.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        header.addWidget(self.search, 1)
+        root.addLayout(header)
+        self.subtitle = QLabel(GAME_SUBTITLE)
+        self.subtitle.setObjectName("PageHint")
+        self.subtitle.setWordWrap(True)
+        root.addWidget(self.subtitle)
         root.addWidget(self.search_empty)
 
         # One tab per area. Each tab scrolls on its own so the cards never clip on short displays.
@@ -244,11 +263,11 @@ class SettingsPage(
         account_card, account_form = self._section(
             "Account", "Whether this device remembers the STOVE login for this game."
         )
-        self.remember = QCheckBox("Remember me on this device")
+        self.remember = SettingSwitch("Remember me on this device")
         self.remember_hint = QLabel(REMEMBER_HINT)
         self.remember_hint.setObjectName("Subtitle")
         self.remember_hint.setWordWrap(True)
-        account_form.addRow("", self.remember)
+        account_form.addRow(self.remember)
         account_form.addRow("", self.remember_hint)
         self.account_card = account_card
         general_layout.addWidget(account_card)
@@ -262,6 +281,13 @@ class SettingsPage(
         self.runner = QComboBox()
         self.runner.setEditable(True)
         self.runner.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        # Not sized to its longest entry: a folder of the player's own can have a long name.
+        # The tooltip has the whole name.
+        self.runner.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.runner.setMinimumContentsLength(20)
+        self.runner.currentTextChanged.connect(self.runner.setToolTip)
         install_row = self._with_browse(self.install_dir, "dir")
         self._install_dir_browse = install_row.findChildren(QPushButton)[0]
         files_form.addRow("Game folder", install_row)
@@ -272,8 +298,8 @@ class SettingsPage(
         files_form.addRow("", self.install_dir_free)
         # Where the game is, the Steam way (#1229): its library, or "Outside your libraries".
         self.place_label = QLabel("")
-        self.place_label.setObjectName("Muted")
         self.place_label.setWordWrap(True)
+        self.place_label.setObjectName("Muted")
         self.place_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.place_label.setVisible(False)
         self.reset_stray_button = QPushButton("Use the game folder's own paths")
@@ -283,7 +309,7 @@ class SettingsPage(
         )
         self.reset_stray_button.clicked.connect(self._reset_stray)
         self.reset_stray_button.setVisible(False)
-        place_box = QWidget()
+        place_box = WrapBox()
         place_layout = QVBoxLayout(place_box)
         place_layout.setContentsMargins(0, 0, 0, 0)
         place_layout.setSpacing(4)
@@ -291,10 +317,6 @@ class SettingsPage(
         reset_row = QHBoxLayout()
         self.import_move_button = QPushButton("Move into a library…")
         self.import_move_button.setObjectName("GhostButton")
-        self.import_move_button.setToolTip(
-            "Move this game's folder and Wine prefix into one of your libraries, where Nadare "
-            "manages it like a game it installed."
-        )
         self.import_move_button.clicked.connect(self._move_import)
         self.import_move_button.setVisible(False)
         reset_row.addWidget(self.import_move_button)
@@ -351,14 +373,14 @@ class SettingsPage(
         # ---- game options ---------------------------------------------------
         options_card, options_form = self._section(
             "Game options",
-            "Backend-specific settings. Text fields can be left empty to use the default; "
+            "Settings for this game only. Text fields can be left empty to use the default; "
             "use Restore defaults to reset the rest.",
         )
-        self.show_advanced = QCheckBox("Show advanced options")
+        self.show_advanced = SettingSwitch("Show advanced options")
         self.show_advanced.toggled.connect(self._apply_advanced)
         # An active search must hide the rows this just showed, and keep hiding page-hidden ones.
         self.show_advanced.toggled.connect(self._search_options_toggled)
-        options_form.addRow("", self.show_advanced)
+        options_form.addRow(self.show_advanced)
         self.options_note = QLabel("")
         self.options_note.setObjectName("Muted")
         self.options_note.setWordWrap(True)
@@ -382,41 +404,52 @@ class SettingsPage(
 
         # ---- appearance -----------------------------------------------------
         appearance_card, appearance_form = self._section(
-            "Appearance", "Optional key art for this game's library card."
+            "Appearance", "Your own pictures for this game. Leave empty for the game's own."
+        )
+        self.cover = QLineEdit()
+        self.cover.setPlaceholderText("upright picture")
+        appearance_form.addRow(
+            "Custom cover", self._with_browse(self.cover, "image", clear=True, fetch=True)
         )
         self.background = QLineEdit()
-        self.background.setPlaceholderText("optional image for this game's card")
+        self.background.setPlaceholderText("wide picture, for the game's page")
         appearance_form.addRow(
-            "Custom background",
-            self._with_browse(self.background, "image", clear=True, fetch=True),
+            "Custom background", self._with_browse(self.background, "image", clear=True)
         )
         general_layout.addWidget(appearance_card)
 
         # ---- launcher -------------------------------------------------------
-        launcher_card, launcher_form = self._section(
-            "Nadare — all games",
-            "These settings belong to Nadare itself and apply to every game in Nadare, "
-            "not only this one.",
+        app_card, app_form = self._section("General", "How Nadare behaves on this computer.")
+        downloads_card, downloads_form = self._section(
+            "Downloads and updates", "Applies to every download in Nadare."
         )
+        safety_card, safety_form = self._section(
+            "Safety", "What Nadare tells you before a game starts."
+        )
+        display_card, display_form = self._section(
+            "Display and graphics",
+            "Applies to every game, unless a game has its own choice.",
+        )
+        help_card, help_form = self._section("Help", "Checks, the community, and leaving Nadare.")
         self.download_speed_limit = QDoubleSpinBox()
         self.download_speed_limit.setRange(0, 100000)
         self.download_speed_limit.setDecimals(2)
         self.download_speed_limit.valueChanged.connect(self._sync_speed_editors)
-        launcher_form.addRow(
+        downloads_form.addRow(
             i18n.tr("Download speed limit (MB/s, 0 = none)"), self.download_speed_limit
         )
         self.language = QComboBox()
         for code in i18n.available():
             self.language.addItem(LANGUAGE_NAMES.get(code, code), code)
         self.language_label = QLabel("Language")
-        self.check_updates = QCheckBox("Check for launcher and game updates")
-        self.check_notices = QCheckBox("Show safety and service notices")
+        self.check_updates = SettingSwitch("Check for launcher and game updates")
+        self.check_notices = SettingSwitch("Show safety and service notices")
         self.check_notices.setToolTip(
             "Nadare reads a small public notices file at start-up, for example a safety "
             "warning about a game launcher. It sends nothing about you. Leave this on "
             "unless you are offline on purpose."
         )
-        self.check_holds = QCheckBox(i18n.tr("Ask before starting a game marked dangerous"))
+        self.check_holds = SettingSwitch(i18n.tr("Ask before starting a game marked dangerous"))
         self.check_holds.setToolTip(
             i18n.tr(
                 "Nadare checks a signed list from the project before a game starts. It only "
@@ -424,17 +457,19 @@ class SettingsPage(
                 "working. Leave this on."
             )
         )
-        self.inhibit_sleep = QCheckBox("Keep the screen awake while a game runs")
+        self.inhibit_sleep = SettingSwitch("Keep the screen awake while a game runs")
         self.inhibit_sleep.setToolTip(
             "Stops the screen from blanking and the computer from sleeping while you play, "
-            "for example with a controller. It ends when the game closes."
+            "for example with a controller. It ends when the game closes. During an install, "
+            "update or repair you start, or while a game moves to another folder, the computer "
+            "stays on too, but the screen may turn off."
         )
-        self.notify_when_done = QCheckBox("Tell me when an install or update finishes")
+        self.notify_when_done = SettingSwitch("Tell me when an install or update finishes")
         self.notify_when_done.setToolTip(
             "Shows a desktop notification when an install, update or repair ends while Nadare "
             "is in the background. It needs a desktop that shows notifications."
         )
-        self.keep_in_tray = QCheckBox(i18n.tr("Close to the tray instead of quitting"))
+        self.keep_in_tray = SettingSwitch(i18n.tr("Close to the tray instead of quitting"))
         self.tray_icon = QComboBox()
         self.tray_icon.addItem(i18n.tr("Colour"), "colour")
         self.tray_icon.addItem(i18n.tr("Monochrome light"), "light")
@@ -451,8 +486,8 @@ class SettingsPage(
             self.keep_in_tray.setToolTip(i18n.tr("This desktop does not show tray icons."))
             self.tray_icon.setEnabled(False)
             self.tray_icon.setToolTip(i18n.tr("This desktop does not show tray icons."))
-        self.hide_uninstalled = QCheckBox("Hide games that are not installed in the sidebar")
-        self.steam_deck_mode = QCheckBox(i18n.tr("Steam Deck mode"))
+        self.hide_uninstalled = SettingSwitch("Hide games that are not installed in the sidebar")
+        self.steam_deck_mode = SettingSwitch(i18n.tr("Steam Deck mode"))
         self.steam_deck_mode.setToolTip(
             i18n.tr(
                 "On a Steam Deck, Azur Promilia (JP) uses GE-Proton and native Wayland unless its "
@@ -460,7 +495,7 @@ class SettingsPage(
                 "layout and the picture fits the screen. Other games are not changed."
             )
         )
-        self.sandbox_steam_runtime = QCheckBox(
+        self.sandbox_steam_runtime = SettingSwitch(
             i18n.tr("Run sandboxed games in the Steam Runtime (testing)")
         )
         self.sandbox_steam_runtime.setToolTip(
@@ -470,17 +505,20 @@ class SettingsPage(
                 "and the log says why."
             )
         )
-        launcher_form.addRow(self.language_label, self.language)
-        launcher_form.addRow("", self.check_updates)
-        launcher_form.addRow("", self.check_notices)
-        launcher_form.addRow("", self.check_holds)
-        launcher_form.addRow("", self.inhibit_sleep)
-        launcher_form.addRow("", self.notify_when_done)
-        launcher_form.addRow("", self.keep_in_tray)
-        launcher_form.addRow(i18n.tr("Tray icon"), self.tray_icon)
-        launcher_form.addRow("", self.hide_uninstalled)
-        launcher_form.addRow("", self.steam_deck_mode)
-        launcher_form.addRow("", self.sandbox_steam_runtime)
+        app_form.addRow(self.language_label, self.language)
+        for switch in (
+            self.inhibit_sleep,
+            self.notify_when_done,
+            self.hide_uninstalled,
+            self.keep_in_tray,
+        ):
+            app_form.addRow(switch)
+        app_form.addRow(i18n.tr("Tray icon"), self.tray_icon)
+        downloads_form.addRow(self.check_updates)
+        safety_form.addRow(self.check_notices)
+        safety_form.addRow(self.check_holds)
+        display_form.addRow(self.steam_deck_mode)
+        display_form.addRow(self.sandbox_steam_runtime)
         # The setting only acts in the Flatpak Sandbox (#2397); elsewhere it would mislead.
         self.sandbox_steam_runtime.setVisible(sandbox.in_flatpak())
         # Only a Deck sees it: everywhere else it would be clutter.
@@ -491,14 +529,14 @@ class SettingsPage(
             "Works only with native Wayland. Steam games are not affected."
         )
         _fill_monitor_combo(self.default_monitor)
-        launcher_form.addRow("Monitor for all games", self.default_monitor)
+        display_form.addRow("Monitor for all games", self.default_monitor)
         self.default_monitor_hint = QLabel(
             "Applies to all games, not to one installation. A game's own Monitor setting "
             "wins; Steam games are not affected. Works only with native Wayland."
         )
         self.default_monitor_hint.setObjectName("Muted")
         self.default_monitor_hint.setWordWrap(True)
-        launcher_form.addRow("", self.default_monitor_hint)
+        display_form.addRow("", self.default_monitor_hint)
         self.gpu = QComboBox()
         self.gpu.setToolTip(
             i18n.tr(
@@ -511,7 +549,7 @@ class SettingsPage(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self.gpu.setMinimumContentsLength(24)
-        launcher_form.addRow(i18n.tr("GPU"), self.gpu)
+        display_form.addRow(i18n.tr("GPU"), self.gpu)
         # In the body, not the footer: at the minimum window width the footer already clips.
         self.system_check_button = QPushButton("System check")
         self.system_check_button.setObjectName("GhostButton")
@@ -519,34 +557,32 @@ class SettingsPage(
             "Check graphics, Vulkan and runners. Nothing is changed or uploaded."
         )
         self.system_check_button.clicked.connect(self.system_check_requested)
-        self.system_check_button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        launcher_form.addRow("", self.system_check_button)
         self.discord_button = QPushButton("Join our Discord")
         self.discord_button.setObjectName("GhostButton")
         self.discord_button.setToolTip("Open the Nadare community on Discord in your browser.")
         self.discord_button.clicked.connect(self._open_discord)
-        self.discord_button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        launcher_form.addRow("", self.discord_button)
         self.uninstall_nadare_button = QPushButton("Uninstall Nadare…")
         self.uninstall_nadare_button.setObjectName("GhostButton")
         self.uninstall_nadare_button.setToolTip(
             "Remove the application while keeping games and settings."
         )
         self.uninstall_nadare_button.clicked.connect(self._uninstall_nadare)
-        self.uninstall_nadare_button.setSizePolicy(
-            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
-        )
-        launcher_form.addRow("", self.uninstall_nadare_button)
         self.move_to_flatpak_button = QPushButton("Move to the Flatpak…")
         self.move_to_flatpak_button.setObjectName("GhostButton")
         self.move_to_flatpak_button.setToolTip(
-            "Move your games and settings into the Nadare Flatpak, once (#1353)."
+            "Move your games and settings into the Nadare Flatpak, once."
         )
         self.move_to_flatpak_button.clicked.connect(self._move_to_flatpak)
-        self.move_to_flatpak_button.setSizePolicy(
-            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
-        )
-        launcher_form.addRow("", self.move_to_flatpak_button)
+        help_buttons = QWidget()
+        help_flow = FlowLayout(help_buttons, spacing=8)
+        for button in (
+            self.system_check_button,
+            self.discord_button,
+            self.move_to_flatpak_button,
+            self.uninstall_nadare_button,
+        ):
+            help_flow.addWidget(button)
+        help_form.addRow(help_buttons)
         # Only an AppImage/source build on a host where the Flatpak is installed.
         self._set_widget_visible(self.move_to_flatpak_button, flatpakmove.probably_installed())
         # With a single shipped locale the picker is meaningless: hide the row
@@ -554,7 +590,8 @@ class SettingsPage(
         multiple_languages = len(i18n.available()) > 1
         self._set_widget_visible(self.language_label, multiple_languages)
         self._set_widget_visible(self.language, multiple_languages)
-        launcher_tab_layout.addWidget(launcher_card)
+        for card in (app_card, downloads_card, display_card, safety_card):
+            launcher_tab_layout.addWidget(card)
 
         # ---- libraries (Steam-like; Add/Remove act at once, not on Save) ----------------
         libraries_card, libraries_form = self._section(
@@ -581,11 +618,19 @@ class SettingsPage(
         self.disk_space_panel.texts_changed.connect(self._search_reapply_soon)
         disk_form.addRow(self.disk_space_panel)
         launcher_tab_layout.addWidget(disk_card)
+        launcher_tab_layout.addWidget(help_card)
         # Measured only when the all-games tab is shown: it walks the runner folders.
         self.tabs.currentChanged.connect(self._tab_shown)
         for layout in (general_layout, game_layout, launcher_tab_layout):
             layout.addStretch(1)
-        root.addWidget(self.tabs, 1)
+        self.sections = SectionList(
+            self.tabs, lambda: [(info.card, info.title.text()) for info in self._search_cards]
+        )
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        body.addWidget(self.sections)
+        body.addWidget(self.tabs, 1)
+        root.addLayout(body, 1)
 
         footer = QHBoxLayout()
         # The three secondary buttons wrap onto a second line when the window is narrow; Save
@@ -611,7 +656,7 @@ class SettingsPage(
         # The note ("Saved in <config path>") gets its own line above the buttons: in the row it
         # squeezed every button below its text at the smallest window (b23-rc4 click-through).
         self.note = QLabel("")
-        self.note.setObjectName("Muted")
+        self.note.setObjectName("Dim")
         self.note.setWordWrap(True)
         self.note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         # The paths are there to be copied into a bug report or a file manager (#1875).
@@ -619,15 +664,28 @@ class SettingsPage(
         footer.addWidget(actions_box, 1)
         save = QPushButton("Save changes")
         save.setObjectName("Primary")
-        save.setMinimumHeight(44)
+        save.setProperty("compact", True)
         save.clicked.connect(self.save)
         self.save_button = save
         footer.addWidget(save, 0, Qt.AlignmentFlag.AlignBottom)
         root.addWidget(self.note)
         root.addLayout(footer)
+        self.art_notice = QLabel(CREDIT)
+        self.art_notice.setObjectName("Dim")
+        self.art_notice.setWordWrap(True)
+        root.addWidget(self.art_notice)
         # Tab from the search box goes to the tabs, then into the rows of the open tab.
         self.setTabOrder(self.search, self.tabs)
         self.setTabOrder(self.tabs.tabBar(), self.profile_name)
+        self._watch_app_controls()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        self.sections.setVisible(self.width() >= text_scaled(SECTIONS_FROM))
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self._save_app_now()  # a change made a moment ago must not wait for its timer
+        super().hideEvent(event)
 
     def _tab_page(self, title: str) -> QVBoxLayout:
         """Add a scrolling tab called ``title`` and return the layout its cards go into."""
@@ -647,6 +705,7 @@ class SettingsPage(
 
     def confirm_leave(self) -> bool:
         """True when it is fine to leave: nothing unsaved, or the user agreed to discard it."""
+        self._save_app_now()
         if not self._has_unsaved_changes():
             return True
         answer = QMessageBox.question(
@@ -675,13 +734,13 @@ class SettingsPage(
         frame = SettingsSearchCard(self)
         frame.setObjectName("Card")
         outer = QVBoxLayout(frame)
-        outer.setContentsMargins(22, 18, 22, 20)
+        outer.setContentsMargins(*(scaled(n) for n in (28, 24, 28, 26)))
         outer.setSpacing(14)
 
         head = QVBoxLayout()
         head.setSpacing(4)
-        heading = QLabel(title.upper())
-        heading.setObjectName("Section")
+        heading = QLabel(title)
+        heading.setObjectName("CardTitle")
         head.addWidget(heading)
         hint = QLabel(subtitle)
         hint.setObjectName("Subtitle")
@@ -695,10 +754,9 @@ class SettingsPage(
         form.setContentsMargins(0, 0, 0, 0)
         form.setHorizontalSpacing(20)
         form.setVerticalSpacing(14)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
         outer.addLayout(form)
         self._search_add_card(frame, heading, hint, form)
         return frame, form
@@ -740,9 +798,7 @@ class SettingsPage(
             return self._choose_library(config, title, start)
         from .library_picker import SPLIT_PREFIX_CHOICE
 
-        picker = LibraryPicker(
-            config, title, self, include_default=False, offer_split_prefix=True
-        )
+        picker = LibraryPicker(config, title, self, include_default=False, offer_split_prefix=True)
         try:
             accepted = picker.exec() == QDialog.DialogCode.Accepted
             split_chosen = accepted and picker.split_prefix_chosen()
@@ -782,13 +838,11 @@ class SettingsPage(
         if kind == "dir":
             chosen = QFileDialog.getExistingDirectory(self, "Select folder", start)
         elif kind == "file":
-            chosen, _ = QFileDialog.getOpenFileName(
-                self, "Select file", start, "All files (*)"
-            )
+            chosen, _ = QFileDialog.getOpenFileName(self, "Select file", start, "All files (*)")
         else:
             chosen, _ = QFileDialog.getOpenFileName(
                 self,
-                "Select background image",
+                "Select image",
                 start,
                 "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;All files (*)",
             )
@@ -797,7 +851,7 @@ class SettingsPage(
 
     def _with_help(self, option: Option, row_widget: QWidget) -> QWidget:
         """Put the option's help (and any install lock note) under its field."""
-        wrapper = QWidget()
+        wrapper = WrapBox()
         layout = QVBoxLayout(wrapper)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(3)
@@ -824,11 +878,10 @@ class SettingsPage(
             backup_row.addWidget(self._backup_label, 1)
             backup_row.addWidget(self._backup_button)
             layout.addLayout(backup_row)
-            row = QHBoxLayout()
+            row = FlowLayout(spacing=8)
             row.addWidget(self.move_button)
             row.addWidget(self.relink_button)
             row.addWidget(self.change_location_button)
-            row.addStretch(1)
             layout.addLayout(row)
         return wrapper
 
@@ -928,6 +981,7 @@ class SettingsPage(
         self._set_widget_visible(self.place_label, True)
         self._set_widget_visible(self.reset_stray_button, bool(resettable))
         self._set_widget_visible(self.import_move_button, not place.made_by_nadare)
+        self._sync_import_move()
 
     def _move_import(self) -> None:
         """Move an import into a library (#1229): pick, check, ask, then run the move."""
@@ -976,7 +1030,8 @@ class SettingsPage(
             QMessageBox.warning(self, "Settings", f"Could not save the settings: {exc}")
             return
         if changed:
-            self.load(config, name)
+            self._reload_after_move(config, name)
+
 
 __all__ = [
     "SettingsPage",

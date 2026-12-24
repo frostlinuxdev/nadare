@@ -98,6 +98,6 @@ def test_the_window_says_it_is_stopping(window, monkeypatch):
     monkeypatch.setattr(window.controller, "running_operation", lambda p: "install")
     monkeypatch.setattr(window.controller, "cancel", lambda p: None)
     monkeypatch.setattr(window, "_ask_cancel_choice", lambda *a: "remove")
-    monkeypatch.setattr(window, "_set_side_status", said.append)
+    monkeypatch.setattr(window, "_note_status", said.append)
     window._on_cancel()
     assert said == ["Stopping · Wuthering Waves"]

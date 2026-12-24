@@ -274,22 +274,31 @@ def test_the_pill_believes_the_launch_report_not_the_switch(view):
     view.set_busy("launch")
     assert view.sandbox_pill.text() == "SANDBOX"  # until the backend says otherwise
     view.append_event(Event("log", "Sandbox is not available here", data={"sandbox": False}))
-    assert view.sandbox_pill.isHidden() or view.sandbox_pill.text() != "SANDBOX"
+    assert view.sandbox_pill.text() == "SANDBOX NEXT LAUNCH" and not view.sandbox_pill.isHidden()
 
 
 @needs_qt
-def test_a_sandboxed_launch_report_keeps_the_pill(view):
+def test_a_sandboxed_launch_shows_the_pill_when_the_switch_is_off(view):
+    view.set_sandbox(True, False)
+    view.set_busy("launch")
+    assert view.sandbox_pill.isHidden()
+    view.append_event(Event("log", "Sandbox: hidden", data={"sandbox": True}))
+    assert view.sandbox_pill.text() == "SANDBOX" and not view.sandbox_pill.isHidden()
+
+
+@needs_qt
+def test_a_sandboxed_launch_report_agrees_with_the_switch(view):
     view.set_sandbox(True, True)
     view.set_busy("launch")
     view.append_event(Event("log", "Sandbox: hidden", data={"sandbox": True}))
-    assert not view.sandbox_pill.isHidden() and view.sandbox_pill.text() == "SANDBOX"
+    assert view.sandbox_pill.isHidden() and view._sandbox_facts().protected_now()
 
 
 @needs_qt
 def test_a_report_outside_a_launch_changes_nothing(view):
     view.set_sandbox(True, True)
     view.append_event(Event("log", "Sandbox: hidden", data={"sandbox": False}))
-    assert view.sandbox_pill.text() == "SANDBOX" and not view.sandbox_pill.isHidden()
+    assert view.sandbox_pill.isHidden() and view._sandbox_facts().protected_now()
 
 
 # ---- no claim the machine cannot keep --------------------------------------------------------
@@ -340,13 +349,15 @@ def test_the_window_shows_no_pill_without_bubblewrap(qapp, tmp_path, default_on,
 
 
 @needs_qt
-def test_the_window_shows_the_pill_with_bubblewrap(qapp, tmp_path, default_on, monkeypatch):
+def test_the_window_counts_the_sandbox_as_on_with_bubblewrap(
+    qapp, tmp_path, default_on, monkeypatch
+):
     monkeypatch.setattr(gamesandbox, "ready", lambda: True)
     window = _window(tmp_path)
     try:
         window._sync_sandbox("pgr")
         _wait_for_sandbox_probe(window, qapp)
-        assert not window.game.sandbox_pill.isHidden()
+        assert window.game._sandbox_facts().protected_now()
     finally:
         _close(window, qapp)
 

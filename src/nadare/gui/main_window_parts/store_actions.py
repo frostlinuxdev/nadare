@@ -53,7 +53,7 @@ class StoreActionsMixin:
     def _store_play(self, kind: str) -> None:
         """Store Play: open the page of the game already installed for ``kind``.
 
-        The page's own Launch button then applies every check the Library does (an install
+        The page's own Play button then applies every check the Library does (an install
         in progress, login, notices). With several copies the first one opens.
         """
         for name, data in self.config.profiles_copy().items():
@@ -92,10 +92,14 @@ class StoreActionsMixin:
             try:
                 with self.config.locked():
                     self.config.add_profile(name, title=title, **fields)
-                    self.config.save()
+                    try:
+                        self.config.save()
+                    except OSError:
+                        # Before the box: another save meanwhile would keep the game (#2809).
+                        self.config.remove_profile(name)
+                        raise
             except OSError as exc:
                 QMessageBox.warning(self, "Add from Steam", f"Could not save the game: {exc}")
-                self.config.profiles.pop(name, None)
                 return
             self.refresh_library()
         self.open_game(name)

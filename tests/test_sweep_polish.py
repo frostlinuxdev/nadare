@@ -230,8 +230,8 @@ def test_library_and_sidebar_cards_show_the_profile_name(qapp):
                 "arknights-2": Status("installed"),
             },
         )
-        assert sidebar.row("arknights").title_label.text() == "Arknights · arknights"
-        assert sidebar.row("arknights-2").title_label.text() == "Arknights · arknights-2"
+        assert sidebar.row("arknights").accessibleName() == "Arknights · arknights"
+        assert sidebar.row("arknights-2").accessibleName() == "Arknights · arknights-2"
     finally:
         page.deleteLater()
         sidebar.deleteLater()

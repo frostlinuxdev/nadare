@@ -142,7 +142,7 @@ def test_failure_box_names_wine_module_and_runner(view, seconds, known):
     )
     for line in [CRASH, *(MODULES if known else [])]:
         view.append_event(Event("log", mask(line)))
-    view._last_step_at = time.time() - seconds
+    view._last_step_at = time.monotonic() - seconds
     view.finish("launch", 0xC0000005)
     title, message, retry, options = view.shown[0]
     assert title == "The game crashed"

@@ -48,7 +48,7 @@ class PredownloadMixin:
             yield DownloadRow(
                 key, title, "predownload", state, detail, fraction, eta,
                 can_pause=running, blocked=blocked,
-                art=self._download_covers.get(name, ()),
+                art=self._download_covers.get(name, ()), game=self._game_title(name),
                 cancel_tip="Stop predownloading. Downloaded files stay on disk.",
             )
 

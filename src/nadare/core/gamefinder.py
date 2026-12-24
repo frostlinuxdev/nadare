@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import gamefolders, hoyoconfig, libraries, location, pairedstorage, relink
+from . import gamefolders, hoyoconfig, libraries, location, pairedstorage, relink, storage
 from .gameversion import (
     CZN_GAME_SUBDIR,
     INCOMPLETE_MARKER,
@@ -332,6 +332,16 @@ def find_copies(config, name: str, spec: libraries.GameSpec | None) -> list[Copy
     return sorted(found, key=_rank)
 
 
+def copy_at(
+    config, name: str, game_dir: Path, spec: libraries.GameSpec | None
+) -> Copy | None:
+    """The usable copy of ``name``'s game in exactly ``game_dir``, if there is one."""
+    profile = config.profiles.get(name)
+    if not isinstance(profile, Mapping):
+        return None
+    return _candidate(config, name, profile, game_dir, spec)
+
+
 def _game_files_missing(profile: Mapping[str, Any]) -> bool:
     """Whether the folder that holds the game itself is gone.
 
@@ -349,6 +359,8 @@ def _recorded_library_exists(profile: Mapping[str, Any]) -> bool:
     recorded = _recorded_game(profile)
     if recorded is None:
         return False
+    if storage._drive_looks_gone(recorded):
+        return False  # an fstab drive leaves its empty mount folder behind (#2689)
     library = libraries.library_root_for(recorded)
     if library is not None:
         return library.exists()
@@ -503,6 +515,7 @@ __all__ = [
     "INCOMPLETE_MARKER",
     "VERSION_FILE",
     "best",
+    "copy_at",
     "find_copies",
     "folders_missing",
     "repairs",

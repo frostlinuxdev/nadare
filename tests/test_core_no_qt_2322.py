@@ -226,15 +226,15 @@ def test_providers_are_tried_in_order_and_the_first_handle_wins(no_inhibitors):
     tried: list[str] = []
     released: list[str] = []
 
-    def refuses(reason):
+    def refuses(reason, screen):
         tried.append("portal")
         return None
 
-    def grants(reason):
+    def grants(reason, screen):
         tried.append(f"login1:{reason}")
         return inhibit.InhibitHandle(lambda: released.append("login1"), backend="login1")
 
-    def never(reason):
+    def never(reason, screen):
         tried.append("never")
         return None
 
@@ -248,7 +248,7 @@ def test_providers_are_tried_in_order_and_the_first_handle_wins(no_inhibitors):
 
 
 def test_a_provider_that_raises_is_skipped(no_inhibitors):
-    def boom(reason):
+    def boom(reason, screen):
         raise RuntimeError("bus gone")
 
     inhibit.register(boom)

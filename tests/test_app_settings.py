@@ -40,7 +40,7 @@ def test_settings_opens_with_no_games_instead_of_asking_for_one(tmp_path, qapp, 
     window.open_settings()
     assert shown == []
     assert window.stack.currentIndex() == PAGE_SETTINGS
-    assert window.settings.heading.text() == "Nadare settings"
+    assert window.settings.heading.text() == "Settings"
     window.close()
 
 
@@ -48,7 +48,7 @@ def test_from_the_library_settings_are_nadares_not_the_last_games(tmp_path, qapp
     _config, window = _window(tmp_path, games=("a", "b"))
     window.show_library()
     window.open_settings()
-    assert window.settings.heading.text() == "Nadare settings"
+    assert window.settings.heading.text() == "Settings"
     tabs = window.settings.tabs
     visible = [i for i in range(tabs.count()) if tabs.isTabVisible(i)]
     assert len(visible) == 1

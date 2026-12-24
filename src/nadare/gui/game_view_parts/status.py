@@ -7,13 +7,14 @@ Split out of :mod:`nadare.gui.game_view`; the code is unchanged.
 
 from __future__ import annotations
 
+import re
 import time
 
 from PyQt6.QtWidgets import (
     QMessageBox,
 )
 
-from ...core import gamefacts, operation_policy, playtime, steamsetup
+from ...core import gamefacts, operation_policy, pending, playtime, steamsetup
 from ...core.backends import (
     Status,
     self_updates,
@@ -23,12 +24,14 @@ from ...core.gamefacts import InstallFacts, display_state, primary_operation
 from ..i18n import tr
 from ..theme import badge_style, set_state_property
 
+#: What a backend says of a game that is not there; the page's first fact says it already.
+_NOT_INSTALLED_LINE = re.compile(r".{1,120} is not installed yet\.?")
 #: Primary button label for each operation.
 PRIMARY_LABELS = {
     "install": "INSTALL",
     "update": "UPDATE",
     "login": "LOG IN",
-    "launch": "LAUNCH",
+    "launch": "PLAY",
     "stop": "PLAYING",
     "settings": "SET GAME FILE IN SETTINGS",
     "retry": "RETRY",
@@ -130,21 +133,12 @@ class StatusMixin:
         self._refresh_predownload_button()
         self._refresh_actions()
         self._apply_sandbox()  # the switch locks while the game runs
-        self._render_notice()  # installed or not decides how much of it shows
+        self._render_notice()  # it shows only while not installed
 
     def _apply_status(self, status: Status) -> None:
         self._status = status
         facts = gamefacts.CommonStatus.from_status(status)
         shown = display_state(status)
-        playing = gamefacts.is_running(status)
-        if playing:
-            self.kicker.setText("NOW PLAYING")
-        elif shown == "not_installed":
-            self.kicker.setText("NOT PLAYED YET")
-        else:
-            self.kicker.setText("GAME")
-        # Only "now playing" says something; the other two just repeat the page.
-        self.kicker.setVisible(playing)
         if self._busy_op is None or facts.state == "error":
             # A status probe cancelled when an operation started can still deliver its
             # result; the busy pill says what is happening now and must stay until the
@@ -163,6 +157,7 @@ class StatusMixin:
             played = tr("{time} played", time=played)
             version = f"{version} · {played}" if version else played
         self.version_label.setText(version)
+        self.version_label.setVisible(bool(version))
         if "+client-" in str(facts.version) or "+client-" in str(facts.latest_version):
             full = str(facts.version or "")
             if latest:
@@ -213,8 +208,8 @@ class StatusMixin:
         self.badge.setText(label)
         set_state_property(self.badge, pill_state)
         self.badge.setToolTip(message or "")
-        # An idle, installed game is "ready" by its Launch button; say it only when odd.
-        self.badge.setVisible(state != "installed")
+        # The big button already says "Play" or "Playing"; say it here only when odd.
+        self.badge.setVisible(state not in ("installed", "running"))
 
     def set_found_copy(self, path: str | None) -> None:
         """Offer ``path`` as an existing copy of the game shown on this page (#1293)."""
@@ -240,9 +235,7 @@ class StatusMixin:
     def _unfinished_removal_detail(self) -> str:
         if not self._unfinished_removal:
             return ""
-        # A reinstall into the same folder leaves the old record: only a game that reads
-        # "not installed" is the half-removed one.
-        if gamefacts.CommonStatus.from_status(self._status).state != "not_installed":
+        if not pending.shows_unfinished_removal(self._status):
             return ""
         return (
             "Uninstall did not finish; still on disk: "
@@ -266,7 +259,9 @@ class StatusMixin:
             # Backend status and recovery hints describe the idle game, not this operation.
             text = self._operation_detail
             self.detail_label.setText(text)
-            self.detail_label.setVisible(bool(text))
+            # These have no counters: the strip below shows this same step.
+            uncounted = self._busy_op in ("launch", "login", "logout")
+            self.detail_label.setVisible(bool(text) and not uncounted)
             return
         if self._busy_elsewhere:
             # The backend's "incomplete, click RESUME" describes files another process is
@@ -275,6 +270,8 @@ class StatusMixin:
             self.detail_label.setText(text)
             self.detail_label.setVisible(True)
             return
+        if not self.badge.isHidden() and _NOT_INSTALLED_LINE.fullmatch(text):
+            text = ""  # the first fact says it; hints about the files still follow
         found = self._found_copy_detail()
         if found:
             text = f"{found} {text}" if text else found
@@ -293,12 +290,18 @@ class StatusMixin:
         if update:
             text = f"{text} {update}" if text else update
         self.detail_label.setText(text)
-        self.detail_label.setVisible(bool(text))
+        # "Not installed" twice, one line above the other, says nothing new.
+        repeats = text.strip(" .").casefold() == self.badge.text().strip().casefold()
+        self.detail_label.setVisible(bool(text) and not (repeats and not self.badge.isHidden()))
 
     # ---- primary action ----------------------------------------------------
     def _primary_op(self) -> str | None:
         if self._busy_op is not None or self._awaiting_status:
             return None
+        return self._idle_primary_op()
+
+    def _idle_primary_op(self) -> str | None:
+        """What the main button does when nothing runs."""
         status = self._status
         # A copy on disk is window knowledge, not a backend status: offer it before INSTALL.
         facts = gamefacts.CommonStatus.from_status(status)
@@ -318,7 +321,23 @@ class StatusMixin:
             str(self._profile_data.get("backend") or "")
         )
 
+    def _show_account_button(self) -> None:
+        """Show Log in or Log out, whichever applies; both when the backend cannot tell.
+
+        Log in stays away while the main button logs in already.
+        """
+        login = logout = False
+        if self._account_supported and self._status is not None:
+            facts = gamefacts.CommonStatus.from_status(self._status)
+            by_primary = self._paused_op is None and self._idle_primary_op() == "login"
+            login = not facts.logged_in and not by_primary
+            # An expired saved login is still a saved login: Log out clears it.
+            logout = facts.logged_in is not False or facts.login_expired
+        self.login.setVisible(login)
+        self.logout.setVisible(logout)
+
     def _refresh_actions(self) -> None:
+        self._show_account_button()
         self._refresh_steam_setup()
         self._apply_sandbox_lock()
         self._refresh_predownload_button()

@@ -383,7 +383,7 @@ def test_session_sockets_in_private_tmp(session, prefix, tmp_path):
 
     sample = Path(__file__).parent / "fixtures" / "sessions" / f"{session}.env"
     host = dict(line.split("=", 1) for line in sample.read_text().splitlines() if line[:1] != "#")
-    env = process.build_env(base=host)
+    env = process.build_env(base=host, sandboxed=True)
     argv, child = gamesandbox.wrap(["true"], env, prefix=prefix)
     flags = _flags(argv)
     bound = set()

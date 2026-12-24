@@ -120,6 +120,7 @@ def test_add_game_refuses_a_writable_foreign_drive_before_saving(
 def test_changed_custom_prefix_is_checked_after_expanding_home(monkeypatch):
     pytest.importorskip("PyQt6.QtWidgets")
 
+    from nadare.gui.settings_parts.options import OptionsMixin
     from nadare.gui.settings_parts.persistence import PersistenceMixin
 
     _drive(monkeypatch, Path.home())
@@ -127,6 +128,7 @@ def test_changed_custom_prefix_is_checked_after_expanding_home(monkeypatch):
         _config=None,
         _profile="mine",
         _option_widgets={"wineprefix": SimpleNamespace(text=lambda: "~/Games/prefix")},
+        _option_value=OptionsMixin._option_value,
     )
     reason = PersistenceMixin._unsafe_folder_message(page, {"wineprefix": "/previous"})
     assert "another user" in reason and "Linux drive" in reason

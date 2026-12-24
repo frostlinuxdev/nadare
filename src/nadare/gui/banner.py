@@ -15,7 +15,7 @@ class InfoBanner(QFrame):
     action_clicked = pyqtSignal()
     dismissed = pyqtSignal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, dismiss_text: str = "Later") -> None:
         super().__init__(parent)
         self.setObjectName("Banner")
         row = QHBoxLayout(self)
@@ -30,7 +30,7 @@ class InfoBanner(QFrame):
         self.action_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.action_button.clicked.connect(self.action_clicked)
         row.addWidget(self.action_button)
-        self.dismiss_button = QPushButton("Later")
+        self.dismiss_button = QPushButton(dismiss_text)
         self.dismiss_button.setObjectName("GhostButton")
         self.dismiss_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dismiss_button.clicked.connect(self.dismissed)

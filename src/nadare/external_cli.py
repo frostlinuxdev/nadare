@@ -128,9 +128,14 @@ def add_update_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def update(backend: Any, args: Any) -> None:
+def update(backend: Any, args: Any, name: str) -> None:
     """``nadare update``; only ``--remove-old-files`` may delete the old version first (#2829)."""
+    from .core import operation_policy  # loaded on use: app.py imports this module at start
+
     agreed = getattr(args, "remove_old_files", False)
-    with backend.removing_old_files() if agreed else contextlib.nullcontext():
+    with (
+        backend.removing_old_files() if agreed else contextlib.nullcontext(),
+        operation_policy.preflight("update", backend, name=name, adapter="cli"),
+    ):
         backend.update()
     warn_if_undone(backend)

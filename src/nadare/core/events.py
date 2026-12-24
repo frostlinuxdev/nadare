@@ -298,6 +298,22 @@ class Cancel:
             raise Cancelled()
 
 
+class CombinedCancel:
+    """Cancelled when either the caller's token or a stop local to one step is set."""
+
+    def __init__(self, user: Cancel | None, local: Cancel) -> None:
+        self._user = user
+        self._local = local
+
+    @property
+    def cancelled(self) -> bool:
+        return self._local.cancelled or (self._user is not None and self._user.cancelled)
+
+    def raise_if_cancelled(self) -> None:
+        if self.cancelled:
+            raise Cancelled("sync cancelled")
+
+
 def _masked_value(value: str) -> str:
     if len(value) < 8:
         return _REDACTED

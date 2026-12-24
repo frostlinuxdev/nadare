@@ -114,7 +114,9 @@ def _read_keyring(profile: str) -> dict[str, str] | None:
     return _decode_credential(credential_store().get(profile))
 
 
-def _keyring_credential_checked(profile: str) -> tuple[dict[str, str] | None, bool]:
+def _keyring_credential_checked(
+    profile: str, *, background: bool = False
+) -> tuple[dict[str, str] | None, bool]:
     """The persisted credential, and True when the keyring could not be read.
 
     A locked/unavailable keyring is transient: it reports "no credential" now but is not
@@ -125,7 +127,7 @@ def _keyring_credential_checked(profile: str) -> tuple[dict[str, str] | None, bo
             return _KEYRING_CACHE[profile], False
     store = credential_store()
     try:
-        raw = store.get(profile)
+        raw = store.get(profile, background=True) if background else store.get(profile)
     except SecretStoreError:
         return None, True
     if raw is None and not store.keyring_available and store.secure:
@@ -138,7 +140,8 @@ def _keyring_credential_checked(profile: str) -> tuple[dict[str, str] | None, bo
 
 
 def _keyring_credential(profile: str) -> dict[str, str] | None:
-    return _keyring_credential_checked(profile)[0]
+    """The saved credential for a status check: it asks for a refused unlock only once."""
+    return _keyring_credential_checked(profile, background=True)[0]
 
 
 def _profile_slug(name: str) -> str:

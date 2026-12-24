@@ -57,7 +57,7 @@ def test_archive_hops(tmp_path, monkeypatch):
     path = tmp_path / archive_chain.base
     path.parent.mkdir()
     path.write_bytes(b"a")
-    monkeypatch.setattr(dd, "_crc32_file", lambda f: "A" if f == path else "B")
+    monkeypatch.setattr(dd, "_crc32_file", lambda f, *_: "A" if f == path else "B")
     monkeypatch.setattr(dd.xdelta, "find", lambda: "xdelta")
     monkeypatch.setattr(dd.xdelta, "apply", lambda *args, **kw: args[3].write_bytes(b"b"))
     events = []

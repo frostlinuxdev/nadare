@@ -841,6 +841,18 @@ def test_play_updates_then_launches_once(window, polling, monkeypatch):
     assert seen.count(("wuwa", "launch")) == 1
 
 
+def test_play_after_its_update_asks_about_an_old_runner(window, polling, monkeypatch):
+    """The update can be what makes the chosen runner too old (#2609)."""
+    _, seen = polling
+    monkeypatch.setattr(window, "_quick_version", lambda p: "2")
+    monkeypatch.setattr(window, "_needs_notice", lambda p: False)
+    monkeypatch.setattr(window, "_maybe_offer_quality_cleanup", lambda p: None)
+    monkeypatch.setattr(window, "_confirm_runner", lambda p: False)
+    assert not window._play_current("wuwa")
+    window._on_succeeded("wuwa", "update", 0)
+    assert seen == [("wuwa", "update"), ("wuwa", "status")]
+
+
 def test_play_update_cancel_wins_even_if_update_finishes(window, polling, monkeypatch):
     _, seen = polling
     stopped = []

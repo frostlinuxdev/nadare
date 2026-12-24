@@ -348,7 +348,7 @@ def test_files_changed_by_something_else_say_what_to_do_in_nadare(tori, tmp_path
     assert str(info.value) == (
         "torikushiii found game text it does not know: the game downloaded new files itself, "
         "or another patcher changed them, and Nadare's Repair does not cover those. Press "
-        "Launch, run the game's own resource check, close the game, then choose English "
+        "Play, run the game's own resource check, close the game, then choose English "
         "(torikushiii) again. If CPDD's English is still in the game, open CPDD and choose "
         "Restore Japanese instead."
     )
@@ -650,7 +650,7 @@ def test_cpdd_restored_then_torikushiii_goes_in_and_the_page_moves_on(tori, tmp_
     # Once CPDD is closed, the page stops telling the player to choose Restore Japanese.
     after = steps[steps.index(cpdd_open) + 1 :]
     assert after and after[0].startswith(f"{CPDD.short} is closed")
-    done = f"English from {TORI.short} is in the game. Press Launch as usual."
+    done = f"English from {TORI.short} is in the game. Press Play as usual."
     assert _lines(tori, "done") == [done]
 
 

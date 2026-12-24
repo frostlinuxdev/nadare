@@ -93,3 +93,25 @@ def test_the_gui_closes_the_gate_before_python_finalises():
     assert run.index("imagecodec.close()") < run.index("os._exit")
     assert "gate_ok" in run
     assert "not gate_ok" in run
+
+
+@pytest.mark.parametrize("ends", ["return", "exit", "error"])
+def test_the_cli_closes_the_gate_before_python_finalises(monkeypatch, ends):
+    """A short command ended while the cover migration was still encoding (exit 139)."""
+    from nadare import __main__ as entry
+
+    def run_cli(_argv):
+        assert not imagecodec.closed()
+        if ends == "exit":
+            raise SystemExit(2)
+        if ends == "error":
+            raise RuntimeError("boom")
+        return 3
+
+    monkeypatch.setattr(entry, "run_cli", run_cli)
+    if ends == "return":
+        assert entry.main(["list"]) == 3
+    else:
+        with pytest.raises(SystemExit if ends == "exit" else RuntimeError):
+            entry.main(["list"])
+    assert imagecodec.closed()

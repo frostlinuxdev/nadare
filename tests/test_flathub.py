@@ -38,7 +38,7 @@ def test_fgo_catalog(qtbot):
     card = StoreCard(entry)
     qtbot.addWidget(card)
     assert not card.isEnabled()
-    assert card.delivery_label.text() == "Not available yet"
+    assert "Not available yet" in card.toolTip()
 
 
 def test_old_fgo_removal(qtbot, tmp_path):

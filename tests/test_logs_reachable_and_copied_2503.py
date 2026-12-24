@@ -71,6 +71,9 @@ def test_app_only_settings_keeps_logs_and_report_visible_and_opens_app_scope(
         def __init__(self, parent, profile: str):
             report_calls.append({"dialog_profile": profile})
 
+        def setAttribute(self, _attribute) -> None:
+            pass
+
         def show(self) -> None:
             pass
 
@@ -86,7 +89,7 @@ def test_app_only_settings_keeps_logs_and_report_visible_and_opens_app_scope(
     monkeypatch.setattr(logs_dialog, "LogsDialog", _StubLogs)
     monkeypatch.setattr(support_report, "ReportDialog", _StubReportDialog)
     monkeypatch.setattr(support_report, "ReportTask", _StubReportTask)
-    monkeypatch.setattr(QThreadPool.globalInstance(), "start", lambda _task: None)
+    monkeypatch.setattr(QThreadPool, "start", lambda _pool, _task: None)
 
     try:
         window.show_library()

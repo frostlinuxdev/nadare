@@ -33,15 +33,32 @@ from ...core import (
 )
 from ...core import runners as core_runners
 from ...core.events import Cancel, Cancelled, Event
-from ..library import count_text
+from ...core.profilenames import profile_title
 from ..workers import QualityCleanup, QualityCleanupResult
 
 log = logging.getLogger("nadare.gui.main_window")
 
 
+#: How often an open window looks whether the signed runner list is due again (#2609). The
+#: network is used at most every ``runnerindex.REFRESH_SECONDS``.
+RUNNER_RECHECK_MS = 60 * 60 * 1000
+
+
 def runner_pin_text(change: runnerindex.Change, profiles: dict) -> str:
-    """The one-line notice for a moved pin, plus a count for a critical one."""
+    """The one-line notice for a moved pin, plus a count for a critical one.
+
+    A change for one game names the player's copies of it; empty when there is none (#2609).
+    """
     text = f"Recommended runner updated to {change.tag}."
+    if change.kind:
+        titles = [
+            profile_title(name, data)
+            for name, data in profiles.items()
+            if data.get("backend") == change.kind
+        ]
+        if not titles:
+            return ""
+        text = f"Recommended runner for {', '.join(titles)} is now {change.tag}."
     offers = runnerindex.critical_offers(change, profiles)
     if offers:
         count = len(offers)
@@ -50,6 +67,12 @@ def runner_pin_text(change: runnerindex.Change, profiles: dict) -> str:
             f" Critical fix: {count} {noun} on {change.previous_tag} can switch in Settings."
         )
     return text
+
+
+def _seen_notes(config, key: str) -> list:
+    """The one-time notes saved under ``key``; a setting that is not a list counts as none."""
+    seen = config.data.get(key)
+    return list(seen) if isinstance(seen, list) else []
 
 
 class CleanupMixin:
@@ -179,7 +202,7 @@ class CleanupMixin:
         if self.config.notice or not self.config.profiles:
             return
         profiles = self.config.profiles_copy()
-        seen = list(self.config.data.get("sandbox_broad_seen") or [])
+        seen = _seen_notes(self.config, "sandbox_broad_seen")
         threading.Thread(
             target=self._run_sandbox_broad_check,
             args=(profiles, seen),
@@ -204,11 +227,12 @@ class CleanupMixin:
         found = list(items) if isinstance(items, list) else []
         if not found:
             return
-        seen = list(self.config.data.get("sandbox_broad_seen") or [])
-        seen.extend(item.key for item in found if item.key not in seen)
-        self.config.data["sandbox_broad_seen"] = seen
         try:
-            self.config.save()
+            with self.config.locked():
+                seen = _seen_notes(self.config, "sandbox_broad_seen")
+                seen.extend(item.key for item in found if item.key not in seen)
+                self.config.data["sandbox_broad_seen"] = seen
+                self.config.save()
         except OSError:
             log.debug("could not remember the Sandbox folder note", exc_info=True)
         QMessageBox.warning(self, "Sandbox will stop these games", sandboxreport.message(found))
@@ -223,7 +247,7 @@ class CleanupMixin:
         if self.config.notice or not self.config.profiles:
             return
         profiles = self.config.profiles_copy()
-        seen = list(self.config.data.get("flatpak_reach_seen") or [])
+        seen = _seen_notes(self.config, "flatpak_reach_seen")
         threading.Thread(
             target=self._run_flatpak_reach_check,
             args=(profiles, seen),
@@ -248,11 +272,12 @@ class CleanupMixin:
         found = list(items) if isinstance(items, list) else []
         if not found:
             return
-        seen = list(self.config.data.get("flatpak_reach_seen") or [])
-        seen.extend(item.key for item in found if item.key not in seen)
-        self.config.data["flatpak_reach_seen"] = seen
         try:
-            self.config.save()
+            with self.config.locked():
+                seen = _seen_notes(self.config, "flatpak_reach_seen")
+                seen.extend(item.key for item in found if item.key not in seen)
+                self.config.data["flatpak_reach_seen"] = seen
+                self.config.save()
         except OSError:
             log.debug("could not remember the Flatpak folder note", exc_info=True)
         QMessageBox.warning(
@@ -365,6 +390,16 @@ class CleanupMixin:
         )
         self._runner_prefetch_thread.start()
 
+    def _schedule_runner_recheck(self) -> None:
+        self._startup_timer(RUNNER_RECHECK_MS, self._recheck_runners)
+
+    def _recheck_runners(self) -> None:
+        """Look for a runner bump while Nadare stays open (#2609), never next to a game."""
+        self._schedule_runner_recheck()
+        if self._auto_exiting() or self._auto_playing() or not runnerindex.due():
+            return
+        self._start_runner_prefetch()
+
     def _run_runner_prefetch(
         self, profiles: dict, cancel: Cancel | None = None, settings: dict | None = None
     ) -> None:
@@ -416,9 +451,10 @@ class CleanupMixin:
         put. Games on the previous recommended build get the existing per-game choice.
         """
         items = list(changes) if isinstance(changes, list) else []
+        profiles = self.config.profiles_copy() if items else {}
+        items = [change for change in items if runner_pin_text(change, profiles)]
         if not items:
             return
-        profiles = self.config.profiles_copy()
         offers = [
             name for change in items for name in runnerindex.critical_offers(change, profiles)
         ]
@@ -445,32 +481,6 @@ class CleanupMixin:
             runnercleanup.after_download(pin, self.config.profiles_copy)
         except Exception:  # noqa: BLE001 - optional cleanup must not interrupt Play
             log.debug("Could not check old runners", exc_info=True)
-
-    def _delete_stale(self, paths_in: list) -> None:
-        deleted = failed = freed = 0
-        for path in paths_in:
-            try:
-                size = core_runners.runner_size(path)
-                ok = core_runners.remove(path)
-            except OSError:
-                ok = False
-            if ok:
-                deleted += 1
-                freed += size
-            else:
-                failed += 1
-        try:
-            self.runner_cleanup_done.emit(deleted, freed, failed)
-        except RuntimeError:
-            pass
-
-    def _runner_cleanup_finished(self, deleted: int, freed: int, failed: int) -> None:
-        from ..runners_dialog import human_size
-
-        text = f"Deleted {count_text(deleted, 'unused runner')}, freed {human_size(freed)}"
-        if failed:
-            text += f" ({failed} could not be deleted)"
-        self._set_side_status(text)
 
     # ---- unused resource qualities --------------------------------------------
     def _maybe_offer_quality_cleanup(self, profile: str) -> None:

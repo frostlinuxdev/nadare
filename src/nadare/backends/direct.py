@@ -635,26 +635,6 @@ class DirectBackend(
             except OSError:
                 log.debug("%s: could not remove predownload state", self.display_name)
 
-    def _clear_predownload_cache(self) -> None:
-        """Remove the whole predownload cache and its state after a successful update."""
-        root = self._predownload_cache_root()
-        try:
-            info = os.lstat(root)
-        except OSError:
-            pass
-        else:
-            try:
-                if stat.S_ISLNK(info.st_mode):
-                    root.unlink()  # only the link, never what it points at
-                elif stat.S_ISDIR(info.st_mode):
-                    shutil.rmtree(root)
-            except OSError:
-                log.debug("%s: could not remove %s", self.display_name, root, exc_info=True)
-        try:
-            self._predownload_state_path().unlink(missing_ok=True)
-        except OSError:
-            log.debug("%s: could not remove predownload state", self.display_name, exc_info=True)
-
     def _predownload_files(
         self, plan: directdl.Plan, installed: str
     ) -> list[directdl.RemoteFile] | None:
@@ -755,12 +735,18 @@ class DirectBackend(
         elif earlier is not None:
             update = (earlier[0], str(plan.version))
         self._check_background_update(plan, update, workers, chunk_cache, trusted)
+        self._check_patch_update_space(plan, update, workers, chunk_cache)
         self._write_install_marker(update)
         return was_marked, was_complete, trust_kw, update
 
     def _sync_direct(self) -> dict[str, Any]:
         self._refuse_if_running("installing, updating or repairing it")
-        self._refuse_if_no_space()  # cached publisher figures (#1966)
+        # Cached publisher figures (#1966). They cover the whole update from its start: one that
+        # is part-way, or already downloaded, needs less and is checked further on (#2826).
+        if not marker_present(self._install_marker_path()) and not self._predownload_ready(
+            self._read_predownload_state()
+        ):
+            self._refuse_if_no_space()
         try:  # the update patches clear their staging before the sync's own check (#2232)
             directdl._check_work_dirs(self.install_dir())
         except directdl.DirectError as exc:
@@ -907,8 +893,10 @@ class DirectBackend(
         if not isinstance(plan.extra, dict) or kuropatch.EXTRA_KEY not in plan.extra:
             return ()
         try:
-            patches = self._background_patches or kuropatch.prepare(
-                plan, installed, self._patch_fetch
+            patches = (
+                self._background_patches
+                or self._checked_patches
+                or kuropatch.prepare(plan, installed, self._patch_fetch)
             )
         except directdl.DirectError as exc:
             self.info(f"{self.display_name}: no update patch ({exc}); downloading whole files")
@@ -936,6 +924,9 @@ class DirectBackend(
                 f"{self.display_name}: patched {outcome.applied} group(s); "
                 f"{outcome.skipped} left to the full download"
             )
+            for note in outcome.notes:
+                if not note.endswith(kuropatch.UP_TO_DATE):
+                    self.info(f"{self.display_name}: patch not used: {note}")
         return patches.deletes
 
     #: Kuro games: remove files an older Nadare left after an update, once per version (#1252).
@@ -1119,6 +1110,14 @@ class DirectBackend(
         if target is None or not target.is_file():
             raise BackendNotInstalled(f"{self.display_name} is not installed")
         self._sync_direct()
+        if self.background is None:
+            try:
+                self._prepare_next_start()
+            except Exception as exc:  # noqa: BLE001 - the update is done; Play tries again
+                self.info(f"{self.display_name}: left for the next start: {exc}")
+
+    def _prepare_next_start(self) -> None:
+        """Slow set-up the next start would otherwise wait for (default: nothing) (#2825)."""
 
     def launch(self) -> int:
         self.ctx.cancel.raise_if_cancelled()

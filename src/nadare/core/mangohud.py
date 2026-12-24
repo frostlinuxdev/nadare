@@ -84,6 +84,12 @@ def default_layer_roots(environ: Mapping[str, str] | None = None) -> tuple[Path,
     local_share = home_path / ".local" / "share" / "vulkan" / "implicit_layer.d"
     if local_share not in roots:
         roots.append(local_share)
+    # The Vulkan loader reads the shared data folders too: a MangoHud built from source sits in
+    # /usr/local, and NixOS names its folders only in this variable.
+    for base in (source.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":"):
+        shared = Path(base) / "vulkan" / "implicit_layer.d"
+        if base.startswith("/") and shared not in roots:
+            roots.append(shared)
     try:
         if _FLATPAK_VULKAN_EXTENSIONS.is_dir():
             for child in sorted(_FLATPAK_VULKAN_EXTENSIONS.iterdir()):
@@ -143,9 +149,9 @@ def apply_env(
     """Add ``MANGOHUD``/``MANGOHUD_CONFIG`` to ``env`` for the profile's overlay choice (#1848).
 
     Host variables already in ``env`` and profile ``extra_env`` entries always win.
-    When the user has their own ``MangoHud.conf``, only ``MANGOHUD=1`` is set so
-    their file applies. When no MangoHud Vulkan layer manifest is found, nothing
-    is added and one launch-log line is written.
+    When the user has their own ``MangoHud.conf`` or named a config file, only
+    ``MANGOHUD=1`` is set so their file applies. When no MangoHud Vulkan layer manifest is
+    found, nothing is added and one launch-log line is written.
     """
     profile = getattr(ctx, "profile", None) or {}
     selected = choice(profile)
@@ -171,6 +177,13 @@ def apply_env(
     if env.get("MANGOHUD_CONFIG") or str(extra_map.get("MANGOHUD_CONFIG") or ""):
         if report is not None:
             report(f"overlay: MangoHud ({label}; using MANGOHUD_CONFIG from environment)")
+        return
+
+    # MangoHud reads no file once MANGOHUD_CONFIG is set, so a file named by the host or the
+    # profile would be ignored.
+    if env.get("MANGOHUD_CONFIGFILE") or str(extra_map.get("MANGOHUD_CONFIGFILE") or ""):
+        if report is not None:
+            report(f"overlay: MangoHud ({label}; using MANGOHUD_CONFIGFILE from environment)")
         return
 
     user_cfg = user_config_file(config_env)

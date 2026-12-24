@@ -14,10 +14,16 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import errno
+import fcntl
+import logging
 import os
 import stat
 import tempfile
+import time
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 # Common unsupported-lock errors. Lease and operation locks have extra fallbacks.
 FLOCK_UNSUPPORTED = frozenset({errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP})
@@ -84,6 +90,31 @@ def write(
         sync_folder(target.parent)
 
 
+@contextlib.contextmanager
+def locked(path: str | os.PathLike[str]) -> Iterator[None]:
+    """Hold ``path``'s lock over one read, change and :func:`write` of it (#2720).
+
+    A record with entries of several games is replaced whole, so two writers that both read it
+    first would drop each other's entry. The lock is a file beside it, because the write swaps
+    the record's inode; it serialises threads and processes. Not re-entrant, and nothing slow
+    belongs inside. Where it cannot be taken the change goes on without it: in a folder that
+    cannot be written the save itself fails and says so.
+    """
+    lock = Path(path).with_name(Path(path).name + ".lock")
+    fd = -1
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError as exc:
+        log.debug("no lock on %s: %s", lock, exc)
+    try:
+        yield
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def sync_folder(folder: str | os.PathLike[str]) -> None:
     """Best-effort fsync of a folder, so a rename in it survives a crash."""
     try:
@@ -120,9 +151,57 @@ def sync_filesystem(folder: str | os.PathLike[str]) -> bool:
         os.close(fd)
 
 
+#: From this many files on, one flush of the filesystem replaces an fsync for each. Below it the
+#: flush costs more: it also waits for everything other programs have written there.
+FLUSH_FROM = 8
+
+
+def _sync_path(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def sync_files(folder: str | os.PathLike[str], files: Sequence[Path]) -> None:
+    """Put the contents of ``files``, all below ``folder``, on disk; raises when that fails.
+
+    Many files share one flush of the filesystem: an fsync for each made unpacking many
+    small files slow (#2806). Each gets its own fsync where that flush cannot run.
+    """
+    if len(files) >= FLUSH_FROM and sync_filesystem(folder):
+        return
+    for path in files:
+        _sync_path(path)
+
+
+def sync_installed(folder: Path, files: Sequence[Path], *, contents: bool = True) -> None:
+    """:func:`sync_files` for files renamed into place: their names must survive a crash too,
+    so the folders from each file up to ``folder`` are flushed as well (#2806).
+    ``contents=False`` when the files were already put on disk before the rename."""
+    if len(files) >= FLUSH_FROM and sync_filesystem(folder):
+        return
+    folders = {folder}
+    for path in files:
+        if contents:
+            _sync_path(path)
+        folders.update(up for up in path.parents if up.is_relative_to(folder))
+    for up in sorted(folders):
+        sync_folder(up)
+
+
 #: Largest .reg file read for an edit; a bigger one is refused, never cut short (#2360).
 #: Here, not in winereg: the sign-in window ships atomicfile but not winereg.
 REG_READ_LIMIT = 1024 * 1024 * 1024
+
+
+def keep_aside(path: Path) -> Path:
+    """Rename a damaged record so the next save does not replace it; returns its new path."""
+    target = path.with_name(f"{path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+    os.rename(path, target)
+    return target
+
 
 def read_regular_text(
     path: str | os.PathLike[str],
@@ -151,7 +230,37 @@ def read_regular_bytes(
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
     )
-    fd = os.open(path, flags)
+    return _read_open_file(os.open(path, flags), path, max_bytes=max_bytes, whole=whole)
+
+
+def read_regular_inside(
+    root: str | os.PathLike[str], relative: str, *, max_bytes: int, whole: bool = True
+) -> bytes:
+    """:func:`read_regular_bytes` for ``relative`` below ``root``, for folders a game can write.
+
+    A link in place of any folder below ``root`` is refused too, so a game cannot make another
+    file of the user appear in what is read. ``root`` itself may be a link the user made.
+    """
+    parts = Path(relative).parts
+    if not parts or Path(relative).is_absolute() or ".." in parts:
+        raise OSError(errno.EINVAL, "not a path inside the folder", relative)
+    folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in parts[:-1]:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+            below = os.open(part, flags, dir_fd=folder)
+            os.close(folder)
+            folder = below
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        fd = os.open(parts[-1], flags, dir_fd=folder)
+    finally:
+        os.close(folder)
+    return _read_open_file(fd, relative, max_bytes=max_bytes, whole=whole)
+
+
+def _read_open_file(
+    fd: int, path: str | os.PathLike[str], *, max_bytes: int, whole: bool
+) -> bytes:
     try:
         handle = os.fdopen(fd, "rb")
     except OSError:

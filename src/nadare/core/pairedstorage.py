@@ -468,29 +468,6 @@ def check_prefix_library(
     return None
 
 
-def suggest_prefix_library(
-    config: Any,
-    *,
-    exclude_path: str | os.PathLike[str] | None = None,
-    needed_bytes: int = PREFIX_MIN_FREE_BYTES,
-) -> tuple[Path, bool] | None:
-    """Return ``(default_root, True)`` when the Default library can hold a split prefix (#2517).
-
-    A split prefix goes only in the Default library, Nadare's own folder (#2544): never in
-    another library or a folder of the player's choice. ``None`` when the Default cannot hold
-    it (or is ``exclude_path``); the game is then not split. ``config`` is kept for callers.
-    """
-    from . import libraries
-
-    del config
-    default = libraries.default_root()
-    if exclude_path is not None and _real(exclude_path) == default:
-        return None
-    if check_prefix_library(default, is_default=True, needed_bytes=needed_bytes) is None:
-        return default, True
-    return None
-
-
 def snapshot_for_record(profile: Mapping[str, Any]) -> dict[str, Any] | None:
     """Compact snapshot of ``storage_layout`` for ``location.record_is_current``."""
     raw = profile.get(LAYOUT_KEY)
@@ -522,7 +499,6 @@ __all__ = [
     "snapshot_for_record",
     "stamp_half",
     "stamp_present_halves",
-    "suggest_prefix_library",
     "valid_pair_id",
     "verify_half_proof",
     "whole_on_linux_reason",

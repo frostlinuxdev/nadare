@@ -302,9 +302,9 @@ def test_concurrent_save_result_does_not_lose_compromised_verdict(tmp_path, monk
     lock = threading.Lock()
     calls = 0
 
-    def staggered_read(path):
+    def staggered_read(path, **kwargs):
         nonlocal calls
-        data = real_read_store(path)
+        data = real_read_store(path, **kwargs)
         with lock:
             calls += 1
             call_num = calls

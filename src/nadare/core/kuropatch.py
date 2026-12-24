@@ -41,6 +41,8 @@ EXTRA_KEY = "kuro_patches"
 STAGING = "kuro-patch"
 #: Free space kept on top of what a group needs.
 SPARE_BYTES = 512 * 1024 * 1024
+#: Why a group that an earlier run finished is skipped.
+UP_TO_DATE = "already up to date"
 
 
 @dataclass(frozen=True)
@@ -283,6 +285,62 @@ def predownload_files(patches: PatchPlan, plan: directdl.Plan) -> list[directdl.
     return files
 
 
+# ---- room for the whole update ----------------------------------------------------------------
+
+
+def _size_on_disk(path: Path) -> int:
+    try:
+        info = path.lstat()
+    except OSError:
+        return 0
+    return info.st_size if stat.S_ISREG(info.st_mode) else 0
+
+
+def space_needed(
+    patches: PatchPlan,
+    plan: directdl.Plan,
+    root: Path | str,
+    free: int,
+    *,
+    workers: int,
+    cache: Path | str | None = None,
+    cancel: Cancel | None = None,
+) -> int:
+    """Free bytes the whole update needs at its fullest moment (#2826).
+
+    The groups are applied in order: each leaves the growth of its files behind and needs its
+    patch and new files beside the old ones while it is built. The whole files come last, on
+    top of all that growth. An earlier run may have finished some groups already; their files
+    are hashed to find out only when ``free`` is too little for the figure that counts them.
+    """
+    root = Path(root)
+    expected = {rf.path: (rf.md5 or "").lower() for rf in plan.files}
+    groups = [g for g in patches.groups if all(expected.get(o.path) == o.md5 for o in g.outputs)]
+    patched = {o.path for g in groups for o in g.outputs}
+    missing, _archives = directdl.plan_missing(plan, root, verify=False, cancel=cancel)
+    wholes = directdl._loose_space_needed(
+        [rf for rf in missing if rf.path not in patched],
+        root,
+        None if cache is None else Path(cache),
+        workers=workers,
+    )
+
+    def peak(todo: list[Group]) -> int:
+        growth = most = 0
+        for group in todo:
+            patch = int(group.patch.size or 0)
+            if PatchPlan((group,)).predownloaded_bytes(cache):
+                patch = 0
+            most = max(most, growth + patch + sum(o.size for o in group.outputs) + SPARE_BYTES)
+            growth += sum(o.size - _size_on_disk(root / o.path) for o in group.outputs)
+        return max(most, growth + diskspace.free_needed(wholes))
+
+    need = peak(groups)
+    if need <= free:
+        return need
+    return peak([g for g in groups if not all(_matches(root, o, cancel) for o in g.outputs)])
+
+
 # ---- applying ---------------------------------------------------------------------------------
 
 
@@ -349,7 +407,7 @@ def _apply_group(
     if len(outputs) != len(group.outputs):
         return "its new files do not match the game's own file list"
     if all(_matches(root, o, cancel) for o in outputs):
-        return "already up to date"
+        return UP_TO_DATE
     for source in group.sources:
         if not _matches(root, source, cancel):
             return f"{source.path} is not the file the patch was made for"
@@ -532,15 +590,6 @@ def retired_scan(
     return RetiredScan(tuple(sorted(retired)), tuple(sorted(set(unreadable), key=_version_key)))
 
 
-def retired_on_disk(
-    plan: directdl.Plan,
-    root: Path | str,
-    fetch: Callable[[str, Mapping[str, str] | None], bytes],
-) -> tuple[str, ...]:
-    """The names from :func:`retired_scan` (kept for callers that only need those)."""
-    return retired_scan(plan, root, fetch).names
-
-
 def delete_retired(root: Path | str, deletes: tuple[str, ...]) -> int:
     """Remove files Kuro retired; only regular files inside ``root``. Returns how many."""
     root = Path(root)
@@ -577,6 +626,6 @@ __all__ = [
     "predownload_files",
     "prepare",
     "published_size",
-    "retired_on_disk",
     "retired_scan",
+    "space_needed",
 ]

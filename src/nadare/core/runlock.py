@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from . import atomicfile, paths, process
+from . import atomicfile, paths, process, sandbox
 from .backends import BackendError
 
 log = logging.getLogger(__name__)
@@ -34,6 +34,10 @@ HELD_ENV = "NADARE_RUNLOCK_HELD"
 #: How long a launch waits for another window's hold on the same game to end: a window that was
 #: just asked to stop lets go within its stop sweep (up to 30 s, see :func:`guard`).
 BUSY_WAIT = 40.0
+
+#: How long Play waits for the same game to finish closing (or its last Play to end) before it
+#: says that the game is already running (#2672).
+PLAY_WAIT = 5.0
 
 
 class Busy(BackendError):
@@ -53,7 +57,7 @@ def _lock_path(prefix: str | os.PathLike[str]) -> Path:
     keeps long or odd paths out of the file name.
     """
     resolved = Path(prefix).resolve()
-    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:32]
+    digest = hashlib.sha256(os.fsencode(resolved)).hexdigest()[:32]
     return paths.state_dir() / "running" / f"{digest}.lock"
 
 
@@ -66,13 +70,13 @@ def state_path(prefix: str | os.PathLike[str], suffix: str = ".json") -> Path:
     return _lock_path(prefix).with_suffix(suffix)
 
 
-def _take(handle: Any, cancel: Any) -> None:
-    """Take the lock, waiting at most :data:`BUSY_WAIT` and never past a cancel (audit 11-30).
+def _take(handle: Any, cancel: Any, wait: float | None = None) -> None:
+    """Take the lock, waiting at most ``wait`` seconds and never past a cancel (audit 11-30).
 
     A blocking flock here hung a second Play (a desktop shortcut while the game ran in another
     window) for the whole session, with no message and no way to stop it.
     """
-    deadline = time.monotonic() + BUSY_WAIT
+    deadline = time.monotonic() + (BUSY_WAIT if wait is None else wait)
     while True:
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -113,6 +117,28 @@ def hold(prefix: str | os.PathLike[str], *, cancel: Any = None) -> Iterator[None
             except OSError:
                 pass
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def one_play(name: str, *, cancel: Any = None) -> Iterator[None]:
+    """Hold ``name``'s Play for the whole launch, on every package (#2672).
+
+    Raises :class:`Busy` when another Nadare is starting or running this game. The kernel drops
+    the lock with its holder, so a killed Nadare blocks nothing. A state folder that cannot be
+    written gives no lock and never stops a game.
+    """
+    path = paths.state_dir() / "running" / f"play-{name}.lock"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+b")
+    except OSError as exc:
+        log.warning("no Play lock for %s: %s", name, exc)
+        yield
+        return
+    with handle:
+        # In the Flatpak a Stop from another window may still be sweeping (see BUSY_WAIT).
+        _take(handle, cancel, BUSY_WAIT if sandbox.in_flatpak() else PLAY_WAIT)
+        yield
 
 
 def running(prefix: str | os.PathLike[str]) -> bool:
@@ -198,11 +224,13 @@ def stop_requested(prefix: str | os.PathLike[str]) -> bool:
 __all__ = [
     "BUSY_WAIT",
     "HELD_ENV",
+    "PLAY_WAIT",
     "Busy",
     "guard",
     "held_by_parent",
     "held_env",
     "hold",
+    "one_play",
     "request_stop",
     "running",
     "stop_requested",

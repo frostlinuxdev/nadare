@@ -123,5 +123,6 @@ def test_the_command_line_has_the_same_way_out():
 def test_the_command_only_removes_when_told_to(monkeypatch, flags, said):
     monkeypatch.setattr(external_cli, "warn_if_undone", lambda backend: None)
     backend = _Backend()
-    external_cli.update(backend, app.build_parser().parse_args(["update", "-p", "nte", *flags]))
+    args = app.build_parser().parse_args(["update", "-p", "nte", *flags])
+    external_cli.update(backend, args, "nte")
     assert backend.said == said

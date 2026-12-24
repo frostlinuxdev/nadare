@@ -28,6 +28,7 @@ from ...core.backends import (
     supports_remember_me,
     supports_sandbox,
 )
+from ...core.config import ProfileRemovedElsewhere
 from .. import i18n
 from ..workers import CallTask
 
@@ -124,7 +125,7 @@ class AccountsMixin:
             with self.config.edit_settings(profile) as draft:
                 assert draft.profile is not None
                 draft.profile[key] = enabled
-        except OSError as exc:
+        except (OSError, ProfileRemovedElsewhere) as exc:
             self._sync_page_options(profile)
             QMessageBox.critical(
                 self,
@@ -215,15 +216,28 @@ class AccountsMixin:
         """Surface a failed credential wipe instead of silently swallowing it."""
         log.warning("could not remove the saved login for %s: %s", profile, message)
         if profile == self._current_profile:
-            self._set_side_status("Could not remove the saved login")
+            self._say_error("Could not remove the saved login")
 
     def _show_remember_notice(self, profile: str) -> None:
         """Surface a ``set_remember`` status notice (e.g. no keyring) to the user."""
         self._remember_watching.discard(profile)
         notice = self._remember_notice.pop(profile, "")
-        if notice:
+        if not notice:
+            return
+        # A keyring service that does not answer takes its whole time limit to say so.
+        task = CallTask(lambda: secrets.SecretStore(allow_fallback=False, sealed=True).secure)
+        task.signals.done.connect(
+            lambda usable: self._show_checked_remember_notice(profile, notice, bool(usable))
+        )
+        task.signals.failed.connect(
+            lambda _message: self._show_checked_remember_notice(profile, notice, False)
+        )
+        QThreadPool.globalInstance().start(task)
+
+    def _show_checked_remember_notice(self, profile: str, notice: str, usable: bool) -> None:
+        """Show ``notice``, and turn Remember me off when the keyring cannot be used."""
+        if not self._closing:
             data = self.config.profiles.get(profile)
-            usable = secrets.SecretStore(allow_fallback=False, sealed=True).secure
             if data and data.get("remember_me") and not usable:
                 # Nothing can be saved, so a ticked box would only mislead.
                 if self._undo_remember(profile):

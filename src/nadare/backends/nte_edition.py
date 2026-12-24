@@ -16,6 +16,9 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
+import shutil
+import stat
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -335,13 +338,28 @@ class NteEditionMixin:
                     freed += size
             return freed, warnings
 
+    def _drop_predownload(self) -> None:
+        """Remove this edition's whole predownload: no version of it is wanted any more."""
+        root = self._predownload_cache_root()  # type: ignore[attr-defined]
+        try:
+            info = os.lstat(root)
+            if stat.S_ISLNK(info.st_mode):
+                root.unlink()  # only the link, never what it points at
+            elif stat.S_ISDIR(info.st_mode):
+                shutil.rmtree(root)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            log.debug("NTE: could not remove %s", root, exc_info=True)
+        self._predownload_state_path().unlink(missing_ok=True)  # type: ignore[attr-defined]
+
     def _forget_edition(self, edition: str) -> None:
         with self._about(edition):
             self._move_launcher_records("this edition is being removed")  # type: ignore[attr-defined]
             state = self.install_dir() / directdl.STATE_DIR  # type: ignore[attr-defined]
             (state / f"files-{self._installed_tag()}.json").unlink(missing_ok=True)
             self._version_path().unlink(missing_ok=True)
-            self._clear_predownload_cache()  # type: ignore[attr-defined]
+            self._drop_predownload()
         if edition == nte.HD:
             self._write_category(CATEGORIES[nte.UHD])  # the last time Nadare touches it
 

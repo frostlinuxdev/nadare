@@ -44,7 +44,6 @@ def test_recent_order_and_cap(page):
 def test_empty_strips_and_empty_call_to_action(page):
     page.refresh({})
     assert page.recent_section.isHidden()
-    assert page.favourites_section.isHidden()
     assert not page.empty_state.isHidden()
     assert "No games yet" in page.subtitle.text()
     seen = []
@@ -65,7 +64,7 @@ def test_search_title_id_escape_and_strips(page, qapp):
     page.search.setText("ALp")
     assert not page._cards["id-one"].isHidden()
     assert page._cards["id-two"].isHidden()
-    assert page.recent_section.isHidden() and page.favourites_section.isHidden()
+    assert page.recent_section.isHidden()
     page.search.setText("ID-TWO")
     assert page._cards["id-one"].isHidden()
     assert not page._cards["id-two"].isHidden()
@@ -76,7 +75,7 @@ def test_search_title_id_escape_and_strips(page, qapp):
     assert page.search.text() == ""
     assert page.no_matches.isHidden()
     assert all(not c.isHidden() for c in page._cards.values())
-    assert not page.recent_section.isHidden() and not page.favourites_section.isHidden()
+    assert not page.recent_section.isHidden()
 
 
 @pytest.mark.parametrize(
@@ -90,17 +89,17 @@ def test_new_pill_rule(page, days, played, new):
 def test_relative_text_and_subline(page):
     page.refresh({"a": {"added_at": stamp(days=3), "backend": "steam"}})
     card = page._cards["a"]
-    assert card.meta_label.text() == "added 3 days ago"
+    assert card.meta_label.text() == "Added 3 days ago"
     card.set_state(Status("not_installed"))
-    assert card.meta_label.text() == theme.badge_style("not_installed")[1]
+    assert card.meta_label.text() == "Not installed"
     card.set_state(Status("installed"))
-    assert card.meta_label.text() == "added 3 days ago"
+    assert card.meta_label.text() == "Added 3 days ago"
     assert library._ago(stamp(hours=1)) == "1 hour ago"
     assert library._ago(stamp()) == "just now"
 
 
 @pytest.mark.parametrize(
-    "field,value", [("favourite", True), ("last_played", "2026-11-16"), ("added_at", "2026-11-15")]
+    "field,value", [("favourite", True), ("title", "B"), ("added_at", "2026-11-15")]
 )
 def test_signature_metadata_rebuild(page, field, value):
     profiles = {"a": {"title": "A"}}
@@ -112,7 +111,7 @@ def test_signature_metadata_rebuild(page, field, value):
 
 
 @pytest.mark.parametrize(
-    "width,scale,columns", [(1016, 1, 4), (600, 1, 3), (300, 1, 1), (1016, 1.5, 3), (450, 1.5, 1)]
+    "width,scale,columns", [(1016, 1, 5), (600, 1, 3), (300, 1, 2), (1016, 1.5, 3), (450, 1.5, 2)]
 )
 def test_responsive_columns(page, monkeypatch, width, scale, columns):
     monkeypatch.setattr(theme, "UI_SCALE", scale)
@@ -120,7 +119,7 @@ def test_responsive_columns(page, monkeypatch, width, scale, columns):
     page._flow.setGeometry(QRect(0, 0, width, 1000))
     cards = list(page._cards.values())
     assert sum(c.y() == cards[0].y() for c in cards) == columns
-    assert all(c.width() >= theme.scaled(130 * 0.75) for c in cards)
+    assert all(c.width() >= theme.scaled(96) for c in cards)
     assert max(c.geometry().right() for c in cards) < width
 
 
@@ -148,7 +147,6 @@ def test_quick_play_focus_hover_running_and_forward(page):
         assert card.play_button.isHidden()
     card.set_state(Status("running"))
     assert card.art.property("running") is True
-    assert "running" in card.art.styleSheet()
     card.set_state(Status("installed"))
     assert card.art.property("running") is False
 
@@ -159,7 +157,7 @@ def test_legacy_config_opens_without_metadata(tmp_path, page):
     config = Config.load(path)
     page.refresh(config.profiles)
     assert list(page._cards) == ["old"]
-    assert page.recent_section.isHidden() and page.favourites_section.isHidden()
+    assert page.recent_section.isHidden()
     assert page._cards["old"].new_pill.isHidden()
     assert json.loads(path.read_text()) == {
         "profiles": {"old": {"backend": "wine", "title": "Old"}}
@@ -177,7 +175,8 @@ def test_pin_menu_roundtrip_and_actual_running_transition(tmp_path, qapp, monkey
             text = "Remove from favourites" if not expected else "Add to favourites"
             next(a for a in menu.actions() if a.text() == text).trigger()
             assert Config.load(config.path).profiles["a"]["favourite"] is expected
-            assert ("a" in win.library._favourite_cards) is expected
+            win._ensure_library_cards()  # the hidden grid waits until it is opened (#2806)
+            assert win.library._cards["a"]._favourite is expected
         calls = []
         original = config.mark_played
         monkeypatch.setattr(config, "mark_played", lambda n: calls.append(n) or original(n))
@@ -195,14 +194,7 @@ def test_pin_menu_roundtrip_and_actual_running_transition(tmp_path, qapp, monkey
         win.close()
 
 
-def test_glow_and_translucent_sidebar():
-    css = theme.stylesheet()
-    assert "qradialgradient" in css
-    sidebar = css.split("QWidget#Sidebar {")[1].split("}")[0]
-    assert "rgba(" in sidebar
-
-
-def test_scrolled_page_has_four_tile_columns_at_reference_width(page, qapp):
+def test_scrolled_page_has_five_posters_a_row_at_reference_width(page, qapp):
     page.refresh(
         {
             str(i): {"title": str(i), "favourite": i < 3, "last_played": stamp() if i < 3 else ""}
@@ -214,7 +206,7 @@ def test_scrolled_page_has_four_tile_columns_at_reference_width(page, qapp):
     for _ in range(5):
         qapp.processEvents()
     cards = list(page._cards.values())
-    assert sum(c.y() == cards[0].y() for c in cards) == 4
+    assert sum(c.y() == cards[0].y() for c in cards) == 5
 
 
 def test_update_subline_and_malformed_running_preserve_status_words(page):
@@ -223,7 +215,7 @@ def test_update_subline_and_malformed_running_preserve_status_words(page):
     card.set_state(Status("installed", data={"update_available": True}))
     assert card.meta_label.text() == "Update available"
     card.set_state(Status("running", running=True, data=[]))
-    assert card.meta_label.text() == "ERROR"
+    assert card.meta_label.text() == "Error"
     assert card.art.property("running") is True
 
 
@@ -273,7 +265,6 @@ def test_running_and_keyboard_focus_paint_cover_edge(page, qapp):
     art = QPixmap(300, 400)
     art.fill(QColor("#402020"))
     card.set_art(art)
-    card._shadow.setEnabled(False)
     card.set_state(Status("installed"))
     quiet = card.art.grab().toImage()
     card.set_state(Status("running"))
@@ -361,7 +352,7 @@ def test_favourite_elision_uses_the_rendered_font(page, qapp):
     page.refresh({"a": {"title": "Wuthering Waves", "favourite": True}})
     page.show()
     qapp.processEvents()
-    card = page._favourite_cards["a"]
+    card = page._cards["a"]
     label = card.title_label
     expected = label.fontMetrics().elidedText(
         "Wuthering Waves", Qt.TextElideMode.ElideRight, label.width()
@@ -384,7 +375,7 @@ def test_favourites_share_grid_geometry_and_decode_size(page, qapp, monkeypatch,
     monkeypatch.setattr(library, "profile_art_candidates", lambda profile: [])
     monkeypatch.setattr(library, "recent_art_candidates", lambda profile: [])
     page.refresh({"a": {"title": "A long favourite name", "favourite": True}})
-    favourite = page._favourite_cards["a"]
+    favourite = page._cards["a"]
     assert requests[-1][1:3] == (favourite.art.width(), favourite.art.height())
     page.resize(width, 1100)
     page.show()
@@ -392,26 +383,27 @@ def test_favourites_share_grid_geometry_and_decode_size(page, qapp, monkeypatch,
         qapp.processEvents()
     card = page._cards["a"]
     assert favourite.size() == card.size()
-    assert favourite.width() == library.tile_width_for(page._container.width())
+    assert favourite.width() == library.card_width_for(page._container.width())
     assert favourite.art.size() == card.art.size()
-    assert favourite.meta_label.isHidden()  # tiles show the name only
+    assert favourite.meta_label.y() > favourite.title_label.y()
     assert favourite.heart.geometry().right() < favourite.title_label.x()
     assert favourite.title_label.geometry().right() == card.title_label.geometry().right()
     requests.clear()
     page._art_timer.timeout.emit()
-    assert len(requests) == 2  # both copies must be decoded, despite sharing a profile id
+    assert len(requests) == 1  # a favourite has one card
     assert all(r[1:3] == (card.art.width(), card.art.height()) for r in requests)
 
 
 @pytest.mark.parametrize("width", [960, 1280, 1920])
-def test_recent_tiles_and_grid_cards_are_one_size(page, qapp, width):
+def test_recent_tiles_are_wide_and_grid_cards_are_posters(page, qapp, width):
     page.refresh({str(i): {"last_played": stamp()} for i in range(4)})
     page.resize(width, 1100)
     page.show()
     for _ in range(5):
         qapp.processEvents()
     card = page._cards["0"]
-    assert all(tile.size() == card.size() for tile in page.recent_tiles)
+    assert card.art.height() == round(card.width() * 3 / 2)
+    assert len({(t.width(), t.height()) for t in page.recent_tiles}) == 1
     assert all(tile.height() == round(tile.width() * 9 / 16) for tile in page.recent_tiles)
 
 
@@ -460,8 +452,15 @@ def test_recent_play_hover_focus_signals_and_state(page, qapp):
 
 
 def test_recent_keyboard_can_tab_to_play(page, qapp):
-    page.refresh({"a": {"title": "Alpha", "last_played": stamp()}})
+    # One recent game fills the spotlight alone; small tiles show from two on.
+    page.refresh(
+        {
+            "a": {"title": "Alpha", "last_played": stamp()},
+            "b": {"title": "Beta", "last_played": stamp(hours=3)},
+        }
+    )
     page.set_state("a", Status("installed"))
+    page.resize(1280, 900)
     page.show()
     page.activateWindow()
     tile = page.recent_tiles[0]

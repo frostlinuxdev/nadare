@@ -8,8 +8,9 @@ import time
 from pathlib import Path
 
 import pytest
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QDesktopServices, QPixmap
-from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
+from PyQt6.QtWidgets import QApplication, QLabel
 
 from nadare.core import artwork, upcoming
 from nadare.core.storecatalog import StoreGame
@@ -70,7 +71,7 @@ def test_plain_cards_with_art_placeholder_and_official_link(page, monkeypatch):
         "Moon Voyage",
     ]
     labels = [label.text() for label in widget.upcoming_row.findChildren(QLabel)]
-    for text in ("Coming soon", "Silver Lantern", "Silver Studio", "Q1 2027", "Moon Studio"):
+    for text in ("Coming soon", "Silver Lantern", "Q1 2027 · Silver Studio"):
         assert text in labels
     assert downloads == [("https://cdn2.unrealengine.com/sample.jpg", upcoming.art_hosts())]
     assert widget._upcoming_cards[0]._art_source is not None
@@ -79,11 +80,9 @@ def test_plain_cards_with_art_placeholder_and_official_link(page, monkeypatch):
 
     opened = []
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
-    button = widget._upcoming_cards[0].findChild(QPushButton)
-    assert button is not None and button.text() == "Official page"
-    button.click()
+    widget._upcoming_cards[0].activate()
     assert opened == ["https://silver.example/"]
-    assert widget._upcoming_cards[2].findChild(QPushButton).text() == "Official page"
+    assert "Open the official page" in widget._upcoming_cards[2].toolTip()
 
     # A screenshot is an explicit opt-in, never a routine test write outside tmp_path.
     if destination := os.environ.get("NADARE_UPCOMING_SCREENSHOT"):
@@ -160,7 +159,6 @@ def test_a_missing_file_leaves_no_row_and_reports_nothing(page, monkeypatch):
 
 
 def test_tab_from_the_last_card_reaches_the_official_pages(page):
-    from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
 
     widget, _ = page
@@ -169,17 +167,19 @@ def test_tab_from_the_last_card_reaches_the_official_pages(page):
     QApplication.instance().processEvents()
     assert QApplication.focusWidget() is last
     QTest.keyClick(last, Qt.Key.Key_Tab)
-    assert QApplication.focusWidget() is widget._upcoming_cards[0].button
-    QTest.keyClick(widget._upcoming_cards[0].button, Qt.Key.Key_Tab)
-    assert QApplication.focusWidget() is widget._upcoming_cards[1].button
+    assert QApplication.focusWidget() is widget._upcoming_cards[0]
+    QTest.keyClick(widget._upcoming_cards[0], Qt.Key.Key_Tab)
+    assert QApplication.focusWidget() is widget._upcoming_cards[1]
 
 
-def test_a_card_without_a_link_has_no_button(page):
+def test_a_card_without_a_link_is_not_a_button(page):
     widget, _ = page
     document = {"upcoming": [{"title": "No Link", "publisher": "P", "when": "2027"}]}
     widget._on_upcoming_loaded(upcoming.parse(document))
     [card] = widget._upcoming_cards
-    assert card.findChildren(QPushButton) == []
+    assert card.focusPolicy() == Qt.FocusPolicy.NoFocus
+    assert "official page" not in card.toolTip()
+    card.activate()  # opens nothing
     assert not widget.upcoming_row.isHidden()
 
 

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
-from . import artindex, atomicfile, hosting, indexfetch, paths
+from . import artindex, feedcache, hosting, indexfetch
 
 log = logging.getLogger(__name__)
 
@@ -121,25 +121,6 @@ def _default_fetch(url: str, timeout: int) -> Any:
     return json.loads(indexfetch.open_bytes(url, timeout=timeout, max_bytes=MAX_BYTES))
 
 
-def _read_cache(url: str) -> dict[str, Any]:
-    try:
-        entry = json.loads((paths.cache_dir() / CACHE_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return entry if isinstance(entry, dict) and entry.get("url") == url else {}
-
-
-def _write_cache(entry: dict[str, Any]) -> None:
-    try:
-        atomicfile.write(paths.cache_dir() / CACHE_NAME, json.dumps(entry), make_parent=True)
-    except OSError:
-        log.debug("could not write the upcoming cache", exc_info=True)
-
-
-def _within(stamp: Any, now: float, seconds: float) -> bool:
-    return isinstance(stamp, (int, float)) and 0 <= now - stamp < seconds
-
-
 def load(
     url: str | None = None,
     *,
@@ -152,11 +133,11 @@ def load(
     if _https(url, port_ok=True) is None:
         return []
     now = time.time() if now is None else now
-    entry = _read_cache(url)
+    entry = feedcache.read(CACHE_NAME, url)
     good = entry.get("payload") if isinstance(entry.get("payload"), dict) else None
-    if good is not None and _within(entry.get("ok_at"), now, FRESH_SECONDS):
+    if good is not None and feedcache.within(entry.get("ok_at"), now, FRESH_SECONDS):
         return parse(good)
-    if _within(entry.get("failed_at"), now, BACKOFF_SECONDS):
+    if feedcache.within(entry.get("failed_at"), now, BACKOFF_SECONDS):
         return parse(good)
     try:
         payload = (fetch or _default_fetch)(url, timeout)
@@ -164,9 +145,12 @@ def load(
             raise ValueError("unusable upcoming document")
     except Exception:  # noqa: BLE001 - an optional feed must never get in the way
         log.debug("upcoming fetch failed for %s", url, exc_info=True)
-        _write_cache({"url": url, "ok_at": entry.get("ok_at"), "failed_at": now, "payload": good})
+        feedcache.write(
+            CACHE_NAME,
+            {"url": url, "ok_at": entry.get("ok_at"), "failed_at": now, "payload": good},
+        )
         return parse(good)
-    _write_cache({"url": url, "ok_at": now, "failed_at": None, "payload": payload})
+    feedcache.write(CACHE_NAME, {"url": url, "ok_at": now, "failed_at": None, "payload": payload})
     return parse(payload)
 
 

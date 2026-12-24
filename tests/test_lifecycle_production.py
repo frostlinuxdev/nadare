@@ -525,7 +525,7 @@ def test_start_interrupt_restart_and_recover(lane: Lane, qapp) -> None:
         "the resumed install to finish",
         lambda: _idle(window) and not (lane.install_dir / INCOMPLETE_MARKER).exists(),
     )
-    _wait("LAUNCH after the resumed install", lambda: window.game.primary.text() == "LAUNCH")
+    _wait("LAUNCH after the resumed install", lambda: window.game.primary.text() == "PLAY")
 
     assert server.gets("/files/Game.exe") == [""], "a finished file was downloaded again"
     assert server.gets("/files/data/big.bin") == ["", f"bytes={kept}-"], (

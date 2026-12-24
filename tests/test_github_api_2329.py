@@ -139,8 +139,8 @@ def _make_keypair(monkeypatch: pytest.MonkeyPatch):
     public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     fingerprint = hashlib.sha1(public).digest()
     pinned = releasesig.PinnedKey(fingerprint.hex().upper(), public)
-    real_verify = releasesig.verify_detached
-    monkeypatch.setattr(releasesig, "verify_detached", lambda p, s: real_verify(p, s, key=pinned))
+    real_verify = releasesig.verify_bytes
+    monkeypatch.setattr(releasesig, "verify_bytes", lambda p, s: real_verify(p, s, key=pinned))
     return key, fingerprint
 
 

@@ -14,7 +14,9 @@ from ..core.inhibit import (
     LOGIN1_PATH,
     LOGIN1_SERVICE,
     LOGIN1_WHAT,
+    LOGIN1_WHAT_SLEEP,
     LOGIN1_WHO,
+    PORTAL_FLAG_SUSPEND,
     PORTAL_FLAGS,
     PORTAL_INTERFACE,
     PORTAL_PATH,
@@ -27,8 +29,8 @@ from ..core.inhibit import (
 log = logging.getLogger("nadare.core.inhibit")
 
 
-def hold_portal(reason: str) -> InhibitHandle | None:
-    """Request an idle+suspend inhibitor via ``org.freedesktop.portal.Inhibit``."""
+def hold_portal(reason: str, screen: bool = True) -> InhibitHandle | None:
+    """Request a suspend (with ``screen``, also idle) inhibitor from the desktop portal."""
     try:
         from PyQt6.QtCore import QMetaType
         from PyQt6.QtDBus import QDBus, QDBusArgument, QDBusConnection, QDBusMessage
@@ -44,10 +46,11 @@ def hold_portal(reason: str) -> InhibitHandle | None:
             "Inhibit",
         )
         # Signature (sua{sv}): flags must be uint32, not signed int32.
+        flags = PORTAL_FLAGS if screen else PORTAL_FLAG_SUSPEND
         message.setArguments(
             [
                 "",
-                QDBusArgument(PORTAL_FLAGS, QMetaType.Type.UInt.value),
+                QDBusArgument(flags, QMetaType.Type.UInt.value),
                 {"reason": reason},
             ]
         )
@@ -79,7 +82,7 @@ def hold_portal(reason: str) -> InhibitHandle | None:
         return None
 
 
-def hold_login1(reason: str) -> InhibitHandle | None:
+def hold_login1(reason: str, screen: bool = True) -> InhibitHandle | None:
     """Fallback: request a block inhibitor fd via ``org.freedesktop.login1.Manager``."""
     try:
         from PyQt6.QtDBus import QDBus, QDBusConnection, QDBusMessage
@@ -94,7 +97,8 @@ def hold_login1(reason: str) -> InhibitHandle | None:
             LOGIN1_INTERFACE,
             "Inhibit",
         )
-        message.setArguments([LOGIN1_WHAT, LOGIN1_WHO, reason, LOGIN1_MODE])
+        what = LOGIN1_WHAT if screen else LOGIN1_WHAT_SLEEP
+        message.setArguments([what, LOGIN1_WHO, reason, LOGIN1_MODE])
         reply = bus.call(message, QDBus.CallMode.Block, CALL_TIMEOUT_MS)
         if (
             reply.type() != QDBusMessage.MessageType.ReplyMessage

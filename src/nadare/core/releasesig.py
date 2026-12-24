@@ -17,6 +17,7 @@ import base64
 import binascii
 import hashlib
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -143,6 +144,16 @@ def _subpackets(area: bytes) -> list[tuple[int, bytes]]:
 
 def verify_detached(path: str | Path, signature: str, *, key: PinnedKey = RELEASE_KEY) -> None:
     """Return if ``signature`` (an armored ``.asc``) is ``key``'s over ``path``; else raise."""
+    with open(path, "rb") as handle:
+        _verify(iter(lambda: handle.read(1 << 20), b""), signature, key)
+
+
+def verify_bytes(data: bytes, signature: str, *, key: PinnedKey = RELEASE_KEY) -> None:
+    """:func:`verify_detached` for a document already in memory."""
+    _verify((data,), signature, key)
+
+
+def _verify(blocks: Iterable[bytes], signature: str, key: PinnedKey) -> None:
     if not signature or len(signature) > _MAX_SIGNATURE:
         raise SignatureError("the release signature is missing")
     packets = [(tag, body) for tag, body in _packets(_dearmor(signature, "SIGNATURE")) if tag == 2]
@@ -173,9 +184,8 @@ def verify_detached(path: str | Path, signature: str, *, key: PinnedKey = RELEAS
     if issuers and issuers != [key.fingerprint]:
         raise SignatureError("signed with another key than Nadare's release key")
     digest = _HASHES[hashalgo]()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
+    for block in blocks:
+        digest.update(block)
     digest.update(head)
     digest.update(b"\x04\xff" + len(head).to_bytes(4, "big"))
     raw = r.rjust(32, b"\0") + s.rjust(32, b"\0")
@@ -204,4 +214,11 @@ def read_public_key(armored: str) -> tuple[str, bytes]:
     raise SignatureError("no public key in the block")
 
 
-__all__ = ["RELEASE_KEY", "PinnedKey", "SignatureError", "read_public_key", "verify_detached"]
+__all__ = [
+    "RELEASE_KEY",
+    "PinnedKey",
+    "SignatureError",
+    "read_public_key",
+    "verify_bytes",
+    "verify_detached",
+]

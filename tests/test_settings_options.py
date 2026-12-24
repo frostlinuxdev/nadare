@@ -589,3 +589,13 @@ def test_launch_prefix_is_per_game_and_next_to_arguments(tmp_path, qapp):
     finally:
         page.deleteLater()
         qapp.processEvents()
+
+
+def test_the_settings_page_uses_no_programmer_words():
+    from PyQt6.QtWidgets import QLabel
+
+    from nadare.gui.settings import SettingsPage
+
+    texts = [label.text() for label in SettingsPage().findChildren(QLabel)]
+    assert any("Restore defaults" in text for text in texts)
+    assert not [text for text in texts if "backend" in text.lower()]

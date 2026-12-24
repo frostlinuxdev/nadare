@@ -119,16 +119,3 @@ def test_the_window_shows_generic_wine_off_by_default(tmp_path, default_on, monk
         window.close()
         window.deleteLater()
         app.processEvents()
-
-
-def test_a_script_profile_never_sandboxes_its_batch_file(tmp_path, has_bwrap):
-    from nadare.backends.script import _BatchWine
-
-    bat = write_exe(tmp_path / "games" / "run.bat", "@echo off")
-    values = {
-        "prefix": str(tmp_path / "prefix"), "wine_binary": "/usr/bin/wine", "secure_mode": True
-    }
-    (tmp_path / "prefix" / "drive_c").mkdir(parents=True, exist_ok=True)
-    delegate = _BatchWine(make_context(tmp_path, "script", values), bat)
-    argv, *_ = delegate.build()
-    assert Path(argv[0]).name != "bwrap"

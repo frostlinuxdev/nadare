@@ -54,8 +54,8 @@ from pathlib import Path
 from nadare.core import removal
 from nadare.core.config import Config
 real = removal._rmtree_safely
-def hook(path, keep=()):
-    result = real(path, keep)
+def hook(path, keep=(), **more):
+    result = real(path, keep, **more)
     Path({str(marker)!r}).write_text("deleted")
     time.sleep(60)
     return result

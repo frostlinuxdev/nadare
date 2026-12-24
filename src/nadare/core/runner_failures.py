@@ -9,9 +9,12 @@ runner change, subject to the bounded runner history.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Literal
 
 from . import atomicfile, paths
@@ -20,6 +23,21 @@ _WINDOW = 86400
 _MAX_RUNNERS = 32
 _MAX_GAMES = 128
 _MAX_BYTES = 1024 * 1024
+
+
+def _file() -> Path:
+    return paths.data_dir() / "runner-failures.json"
+
+
+def _changes[**P, R](func: Callable[P, R]) -> Callable[P, R]:
+    """Run ``func`` under the record's lock: two games can end at the same moment (#2720)."""
+
+    @functools.wraps(func)
+    def locked(*args: P.args, **kwargs: P.kwargs) -> R:
+        with atomicfile.locked(_file()):
+            return func(*args, **kwargs)
+
+    return locked
 
 
 def _load(path, now: float) -> dict:
@@ -74,6 +92,7 @@ def _save(path, state: dict) -> None:
         pass  # A full/read-only disk must never turn a game exit into an application error.
 
 
+@_changes
 def record_result(
     game: str,
     runner: str,
@@ -92,7 +111,7 @@ def record_result(
     if not game or not runner:
         return False
     now = time.time() if now is None else now
-    path = paths.data_dir() / "runner-failures.json"
+    path = _file()
     state = _load(path, now)
     for previous in list(state):
         if previous != runner and game in state[previous]["profiles"]:
@@ -133,16 +152,17 @@ def needs_verify(runner: str, *, now: float | None = None) -> bool:
     if not runner:
         return False
     now = time.time() if now is None else now
-    entry = _load(paths.data_dir() / "runner-failures.json", now).get(runner)
+    entry = _load(_file(), now).get(runner)
     return bool(entry and entry.get("verify_needed") and not entry.get("verified"))
 
 
+@_changes
 def mark_verified(runner: str, *, now: float | None = None) -> None:
     """Record that the one-time full file check has run for ``runner`` (#2162)."""
     if not runner:
         return
     now = time.time() if now is None else now
-    path = paths.data_dir() / "runner-failures.json"
+    path = _file()
     state = _load(path, now)
     entry = state.get(runner)
     if entry is None:
@@ -153,6 +173,7 @@ def mark_verified(runner: str, *, now: float | None = None) -> None:
     _save(path, state)
 
 
+@_changes
 def request_reinstall(runner: str, *, now: float | None = None) -> None:
     """Ask the next launch to download ``runner`` again, even when its files check out.
 
@@ -162,7 +183,7 @@ def request_reinstall(runner: str, *, now: float | None = None) -> None:
     if not runner:
         return
     now = time.time() if now is None else now
-    path = paths.data_dir() / "runner-failures.json"
+    path = _file()
     state = _load(path, now)
     entry = state.setdefault(
         runner,
@@ -186,16 +207,17 @@ def reinstall_requested(runner: str, *, now: float | None = None) -> bool:
     if not runner:
         return False
     now = time.time() if now is None else now
-    entry = _load(paths.data_dir() / "runner-failures.json", now).get(runner)
+    entry = _load(_file(), now).get(runner)
     return bool(entry and entry.get("reinstall"))
 
 
+@_changes
 def clear_runner(runner: str, *, now: float | None = None) -> None:
     """Drop stored failure/verification state for ``runner`` after a fresh install (#2162)."""
     if not runner:
         return
     now = time.time() if now is None else now
-    path = paths.data_dir() / "runner-failures.json"
+    path = _file()
     state = _load(path, now)
     if state.pop(runner, None) is not None:
         _save(path, state)

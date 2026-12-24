@@ -18,11 +18,13 @@ from PyQt6.QtCore import (
     QUrl,
 )
 from PyQt6.QtGui import QDesktopServices, QGuiApplication
+from PyQt6.QtWidgets import QMessageBox
 
 from ... import __version__
 from ...core import (
     flatpakgl,
 )
+from .. import i18n, notify
 
 log = logging.getLogger("nadare.gui.main_window")
 
@@ -118,6 +120,13 @@ class BannersMixin:
         if self._graphics_restart_blocked():
             self._inform_busy_restart()
             return
+        by_hand = i18n.tr(
+            "Nadare could not restart itself. Quit it and open it again to use the new "
+            "graphics packages."
+        )
+        if not flatpakgl.can_restart():
+            QMessageBox.warning(self, i18n.tr("Restart Nadare"), by_hand)
+            return
         if not self._close_window_for_update():
             return
         from .. import single_instance
@@ -125,6 +134,11 @@ class BannersMixin:
         socket = str(single_instance.socket_path(single_instance.server_name()))
         if not flatpakgl.restart_nadare(socket):
             log.warning("graphics restart: the portal could not start a new Nadare")
+            # The window is closed and its work stopped, so this one still quits.
+            notify.send(
+                i18n.tr("Nadare closed"),
+                i18n.tr("Nadare could not restart itself. Open it again."),
+            )
         self._quit_app()
 
     def _copy_graphics_fix(self) -> None:
@@ -154,7 +168,10 @@ class BannersMixin:
         self._notice_busy = True
         if fresh_seconds is None or fresh_seconds == 0:
             self._notice_checked_at = now
-        kwargs = {} if fresh_seconds is None else {"fresh_seconds": fresh_seconds}
+        # Every notice: which ones are for this player is only decided in the window.
+        kwargs: dict[str, Any] = {"limit": None}
+        if fresh_seconds is not None:
+            kwargs["fresh_seconds"] = fresh_seconds
 
         def run() -> None:
             try:
@@ -224,6 +241,34 @@ class BannersMixin:
         self.notice_banner.show_message(
             message, action, dismissible=notice.severity != "block"
         )
+        self._notice_held = self._notice_is_on_the_page(notice)
+        if self._notice_held:
+            self.notice_banner.hide_banner()
+
+    def _notice_is_on_the_page(self, notice: Any) -> bool:
+        """A game's notice stays off the bar while a game page is open.
+
+        The game it is about lists it in its known issues, and another game has no use for it.
+        One that blocks a game, or whose update failed, keeps the bar as well, and so does
+        one about the open game that its page has no room to list (#2822).
+        """
+        if notice.severity == "block" or getattr(self, "_notice_update_failed", False):
+            return False
+        if not notice.kinds or self.stack.currentWidget() is not self.game:
+            return False
+        profile = self.config.profiles.get(self.game.profile) or {}
+        if str(profile.get("backend") or "") not in notice.kinds:
+            return True
+        return any(row.notice.id == notice.id for row in self.game.known_issue_rows)
+
+    def _notice_is_up(self) -> bool:
+        """Shown, or held back only because the page says it (not dismissed)."""
+        return not self.notice_banner.isHidden() or getattr(self, "_notice_held", False)
+
+    def _sync_notice_banner(self) -> None:
+        """Another page: the bar goes when that page has the notice and comes back after."""
+        if self._notice_is_up():
+            self._show_notice_banner()
 
     def _open_notice_link(self) -> None:
         if self._notice_offers_update():
@@ -232,15 +277,6 @@ class BannersMixin:
         link = self._notice.link if self._notice is not None else None
         if link and link.startswith("https://"):
             QDesktopServices.openUrl(QUrl(link))
-
-    def _save_notice_preference(self, expanded: bool) -> None:
-        """Remember whether "How this game runs" is open, for every game (#992)."""
-        try:
-            with self.config.locked():
-                self.config.data["page_notice_expanded"] = bool(expanded)
-                self.config.save()
-        except OSError:
-            log.debug("could not remember the notice choice", exc_info=True)
 
     def _save_console_preference(self, expanded: bool) -> None:
         """Remember Show/Hide output for every game (#993)."""
@@ -255,9 +291,10 @@ class BannersMixin:
         if self._notice is None:
             return
         self.notice_banner.hide_banner()
-        seen = [str(x) for x in (self.config.data.get("dismissed_notices") or [])]
-        self.config.data["dismissed_notices"] = [*seen, self._notice.id][-100:]
         try:
-            self.config.save()
+            with self.config.locked():
+                seen = [str(x) for x in (self.config.data.get("dismissed_notices") or [])]
+                self.config.data["dismissed_notices"] = [*seen, self._notice.id][-100:]
+                self.config.save()
         except OSError:
             log.debug("could not remember the dismissed notice", exc_info=True)

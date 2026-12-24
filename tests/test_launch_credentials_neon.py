@@ -2,15 +2,12 @@
 """Credential names must not bypass launch filtering through an allowed prefix."""
 
 import pytest
-from _backend_helpers import make_context, write_exe
 
-from nadare.backends import script
 from nadare.core import process
 
 
-@pytest.mark.parametrize("backend", ["script", "build_env"])
 @pytest.mark.parametrize("nested", [False, True])
-def test_launch_drops_implicit_credentials(backend, nested, tmp_path, monkeypatch):
+def test_launch_drops_implicit_credentials(nested, monkeypatch):
     secrets = dict.fromkeys(
         (
             "STEAM_API_KEY",
@@ -38,16 +35,8 @@ def test_launch_drops_implicit_credentials(backend, nested, tmp_path, monkeypatc
         "extra_env": {"WINE_SECRET": "profile-choice", "PROTON_API_KEY": "explicit"},
     }
     profile = {"extra": settings} if nested else settings
-    if backend == "script":
-        source = write_exe(tmp_path / "game.sh", "#!/bin/sh\nexit 0\n")
-        profile = {**profile, "launch_exe": str(source)}
-        seen = []
-        monkeypatch.setattr(script, "stream", lambda argv, env, **kw: seen.append(env) or 0)
-        assert script.ScriptBackend(make_context(tmp_path, "script", profile)).launch() == 0
-        env = seen[0]
-    else:
-        env = process.build_env(profile, {"SDL_BACKEND_TOKEN": "backend-choice"})
-        assert env["SDL_BACKEND_TOKEN"] == "backend-choice"
+    env = process.build_env(profile, {"SDL_BACKEND_TOKEN": "backend-choice"})
+    assert env["SDL_BACKEND_TOKEN"] == "backend-choice"
 
     assert not (secrets.keys() - {"AMD_TOKEN", "WINE_SECRET"}) & env.keys()
     assert env["AMD_TOKEN"] == "synthetic-host-value"

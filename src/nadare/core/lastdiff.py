@@ -462,7 +462,8 @@ def update(
 ) -> int:
     """Apply the plan's rows, say what happened, and return the patch bytes downloaded."""
     outcome = apply(plan, root, emit=emit, cancel=cancel, changed=changed, cache=cache)
-    attempted = outcome.applied + outcome.skipped
+    # A file that already is this version's was looked at and left alone, not downloaded.
+    attempted = outcome.applied + outcome.skipped - outcome.current
     if attempted:
         emitter(emit)(
             Event(

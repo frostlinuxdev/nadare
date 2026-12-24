@@ -56,6 +56,7 @@ import json
 import os
 import re
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import NamedTuple
@@ -66,7 +67,7 @@ except Exception:  # pragma: no cover - standalone script use
     diskspace = None  # type: ignore[assignment]
     tls = None  # type: ignore[assignment]
 
-from nadare.core import atomicfile, directdl, hosting
+from nadare.core import atomicfile, directdl, gameversion, hosting
 from nadare.core.events import Event
 from nadare.core.yostar import ManifestError, safe_relative_path
 
@@ -218,20 +219,56 @@ def _probe_session():
     return session
 
 
-def _head_ok(url: str) -> bool:
+#: Answers that say a manifest does not exist (some CDNs send 403 for a missing file).
+_NOT_PUBLISHED = frozenset({403, 404, 410})
+
+
+class ProbeError(OSError):
+    """The server did not say whether a manifest exists."""
+
+
+def _probe_status(url: str) -> int:
+    if _SESS is not None:
+        return _probe_session().get(url, headers=HEADERS, timeout=12).status_code
     try:
-        if _SESS is not None:
-            r = _probe_session().get(url, headers=HEADERS, timeout=12)
-            return r.status_code == 200
         _get(url, timeout=12)
-        return True
-    except Exception:
-        return False
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    return 200
+
+
+def _head_ok(url: str) -> bool:
+    """Whether this manifest is published; :class:`ProbeError` when that stays unknown.
+
+    A lost connection or a busy server is asked once more, and is never "not published":
+    that would call an outdated game up to date.
+    """
+    problem = ""
+    for _attempt in range(2):
+        try:
+            status = _probe_status(url)
+        except Exception as exc:  # noqa: BLE001 - curl and urllib raise their own types
+            problem = str(exc) or type(exc).__name__
+            continue
+        if status == 200:
+            return True
+        if status in _NOT_PUBLISHED:
+            return False
+        problem = f"HTTP {status}"
+    raise ProbeError(f"the update server did not answer the version check: {problem}")
+
+
+def _probe_version(version: int) -> bool | ProbeError:
+    """:func:`_head_ok` for ``version``, with a missing answer returned instead of raised."""
+    try:
+        return _head_ok(f"{BASE}/{SERVICE}_{version}.json")
+    except ProbeError as exc:
+        return exc
 
 
 def local_version() -> int:
     try:
-        return int(json.loads(UPF.read_text()).get("local_version", 0))
+        return int(gameversion.read_upf(UPF).get("local_version", 0))
     except Exception:
         return 0
 
@@ -241,14 +278,12 @@ def latest_version(installed: int, *, max_probes: int = MAX_PROBES) -> int:
 
     Probing stops after five consecutive misses or ``max_probes`` requests,
     whichever comes first, so a fresh install with no usable index does not
-    fan out one request per integer.
+    fan out one request per integer. Raises :class:`ProbeError` when the version after
+    the last one found cannot be ruled out because the server did not answer.
     """
-    probes = 0
-    latest = 0
-    if probes < max_probes:
-        probes += 1
-        if _head_ok(f"{BASE}/{SERVICE}_{installed}.json"):
-            latest = installed
+    probes = 1
+    first = _probe_version(installed)
+    latest = installed if first is True else 0
     v = installed
     # Look at five versions at a time: a missing key costs a full round trip, so walking
     # them one by one made the check several seconds long. The result is the same as the
@@ -257,9 +292,14 @@ def latest_version(installed: int, *, max_probes: int = MAX_PROBES) -> int:
         window = list(range(v + 1, v + 1 + min(5, max_probes - probes)))
         probes += len(window)
         with ThreadPoolExecutor(max_workers=len(window)) as pool:
-            hits = list(pool.map(lambda n: _head_ok(f"{BASE}/{SERVICE}_{n}.json"), window))
-        found = [n for n, hit in zip(window, hits, strict=False) if hit]
+            hits = list(pool.map(_probe_version, window))
+        found = [n for n, hit in zip(window, hits, strict=True) if hit is True]
         if not found:
+            unanswered = [hit for hit in hits if isinstance(hit, ProbeError)]
+            if not latest and isinstance(first, ProbeError):
+                unanswered.append(first)
+            if unanswered:
+                raise unanswered[0]
             break
         latest = v = max(found)
     return latest
@@ -291,7 +331,7 @@ def resolve_latest(installed: int) -> tuple[int, str]:
     (so a tampered index cannot pin ``latest`` at the installed version and
     suppress updates) and STOVE really publishes that manifest."""
     n = indexed_version()
-    if n and n > installed and _head_ok(f"{BASE}/{SERVICE}_{n}.json"):
+    if n and n > installed and _probe_version(n) is True:
         return n, "index"
     return latest_version(installed), "probe"
 
@@ -683,7 +723,12 @@ def _verify_cached() -> int:
 def _write_local_version(manifest: dict, target: int) -> bool:
     """Bump the local version marker (the upf) to this manifest; whether it was saved."""
     try:
-        upf = json.loads(UPF.read_text()) if UPF.exists() else {}
+        try:
+            upf = gameversion.read_upf(UPF) if UPF.exists() else {}
+        except ValueError:  # cut short or not text: there is nothing in it to keep
+            upf = {}
+        if not isinstance(upf, dict):
+            upf = {}
         upf["local_version"] = int(manifest.get("version_no", target))
         upf.setdefault("game_id", SERVICE)
         # Write through the shared atomic writer: a full disk or a kill mid-write
@@ -721,7 +766,11 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     if args.action == "latest":
-        n = latest_version(args.start)
+        try:
+            n = latest_version(args.start)
+        except ProbeError as e:
+            print(f"[!] {e}", file=sys.stderr)
+            return 2
         if not n:
             print(f"[!] no published {SERVICE} manifest found from v{args.start}", file=sys.stderr)
             return 2
@@ -760,13 +809,12 @@ def main(argv=None) -> int:
     except Exception as e:
         print(f"[!] manifest fetch failed: {e}")
         return 2
-    print(
-        f"manifest v{manifest.get('version_no')} | root: {manifest.get('root_folder')} "
-        f"| exec: {manifest.get('execution')}"
-    )
-
     try:
         check_manifest(manifest)
+        print(
+            f"manifest v{manifest.get('version_no')} | root: {manifest.get('root_folder')} "
+            f"| exec: {manifest.get('execution')}"
+        )
         check_version(manifest, target)
         to_dl, dirs = plan(manifest, trust_stat_cache=not args.full)
     except ManifestError as e:

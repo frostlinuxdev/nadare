@@ -311,8 +311,10 @@ def test_a_wrong_installer_is_rejected_and_leaves_no_cache(tmp_path, monkeypatch
     assert not list(cache.parent.iterdir())
 
 
-def test_a_failed_download_leaves_no_cache_or_parts(tmp_path):
+def test_a_failed_download_leaves_no_cache_and_keeps_what_arrived(tmp_path):
+    """The next Play goes on from the partial file; the downloader checks the finished one."""
     cache = tmp_path / "d" / "strinova" / "Strinova_Launcher_setup.exe"
+    part = Path(str(cache) + ".part")
 
     def failing(url, dest):
         Path(dest).write_bytes(b"half")
@@ -322,7 +324,7 @@ def test_a_failed_download_leaves_no_cache_or_parts(tmp_path):
     with pytest.raises(sl.StrinovaLauncherError, match="cannot download"):
         sl._fetch_installer(cache, failing)
     assert not cache.exists()
-    assert not list(cache.parent.iterdir())
+    assert list(cache.parent.iterdir()) == [part]
 
 
 @pytest.mark.parametrize("obstacle", ["cache", "part"])

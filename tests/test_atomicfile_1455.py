@@ -96,10 +96,8 @@ MIGRATED = [
     "core/shortcuts.py",
     "core/logview.py",
     "core/steamtools.py",
-    "core/journal.py",
     "core/indexfetch.py",
-    "core/updatecheck.py",
-    "core/notices.py",
+    "core/feedcache.py",
 ]
 
 
@@ -113,7 +111,7 @@ def test_migrated_writers_have_no_private_copy(rel):
         and n.name in ("_atomic_write", "_atomic_write_bytes", "_write_atomic", "_atomic_json")
     }
     for fn in ast.walk(tree):
-        if isinstance(fn, ast.FunctionDef) and fn.name in names | {"_write_cache"}:
+        if isinstance(fn, ast.FunctionDef) and fn.name in names | {"_write_cache", "write"}:
             src = ast.unparse(fn)
             own = "mkstemp" in src or ".part" in src
             assert not own, f"{rel}:{fn.name} still rolls its own"

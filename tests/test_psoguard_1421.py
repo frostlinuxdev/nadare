@@ -333,3 +333,94 @@ def test_nothing_is_put_back_into_a_prefix_not_set_up_yet(where, tmp_path):
     home.mkdir(parents=True)
     psoguard.Guard(where[0], where[1], [].append, home=home).before()
     assert where[0].exists()
+
+
+def _planted(tmp_path):
+    """A prefix whose game cut its cache short, with a good copy kept outside it."""
+    prefix = tmp_path / "guarded"
+    cache = psoguard.endfield_cache(prefix)
+    (prefix / "drive_c/users/steamuser").mkdir(parents=True)
+    cache.parent.mkdir(parents=True)
+    kept = tmp_path / "kept" / cache.name
+    kept.parent.mkdir()
+    kept.write_bytes(b"chosen by the game")
+    victim = tmp_path / "victim"
+    victim.write_text("the player's own file")
+    guard = psoguard.Guard(
+        cache,
+        kept.parent,
+        lambda _line: None,
+        home=psoguard.wine_user_dir(prefix),
+        prefix=prefix,
+    )
+    return cache, victim, guard
+
+
+def test_a_link_at_the_temp_name_is_not_written_through(tmp_path):
+    """The game can write this folder and could guess a name made from the process id (#2723)."""
+    cache, victim, guard = _planted(tmp_path)
+    cache.with_name(f".{cache.name}.nadare-{os.getpid()}.tmp").symlink_to(victim)
+    guard.before()
+    assert victim.read_text() == "the player's own file"
+    assert cache.read_bytes() == b"chosen by the game" and not cache.is_symlink()
+
+
+def test_a_linked_cache_folder_is_not_written_into(tmp_path):
+    cache, _victim, guard = _planted(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    cache.parent.rmdir()
+    cache.parent.symlink_to(outside)
+    guard.before()
+    assert list(outside.iterdir()) == []
+
+
+def test_a_link_above_the_cache_makes_no_folder_outside(tmp_path):
+    cache, _victim, guard = _planted(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    cache.parent.rmdir()
+    cache.parent.parent.rmdir()
+    cache.parent.parent.symlink_to(outside)
+    guard.before()
+    assert list(outside.iterdir()) == []
+
+
+# ---- a copy the game no longer accepts ----------------------------------------------------------
+def test_a_copy_the_game_keeps_rejecting_is_given_up(where):
+    """After a game update the old cache can be useless: the game starts a new, smaller one each
+    time. Putting the old copy back after every session made it compile everything for ever."""
+    old = _cache_bytes(40 * MB)
+    _session(where, old)
+    fresh = _cache_bytes(10 * MB, fill=5)
+    _session(where, fresh)
+    assert where[0].read_bytes() == old  # may have been a cut-short save
+    _session(where, fresh)
+    assert where[0].read_bytes() == old  # twice in a row still may
+    _session(where, fresh)
+    assert where[0].read_bytes() == fresh
+    assert _kept(where) == fresh
+
+
+def test_a_good_session_in_between_starts_the_count_again(where):
+    old = _cache_bytes(40 * MB)
+    cut = _cache_bytes(1 * MB, fill=1)
+    _session(where, old)
+    _session(where, cut)
+    _session(where, cut)
+    grown = _cache_bytes(41 * MB, fill=8)  # the game accepted the copy and added to it
+    _session(where, grown)
+    _session(where, cut)
+    _session(where, cut)
+    assert where[0].read_bytes() == grown
+
+
+def test_a_session_that_only_read_the_copy_starts_the_count_again(where):
+    old = _cache_bytes(40 * MB)
+    cut = _cache_bytes(1 * MB, fill=1)
+    _session(where, old)
+    _session(where, cut)
+    _session(where, cut)
+    _session(where, None)
+    _session(where, cut)
+    assert where[0].read_bytes() == old

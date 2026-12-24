@@ -139,14 +139,23 @@ def _unsafe_reason(root: Path) -> str:
     return prefixguard.place_reason(root, allow_drive_top=True)
 
 
+#: Longest folder name made from a title: file systems stop at 255 bytes, and a second copy or
+#: a move adds its own marks to the name.
+MAX_FOLDER_BYTES = 200
+
+
 def game_folder_name(title: str) -> str:
     """A game's folder name from its title, the same for Install and Move (#1229).
 
     Path and shell-hostile characters (``/ \\ : * ? " < > |``) become spaces, runs of spaces
-    collapse, and leading/trailing spaces and dots go; an empty result is ``"game"``.
+    collapse, and leading/trailing spaces and dots go; an empty result is ``"game"``. A very
+    long title is cut at :data:`MAX_FOLDER_BYTES` (never inside a character).
     """
     cleaned = "".join(" " if c in '/\\:*?"<>|' else c for c in str(title or ""))
-    return " ".join(cleaned.split()).strip(" .") or "game"
+    name = " ".join(cleaned.split()).strip(" .")[:MAX_FOLDER_BYTES]
+    while len(name.encode("utf-8", "surrogatepass")) > MAX_FOLDER_BYTES:
+        name = name[:-1]
+    return name.strip(" .") or "game"
 
 
 def display_path(root: str | os.PathLike[str]) -> str:
@@ -749,15 +758,13 @@ def _cut_off(config) -> bool:
 def settle_interrupted(config) -> None:
     """:func:`finish_interrupted` with its save, for a command that runs without the window.
 
-    Every Move and rebuild runs under an operation lock, so while any lock is held nothing is
-    settled: the record may belong to a Move another Nadare is still working on."""
-    from . import importmove, runlock  # noqa: PLC0415 - importmove imports this module
+    What another Nadare is still moving is left alone: each step skips a game whose operation
+    lock is held."""
+    from . import importmove  # noqa: PLC0415 - importmove imports this module
 
     if not _cut_off(config):
         return
     with config.locked():
-        if runlock.held_locks():
-            return
         if finish_interrupted(config):
             config.save()
         importmove.forget_if_recorded(config)

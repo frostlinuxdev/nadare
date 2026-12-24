@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -105,7 +106,9 @@ def message(found: list[OutOfReach]) -> str:
     lines = "\n".join(f"  • {item.title}: its {item.label} {item.path}" for item in found)
     commands = "\n".join(
         dict.fromkeys(
-            f"flatpak override --user --filesystem={item.path} {flatpakfs.APP_ID}" for item in found
+            f"flatpak override --user {shlex.quote(f'--filesystem={item.path}')} "
+            f"{flatpakfs.APP_ID}"
+            for item in found
         )
     )
     return (

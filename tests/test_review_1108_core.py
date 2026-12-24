@@ -18,7 +18,6 @@ except Exception:  # noqa: BLE001
 
 from _backend_helpers import make_context
 
-from nadare import app
 from nadare.backends.direct import WutheringWavesBackend
 from nadare.core import diskspace, shortcuts
 from nadare.core.backends import BackendError
@@ -123,7 +122,7 @@ def _wuwa_backend(tmp_path, quality: str) -> WutheringWavesBackend:
 def test_the_cli_space_check_uses_the_chosen_wuwa_tier(tmp_path, monkeypatch):
     backend = _wuwa_backend(tmp_path, "sd")
     monkeypatch.setattr(diskspace, "free_bytes", lambda path: 75 * 2**30)
-    app._check_install_space(backend)  # SD fits; the old install_size_hint did not
+    diskspace.install_space(backend)  # SD fits; the old install_size_hint did not
 
 
 def test_the_cli_space_check_refuses_when_the_chosen_uhd_tier_does_not_fit(
@@ -132,5 +131,5 @@ def test_the_cli_space_check_refuses_when_the_chosen_uhd_tier_does_not_fit(
     backend = _wuwa_backend(tmp_path, "uhd")
     monkeypatch.setattr(diskspace, "free_bytes", lambda path: 95 * 2**30)
     with pytest.raises(BackendError) as caught:
-        app._check_install_space(backend)
+        diskspace.install_space(backend)
     assert "space" in str(caught.value).lower() or "room" in str(caught.value).lower()

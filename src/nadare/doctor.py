@@ -26,10 +26,12 @@ def _disk_space_report(config: Config) -> list[str]:
 
     candidates: list[object] = [paths.data_dir()]
     for name, profile in config.profiles.items():
+        # A hand-edited value that is no path must not end the report that would explain it.
+        folder = profile.get("install_dir")
         base = paths.profiles_dir() / name
-        candidates.append(profile.get("install_dir") or base)
+        candidates.append(folder if folder and isinstance(folder, str) else base)
         prefix = profile.get("prefix") or profile.get("wineprefix")
-        if prefix:
+        if prefix and isinstance(prefix, str):
             candidates.append(prefix)
 
     lines: list[str] = []
@@ -182,6 +184,7 @@ def _doctor_report(config: Config, args: argparse.Namespace | None, blockers: li
     from .core import (
         backends,
         flatpakgl,
+        gamerunner,
         graphics,
         hostlibs,
         process,
@@ -463,7 +466,9 @@ def _doctor_report(config: Config, args: argparse.Namespace | None, blockers: li
         if row.get("recommended"):
             flags.append("RECOMMENDED")
         elif row.get("family"):
-            flags.append(runners.standing(path))  # "older" or "untested"
+            kinds = gamerunner.tested_kinds(path)
+            # Tested for one game only (#2609), else "older" or "untested".
+            flags.append(f"tested for {', '.join(kinds)}" if kinds else runners.standing(path))
         if row["outdated"]:
             flags.append("OUTDATED")
         suffix = f"  [{', '.join(flags)}]" if flags else ""

@@ -52,7 +52,6 @@ from ..launcher import (
     LAUNCHER_LEDGER,
     NIKKE_GAME_CLIENT_BYTES,
     NIKKE_GAME_RESOURCES_BYTES,
-    NIKKE_INSTALL_BYTES,
     NIKKE_LAUNCHER_BYTES,
     TRAY_HINT_AFTER_SECONDS,
     LauncherBackend,
@@ -73,6 +72,9 @@ from ..launcher import (
 from ..nikke import session as nikke_session
 from ..wine import ProcessQuery, launch_options, profile_setting
 
+#: The Sail host's log is a few lines; a game can write there, so a huge one is cut.
+_HOST_LOG_BYTES = 8 * 1024 * 1024
+
 
 class NikkeBackend(LauncherBackend):
     kind = "launcher-nikke"
@@ -91,11 +93,6 @@ class NikkeBackend(LauncherBackend):
     default_installer_url = nikke_source.MINILOADER_URL
     installer_pin_tag = "nikke-installer"
     trusted_hosts = ("nikke-en.com", "nikke-kr.com", "jupiterlauncher.com")
-    page_summary = (
-        "Play opens NIKKE's own launcher: sign in there and it downloads the game's resources. "
-        "When you close it, choose Exit launcher; Minimize keeps it in the tray (then press the "
-        "x next to PLAYING)."
-    )
     #: Under native Wayland the launcher's embedded Chromium (tbs_browser.exe) hung its GPU process
     #: and stayed blank white (9 of 9 runs on a KDE Wayland desktop, #1124); on X11 it drew in 10 s.
     #: ``display: wayland`` still wins.
@@ -126,18 +123,7 @@ class NikkeBackend(LauncherBackend):
         ),
     )
     page_notice = (
-        "Nadare installs the NIKKE launcher and the game program for you, without opening any "
-        f"window (about {human_size(NIKKE_INSTALL_BYTES)}). Press Play to open the launcher and "
-        "sign in there: it downloads the rest of the game "
-        f"(about {human_size(NIKKE_GAME_RESOURCES_BYTES)}). Or press Log in with Google and turn "
-        "on \"Start the game without the NIKKE launcher\" in Settings. Closing the launcher: "
-        "pick Exit launcher and tick Save selection; its default, Minimize, keeps it in the "
-        "tray (press the x next to PLAYING to end it). If the silent install fails, Nadare "
-        "opens the NIKKE "
-        "miniloader: click INSTALL (also in a second installer window, if one opens), then "
-        "LAUNCH. Tencent's anti-cheat (ACE) may stop the game "
-        "after an update. NIKKE uses X11 by default: on native Wayland its sign-in and captcha "
-        "windows can stay blank (Display backend in Settings changes it).",
+        "Play opens NIKKE's launcher: sign in there and it downloads the rest of the game.",
         "https://nikke-en.com/",
         "Official site",
     )
@@ -1266,10 +1252,13 @@ class NikkeBackend(LauncherBackend):
         # The helpers are windowless, so their output reaches Nadare only through this file;
         # keep it after every run (which Sail commands the game sent), not only on failure.
         try:
-            log = log_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+            # The game can write there: a link must not bring another file into the log (#2729).
+            log = atomicfile.read_regular_inside(
+                prefix, str(log_path.relative_to(prefix)), max_bytes=_HOST_LOG_BYTES, whole=False
+            ).decode("utf-8", "replace")
+        except (OSError, ValueError):
             log = ""
-        self._report_host_log(log_path, tail=None if code == 0 else 15)
+        self._report_host_log(log, tail=None if code == 0 else 15)
         return code, log
 
     @staticmethod
@@ -1300,13 +1289,10 @@ class NikkeBackend(LauncherBackend):
                 "NIKKE launcher\" and press Play to sign in again in the launcher."
             ) from exc
 
-    def _report_host_log(self, log: Path, *, tail: int | None = 15) -> None:
+    def _report_host_log(self, log: str, *, tail: int | None = 15) -> None:
         """Show the Sail host's log (protocol only, never the session): the last ``tail`` lines,
         or all of it (capped at 500 lines) when ``tail`` is None."""
-        try:
-            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return
+        lines = log.splitlines()
         for line in lines[-(tail or 500):]:
             self.info(f"sail: {line}")
 
@@ -1381,14 +1367,16 @@ class NikkeBackend(LauncherBackend):
                 emit=self.ctx.emit,
                 cancel=self.ctx.cancel,
             )
-        except (railrepo.RailError, OSError) as exc:
-            self._direct_attempt_failed = True
+        except (railrepo.RailError, OSError, BackendError) as exc:
             # A cut download may have written nikke.exe, which alone cannot tell a complete client:
             # the marker stays so a launcherless Play finishes it. With no nikke.exe there is
             # nothing to mistake, and a marker would make every launcherless Play retry this
             # download before starting the game (audit 11-30 P04 F6, #2015).
             if not os.path.lexists(self._client_exe()):
                 self._update_marker().unlink(missing_ok=True)
+            if isinstance(exc, BackendError):
+                raise  # no room on the drive: the installer would not fit either
+            self._direct_attempt_failed = True
             self.info(f"direct game client download not available ({exc}); using the installer")
             return False
         self._update_marker().unlink(missing_ok=True)

@@ -38,8 +38,13 @@ class NetmarblePasteDialog(QDialog):
         self.setMinimumWidth(600)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 20, 22, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(22, 20, 22, 20)
+        root.setSpacing(14)
+
+        heading = QLabel(self.windowTitle())
+        heading.setObjectName("Title")
+        heading.setWordWrap(True)
+        root.addWidget(heading)
 
         intro = QLabel(
             i18n.tr(

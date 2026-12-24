@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -286,6 +287,11 @@ def restart_argv(socket: str) -> list[str]:
         "nadare-restart",
         socket,
     ]
+
+
+def can_restart() -> bool:
+    """Whether :func:`restart_nadare` has the program it needs."""
+    return shutil.which("flatpak-spawn") is not None
 
 
 def restart_nadare(socket: str, *, popen=subprocess.Popen) -> bool:

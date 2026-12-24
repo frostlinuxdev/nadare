@@ -126,9 +126,7 @@ class StellaSoraBackend(GraphicsApiMixin, ArknightsBackend):
 
     #: Stella Sora launched on Steam on 2026-10-19 (app 4813850, free-to-play).
     page_notice = (
-        "Stella Sora is out on Steam (free-to-play, published by Yostar). Playing "
-        "it through Steam with Proton is the recommended way; this profile runs "
-        "the official client directly.",
+        "",
         "https://store.steampowered.com/app/4813850/",
         "Steam store page",
     )

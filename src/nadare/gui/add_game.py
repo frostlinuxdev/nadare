@@ -233,8 +233,7 @@ class AddGameDialog(QDialog):
         outer.addWidget(self._scroll, 1)
 
         subtitle = QLabel(
-            "Choose your game. Nadare can install the games above; the options under "
-            "Advanced need files you already have."
+            "Choose your game. Nadare installs it for you, or uses the copy you already have."
         )
         subtitle.setObjectName("Subtitle")
         subtitle.setWordWrap(True)
@@ -261,6 +260,7 @@ class AddGameDialog(QDialog):
 
         self.folder_label = QLabel("Game folder")
         self.folder = QLineEdit()
+        self.folder.setAccessibleName("Game folder")
         self.folder.setPlaceholderText("folder the game will live in")
         self.folder.textEdited.connect(lambda _t: setattr(self, "_folder_touched", True))
         self.folder.textChanged.connect(self._folder_changed)
@@ -301,6 +301,7 @@ class AddGameDialog(QDialog):
         split_lib_row.setContentsMargins(0, 0, 0, 0)
         split_lib_row.setSpacing(8)
         self.split_prefix_combo = QComboBox()
+        self.split_prefix_combo.setAccessibleName("Library for the Wine prefix")
         self.split_prefix_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
@@ -341,6 +342,7 @@ class AddGameDialog(QDialog):
         prefix_layout.setContentsMargins(0, 0, 0, 0)
         prefix_layout.setSpacing(8)
         self.prefix = QLineEdit()
+        self.prefix.setAccessibleName("Wine prefix")
         self.prefix.setPlaceholderText("Created automatically")
         self.prefix.textEdited.connect(lambda _t: setattr(self, "_prefix_touched", True))
         self.prefix.textChanged.connect(self._update_prefix_summary)
@@ -559,6 +561,8 @@ class AddGameDialog(QDialog):
 
     def _toggle_location(self) -> None:
         self._location_open = not self._location_open
+        if not self._location_open:
+            self.use_default_location()  # what the button said: a picked folder is not kept
         self._apply_location_visibility()
 
     def _matching_prefix(self, folder: str | Path) -> str:
@@ -580,6 +584,10 @@ class AddGameDialog(QDialog):
 
     def _toggle_prefix(self) -> None:
         self._prefix_open = not self._prefix_open
+        if not self._prefix_open and self._prefix_touched:
+            self._prefix_touched = False
+            self.prefix.setText(self._matching_prefix(self.folder.text()))
+            self._detect_async()
         self._apply_location_visibility()
 
     def _apply_location_visibility(self) -> None:

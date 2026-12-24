@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""#992: the "how this game runs" notice is one short line once the game is installed."""
+"""A game's page and Install window say what the player must do, not how Nadare installs it."""
 
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -17,8 +16,14 @@ except Exception:  # noqa: BLE001
 
 from nadare.core import backends as core_backends
 from nadare.core.backends import Status
-from nadare.core.config import Config
 from nadare.gui.game_view import GameView
+from nadare.gui.quick_install import QuickInstallDialog, facts_for
+
+#: Words about Nadare's own workings, which a player has no use for.
+INTERNALS = (
+    "prefix", "helper", "process", "server", "cdn", "token", "7-zip", "webview", "wayland",
+    "nadare", "miniloader",
+)  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -34,82 +39,53 @@ def view(qapp):
     qapp.processEvents()
 
 
-def test_every_notice_has_a_short_line_that_is_shorter():
+def test_every_line_is_short_and_not_about_how_nadare_works():
+    seen = 0
     for kind in core_backends.kinds():
         notice = core_backends.page_notice(kind)
         if not notice:
             continue
-        summary = core_backends.page_summary(kind)
-        assert summary and len(summary) <= 240, kind
-        assert len(summary) <= len(notice[0]), kind
+        seen += 1
+        assert len(notice[0]) <= 90, (kind, len(notice[0]))
+        assert not [word for word in INTERNALS if word in notice[0].lower()], kind
+        assert notice[1].startswith("https://"), kind
+    assert seen > 5
 
 
-def test_nikke_short_line_keeps_what_must_not_be_missed():
-    summary = core_backends.page_summary("launcher-nikke")
-    assert "PLAYING" in summary and "sign in" in summary
-
-
-def test_nikke_notice_no_longer_calls_a_verified_game_experimental():
-    assert "experimental" not in core_backends.page_notice("launcher-nikke")[0].lower()
-
-
-def test_before_install_the_whole_notice_shows(view):
+def test_the_line_shows_before_the_install_and_goes_after_it(view):
     view.set_profile("nikke", {"backend": "launcher-nikke", "title": "NIKKE"})
     view.set_status(Status("not_installed"))
-    assert "miniloader" in view.notice_label.text()
-
-
-def test_once_installed_only_the_short_line_shows_with_a_way_to_read_more(view):
-    view.set_profile("nikke", {"backend": "launcher-nikke", "title": "NIKKE"})
+    assert not view.notice_label.isHidden()
+    assert view.notice_label.text() == core_backends.page_notice("launcher-nikke")[0]
     view.set_status(Status("installed"))
-    text = view.notice_label.text()
-    assert "miniloader" not in text
-    assert "PLAYING" in text
-    assert "How this game runs" in text
-    view.notice_label.linkActivated.emit("nadare:more")
-    assert "miniloader" in view.notice_label.text()
-    assert "Show less" in view.notice_label.text()
+    assert view.notice_label.isHidden()
 
 
-def test_the_choice_is_remembered_across_games_and_saved(tmp_path: Path, qapp, monkeypatch):
-    from nadare.gui.main_window import MainWindow
-    from nadare.gui.workers import BackendController
+def test_an_interrupted_update_counts_as_installed(view):
+    view.set_profile("nikke", {"backend": "launcher-nikke", "title": "NIKKE"})
+    view.set_status(Status("not_installed", data={"update_interrupted": True}))
+    assert view.notice_label.isHidden()
 
-    monkeypatch.setattr(BackendController, "start", lambda *a, **k: True)
-    config = Config.load(tmp_path / "config.json")
-    config.add_profile("nikke", backend="launcher-nikke", title="NIKKE")
-    config.save()
-    window = MainWindow(config)
+
+@pytest.mark.parametrize("kind", ["direct-endfield", "native-osu", "wine"])
+def test_a_game_with_nothing_to_say_has_no_line(view, kind):
+    view.set_profile("nikke", {"backend": "launcher-nikke", "title": "NIKKE"})
+    view.set_profile("g", {"backend": kind, "title": "G"})
+    view.set_status(Status("not_installed"))
+    assert view.notice_label.isHidden() and view.notice_label.text() == ""
+
+
+def test_the_install_window_keeps_the_site_link_without_a_line(qapp):
+    dialog = QuickInstallDialog(
+        "Endfield",
+        notice="",
+        describe=lambda chosen: ("/games", "500 GiB free", "About 60 GiB."),
+        facts=facts_for("direct-endfield"),
+    )
     try:
-        window.open_game("nikke")
-        window.game.set_status(Status("installed"))
-        window.game.notice_label.linkActivated.emit("nadare:more")
-        assert Config.load(tmp_path / "config.json").data.get("page_notice_expanded") is True
-        window.game.notice_label.linkActivated.emit("nadare:less")
-        assert Config.load(tmp_path / "config.json").data.get("page_notice_expanded") is False
-        assert "miniloader" not in window.game.notice_label.text()
+        assert dialog.page_notice_label.isHidden()
+        assert not dialog.page_notice_link.isHidden()
+        assert dialog.page_notice_link.text() == "Official site"
+        assert dialog.delivery_label.text() == "Direct download"
     finally:
-        window.close()
-        window.deleteLater()
-        qapp.processEvents()
-
-
-def test_a_one_sentence_notice_has_no_toggle(view, monkeypatch):
-    from nadare.gui import game_view as game_view_mod
-
-    monkeypatch.setattr(game_view_mod, "page_notice", lambda kind: ("Only one line.", "https://x/"))
-    monkeypatch.setattr(game_view_mod, "page_summary", lambda kind: "Only one line.")
-    view.set_profile("ss", {"backend": "stellasora-yostar", "title": "Stella Sora"})
-    view.set_status(Status("installed"))
-    text = view.notice_label.text()
-    assert "Only one line." in text
-    assert "How this game runs" not in text and "Show less" not in text
-
-
-def test_outside_links_still_open_and_internal_ones_never_leave_the_app(view, monkeypatch):
-    opened: list[str] = []
-    monkeypatch.setattr(view, "_open_external", opened.append)
-    view.set_profile("nikke", {"backend": "launcher-nikke", "title": "NIKKE"})
-    view.notice_label.linkActivated.emit("nadare:more")
-    view.notice_label.linkActivated.emit("https://nikke-en.com/")
-    assert opened == ["https://nikke-en.com/"]
+        dialog.deleteLater()

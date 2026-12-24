@@ -94,6 +94,7 @@ def test_silver_palace_after_sync(tmp_path):
         ("direct-strinova", "strinova", "Strinova_Launcher_setup.exe"),
         ("direct-endfield", "shim", "Games.exe"),
         ("direct-endfield", "pso-backup", "vulkan_pso_cache.bin"),
+        ("direct-endfield", "pso-backup", "vulkan_pso_cache.bin" + psoguard.RETURNS_SUFFIX),
     ],
 )
 def test_only_known_launcher_cache_entries_move(kind, cache, file, tmp_path):

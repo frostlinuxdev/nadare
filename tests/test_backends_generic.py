@@ -10,10 +10,8 @@ from __future__ import annotations
 import pytest
 from _backend_helpers import make_context, write_exe
 
-from nadare.backends import script as script_mod
 from nadare.backends import steam as steam_mod
 from nadare.backends import wine as wine_mod
-from nadare.backends.script import ScriptBackend
 from nadare.backends.steam import SteamBackend
 from nadare.backends.wine import WineBackend
 from nadare.core.backends import BackendError
@@ -355,98 +353,6 @@ class TestSteamBuild:
         query = SteamBackend(ctx)._patterns("730")
         assert query.match == "MyGame.exe"
         assert query.args == ("steam://rungameid/730", "AppId=730")
-
-
-# ---------------------------------------------------------------------------
-# script
-# ---------------------------------------------------------------------------
-class TestScriptBuild:
-    def test_launch_uses_bash_and_the_resolved_script(self, tmp_path, monkeypatch):
-        script = write_exe(tmp_path / "run.sh", "#!/bin/sh\necho hi\n")
-        captured: list[list[str]] = []
-
-        def fake_stream(argv, env, on_line=None, cancel=None, stop_wine=True, cwd=None):
-            captured.append(list(argv))
-            return 0
-
-        monkeypatch.setattr(script_mod, "stream", fake_stream)
-        ctx = make_context(
-            tmp_path, "script", {"launch_exe": "run.sh", "install_dir": str(tmp_path)}
-        )
-        assert ScriptBackend(ctx).launch() == 0
-        assert captured == [["bash", str(script)]]
-
-    def test_batch_file_is_routed_to_wine(self, tmp_path):
-        write_exe(tmp_path / "install.bat", "@echo off\n")
-        ctx = make_context(
-            tmp_path, "script", {"launch_exe": "install.bat", "install_dir": str(tmp_path)}
-        )
-        backend = ScriptBackend(ctx)
-        assert backend._is_batch() is True
-        query = backend._patterns()
-        assert query.args == (str(tmp_path / "install.bat"),)
-
-    def test_batch_via_script_key_launches_through_wine(self, tmp_path, monkeypatch):
-        """NEW-R4-4: a .bat configured only through the documented ``script``
-        key must reach WineBackend's target resolution."""
-        bat = write_exe(tmp_path / "install.bat", "@echo off\n")
-        prefix = tmp_path / "prefix"
-        ctx = make_context(
-            tmp_path,
-            "script",
-            {
-                "script": "install.bat",
-                "install_dir": str(tmp_path),
-                "prefix": str(prefix),
-                "wine_binary": "/usr/bin/wine",
-            },
-        )
-        backend = ScriptBackend(ctx)
-        assert backend._is_batch() is True
-        argv, env, _prefix, target = WineBackend(ctx).build()
-        assert target == bat
-        assert argv == ["/usr/bin/wine", str(bat)]
-        assert env["WINEPREFIX"] == str(prefix)
-
-    def test_verify_and_status(self, tmp_path):
-        write_exe(tmp_path / "run.sh", "#!/bin/sh\n")
-        ctx = make_context(
-            tmp_path, "script", {"launch_exe": "run.sh", "install_dir": str(tmp_path)}
-        )
-        backend = ScriptBackend(ctx)
-        report = backend.verify()
-        assert report["verified"] is True
-        assert report["script"] == str(tmp_path / "run.sh")
-        status = backend.status()
-        assert status.state == "installed"
-        assert status.data["batch"] is False
-
-    def test_missing_script_is_not_installed(self, tmp_path):
-        ctx = make_context(
-            tmp_path, "script", {"launch_exe": "gone.sh", "install_dir": str(tmp_path)}
-        )
-        backend = ScriptBackend(ctx)
-        assert backend.status().state == "not_installed"
-        assert backend.verify()["verified"] is False
-
-    def test_launch_pins_the_xdg_environment(self, tmp_path, monkeypatch):
-        """05-8: a host script runs with Nadare's pinned XDG roots."""
-        from nadare.core import paths
-
-        write_exe(tmp_path / "run.sh", "#!/bin/sh\n")
-        captured: dict[str, str] = {}
-
-        def fake_stream(argv, env, on_line=None, cancel=None, stop_wine=True, cwd=None):
-            captured.update(env)
-            return 0
-
-        monkeypatch.setattr(script_mod, "stream", fake_stream)
-        ctx = make_context(
-            tmp_path, "script", {"launch_exe": "run.sh", "install_dir": str(tmp_path)}
-        )
-        ScriptBackend(ctx).launch()
-        assert captured["XDG_DATA_HOME"] == str(paths.data_dir().parent)
-        assert captured["XDG_CONFIG_HOME"] == str(paths.config_dir().parent)
 
 
 # ---------------------------------------------------------------------------

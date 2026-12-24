@@ -20,7 +20,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLayout,
     QLayoutItem,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -37,34 +36,29 @@ from ..core.directkinds import (
     RETIRED_KINDS,
 )
 from ..core.gamefacts import InstallFacts, display_state
+from . import posters
+from .controls import sentence_case
 from .theme import ACCENT, badge_style, cover_pixmap, scaled
 
-CARD_SCALE = 0.75
 NEW_DAYS = 14
 RECENT_MAX = 4
-TILE_WIDTH = scaled(244)
+TILE_WIDTH = scaled(188)
 TILE_ART_H = round(TILE_WIDTH * 9 / 16)
 TILE_HEIGHT = TILE_ART_H
-# Every library card is a Continue playing tile: wide art with the name on it.
-CARD_WIDTH = TILE_WIDTH
-CARD_ART_H = TILE_ART_H
-CARD_HEIGHT = TILE_HEIGHT
+# A game's card is a poster with its name and state under it.
+CARD_WIDTH = scaled(184)
+CARD_ART_H = posters.art_height_for(CARD_WIDTH)
+CARD_HEIGHT = posters.poster_height_for(CARD_WIDTH)
 
 
-def card_width_for(available: int) -> int:
-    """Share rows within the scaled card limits, growing with the viewport."""
-    gap = scaled(14)
-    minimum, maximum = scaled(130 * CARD_SCALE), scaled(211 * CARD_SCALE)
-    preferred = max(minimum, min(maximum, round(available * 132 * CARD_SCALE / 1016)))
-    per_row = max(1, (available + gap) // (preferred + gap))
-    return max(minimum, min(maximum, (available - (per_row - 1) * gap) // per_row))
+card_width_for = posters.poster_width_for
 
 
 def tile_width_for(available: int) -> int:
-    """The width of every library tile: up to four share a row, two narrow cards wide at most."""
+    """The width of a recent game's tile: up to four share a row."""
     gap = scaled(14)
-    columns = min(RECENT_MAX, max(1, (available + gap) // (scaled(180) + gap)))
-    return max(1, min(2 * card_width_for(available), (available - (columns - 1) * gap) // columns))
+    columns = min(RECENT_MAX, max(1, (available + gap) // (scaled(150) + gap)))
+    return max(1, min(scaled(188), (available - (columns - 1) * gap) // columns))
 
 
 def _tile_text(width: int, height: int) -> tuple[QRect, QRect, QRect]:
@@ -203,11 +197,25 @@ def _drop_shadow(widget: QWidget, blur: int, alpha: int) -> QGraphicsDropShadowE
 class FlowLayout(QLayout):
     """A wrapping layout, adapted from the Qt Flow Layout example."""
 
-    def __init__(self, parent: QWidget | None = None, margin: int = 0, spacing: int = 16) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        margin: int = 0,
+        spacing: int = 16,
+        row_spacing: int | None = None,
+    ) -> None:
         super().__init__(parent)
         self._items: list[QLayoutItem] = []
         self._spacing = spacing
+        self._row_spacing = spacing if row_spacing is None else row_spacing
+        #: Middle of each gap between two items on one line, from the last layout.
+        self.gaps: list[QPoint] = []
         self.setContentsMargins(margin, margin, margin, margin)
+
+    def set_spacing(self, spacing: int) -> None:
+        if spacing != self._spacing:
+            self._spacing = spacing
+            self.invalidate()
 
     def addItem(self, item: QLayoutItem) -> None:  # noqa: N802 - Qt naming
         self._items.append(item)
@@ -262,21 +270,27 @@ class FlowLayout(QLayout):
             if item.isEmpty():
                 continue  # a hidden widget takes no place (and no spacing)
             hint = item.sizeHint()
+            # Wider than a whole line: as narrow as the line, if the item allows it.
+            hint.setWidth(min(hint.width(), max(item.minimumSize().width(), effective.width())))
             if lines[-1] and x + hint.width() > effective.right() + 1:
                 lines.append([])
                 x = effective.x()
             lines[-1].append((item, hint))
             x += hint.width() + self._spacing
         y = effective.y()
+        if apply:
+            self.gaps = []
         for number, line in enumerate(lines):
             if not line:
                 continue
             if number:
-                y += self._spacing
+                y += self._row_spacing
             height = max(hint.height() for _item, hint in line)
             if apply:
                 x = effective.x()
-                for item, hint in line:
+                for index, (item, hint) in enumerate(line):
+                    if index:
+                        self.gaps.append(QPoint(x - self._spacing // 2, y + height // 2))
                     top = y + (height - hint.height()) // 2
                     item.setGeometry(QRect(QPoint(x, top), hint))
                     x += hint.width() + self._spacing
@@ -285,64 +299,30 @@ class FlowLayout(QLayout):
 
 
 class TileLayout(FlowLayout):
-    """Lay out same-sized 16:9 tiles, as many to a row as fit."""
+    """Lay out posters of one size, as many to a row as fit."""
 
     def __init__(self, parent=None):
-        super().__init__(parent, spacing=scaled(14))
+        super().__init__(parent, spacing=scaled(posters.GAP))
 
     def minimumSize(self) -> QSize:  # noqa: N802 - Qt naming
-        # The tiles are resized to the row, so their current width is no minimum: a wide window's
-        # tiles must not hold the page wide after it shrinks.
+        # The posters are resized to the row, so their current width is no minimum: a wide
+        # window's posters must not hold the page wide after it shrinks.
         margins = self.contentsMargins()
-        return QSize(scaled(130 * CARD_SCALE) + margins.left() + margins.right(), 0)
+        return QSize(scaled(212) + margins.left() + margins.right(), 0)
 
     def _do_layout(self, rect: QRect, *, apply: bool) -> int:
+        def place(item: QLayoutItem, box: QRect) -> None:
+            widget = item.widget()
+            if widget.width() != box.width():
+                widget.resize_tile(box.width())
+            item.setGeometry(box)
+
         items = [item for item in self._items if not item.isEmpty()]
-        if not items:
-            return 0
-        gap = scaled(14)
-        width = tile_width_for(rect.width())
-        columns = max(1, (rect.width() + gap) // (width + gap))
-        height = round(width * 9 / 16)
-        for index, item in enumerate(items):
-            if apply:
-                widget = item.widget()
-                if widget.width() != width:
-                    widget.resize_tile(width)
-                item.setGeometry(
-                    QRect(
-                        rect.x() + (index % columns) * (width + gap),
-                        rect.y() + (index // columns) * (height + scaled(16)),
-                        width,
-                        height,
-                    )
-                )
-        rows = (len(items) + columns - 1) // columns
-        return rows * height + (rows - 1) * scaled(16)
+        return posters.lay_out(items, rect, place if apply else None)
 
 
-class CoverLabel(QLabel):
-    """A cover with an accent edge confined to its rounded artwork."""
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        from PyQt6.QtGui import QPainterPath, QPen
-
-        super().paintEvent(event)
-        card = self.parentWidget()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        radius = scaled(16)
-        path = QPainterPath()
-        path.addRoundedRect(0.0, 0.0, float(self.width()), float(self.height()), radius, radius)
-        # The scrim under the name, as on a Continue playing tile.
-        _paint_scrim(painter, path, self.height())
-        if self.property("running") or card.hasFocus():
-            painter.setPen(QPen(QColor(ACCENT), scaled(2)))
-            painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), radius, radius)
-        else:
-            hover = getattr(card, "_hover", False)
-            painter.setPen(QColor(150, 180, 255, 90) if hover else QColor(150, 180, 255, 40))
-            painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), radius, radius)
+#: A game's poster, as other modules know it.
+CoverLabel = posters.PosterArt
 
 
 def ready_to_play(status: Status) -> bool:
@@ -353,7 +333,7 @@ def ready_to_play(status: Status) -> bool:
 
 
 class GameCard(QFrame):
-    """A wide cover with the name on it, a state badge and hover quick play (a tile)."""
+    """A poster with the name and state under it, and Play on it under the pointer."""
 
     clicked = pyqtSignal(str)
     play_clicked = pyqtSignal(str)
@@ -388,25 +368,18 @@ class GameCard(QFrame):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(self._title)
         self.setToolTip(self._title)
-        self.art = CoverLabel(self)
-        self.art.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.art.setStyleSheet("QLabel[running=true] { background: transparent; }")
-        self._shadow = _drop_shadow(self.art, 18, 100)
+        self.art = posters.PosterArt(self)
         self.title_label = QLabel(self)
-        self.title_label.setObjectName("TileTitle")
+        self.title_label.setObjectName("PosterTitle")
         self.title_label.setTextFormat(Qt.TextFormat.PlainText)
         self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.meta_label = QLabel(self)
-        self.meta_label.setObjectName("LibraryMeta")
+        self.meta_label.setObjectName("PosterMeta")
         self.meta_label.setTextFormat(Qt.TextFormat.PlainText)
         self.meta_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._default_meta = f"added {_ago(added_at)}" if _is_new(added_at) else self._backend
-        self.meta_label.setText(self._default_meta)
-        self.meta_label.setToolTip(self._backend)
-        # The tile shows only the name; what the meta line said moves to the tooltip.
-        self.meta_label.hide()
-        meta = self._default_meta
-        self.setToolTip(f"{self._title}\n{meta}" if meta else self._title)
+        self._added_at = added_at
+        self._default_meta = self._meta = self._line_for(last_played)
+        self.setToolTip(f"{self._title}\n{self._backend}" if self._backend else self._title)
         # Keep the public badge for callers which inspect the current display state.
         self.badge = QLabel(self)
         self.badge.setObjectName("TileBadge")
@@ -416,52 +389,65 @@ class GameCard(QFrame):
         self.new_pill = QLabel("NEW", self)
         self.new_pill.setObjectName("NewPill")
         self.new_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.new_pill.setVisible(_is_new(added_at) and not last_played and not favourite)
-        self.play_button = QPushButton("▶", self)
-        self.play_button.setObjectName("QuickPlay")
-        self.play_button.setAccessibleName(f"Play {title}")
-        self.play_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._new = _is_new(added_at) and not favourite
+        self.new_pill.setVisible(self._new and not last_played)
+        self.play_button = posters.PlayDisc(str(title), self)
         self.play_button.clicked.connect(lambda: self.play_clicked.emit(self.profile))
         self.play_button.hide()
         self.play_button.installEventFilter(self)
         self.resize_tile(CARD_WIDTH)
 
     def resize_tile(self, width: int) -> None:
-        height = round(width * 9 / 16)
-        self.setFixedSize(width, height)
-        self.art.setGeometry(0, 0, width, height)
-        self.art.setPixmap(cover_pixmap(self._source, width, height, self._seed, radius=scaled(16)))
-        name, badge, play = _tile_text(width, height)
-        if self._favourite:
-            name.setLeft(name.left() + scaled(16))
-        self._name_rect = name
-        self.play_button.setGeometry(play)
-        self._place_title()
-        self.meta_label.setGeometry(badge)
-        self._badge_rect = badge
-        _place_badge(self.badge, badge)
+        tall = posters.art_height_for(width)
+        self.setFixedSize(width, posters.poster_height_for(width))
+        self.art.setGeometry(0, 0, width, tall)
+        self.art.show_art(self._source, self._seed)
+        self._name_rect, self._meta_rect = posters.caption_rects(width)
+        side = scaled(44)
+        self.play_button.setGeometry(
+            width - side - scaled(10), tall - side - scaled(10), side, side
+        )
+        self._badge_rect = QRect(scaled(10), scaled(10), width - scaled(20), scaled(22))
+        _place_badge(self.badge, self._badge_rect)
         self.badge.setVisible(self._has_state_line)
         if self._favourite:
             if not hasattr(self, "heart"):
                 self.heart = QLabel("♥", self)
-                self.heart.setStyleSheet("color: #ff7aa2; background: transparent;")
+                self.heart.setObjectName("CardHeart")
                 self.heart.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            self.heart.setGeometry(scaled(12), name.top(), scaled(13), name.height())
-        self.new_pill.setGeometry(scaled(12), scaled(10), scaled(44), scaled(18))
+            self.heart.setGeometry(
+                scaled(2), self._name_rect.top(), scaled(16), self._name_rect.height()
+            )
+            self._name_rect.setLeft(self._name_rect.left() + scaled(18))
+        self.new_pill.setGeometry(scaled(10), scaled(10), scaled(44), scaled(20))
+        self._place_title()
         self.resized.emit()
 
     def _place_title(self) -> None:
-        """Lay out the name; while the Play button shows it ends before the button."""
-        rect = self._name_rect
-        if not self.play_button.isHidden():
-            rect = _name_clear_of_play(rect, self.play_button.geometry())
-        _elide_name(self.title_label, self._title, rect)
+        """Lay out the two lines under the art; what does not fit is elided."""
+        _elide_name(self.title_label, self._title, self._name_rect)
+        _elide_name(self.meta_label, self._meta, self._meta_rect)
 
     def set_art(self, pixmap: Any) -> None:
         self._source = pixmap
-        self.art.setPixmap(
-            cover_pixmap(pixmap, self.art.width(), self.art.height(), self._seed, radius=scaled(13))
-        )
+        self.art.show_art(pixmap, self._seed)
+
+    def _line_for(self, last_played: Any) -> str:
+        """The line under the name while the game has no state to tell."""
+        if played := _ago(last_played):
+            return f"Played {played}"
+        if _is_new(self._added_at):
+            return f"Added {_ago(self._added_at)}"
+        return self._backend
+
+    def set_played(self, last_played: Any) -> None:
+        """The game was started, or a failed start was taken back: update what tells of it."""
+        idle = self._meta == self._default_meta
+        self._default_meta = self._line_for(last_played)
+        if idle:
+            self._meta = self._default_meta
+            self._place_title()
+        self.new_pill.setVisible(self._new and not last_played and idle)
 
     def set_state(self, state: str | Status, running: bool = False) -> None:
         status = state if isinstance(state, Status) else None
@@ -477,11 +463,14 @@ class GameCard(QFrame):
         self.badge.setText(label)
         self.badge.setProperty("state", pill_state)
         _place_badge(self.badge, self._badge_rect)
-        self._has_state_line = not ready and state != "unknown"
+        # Its section and the dimmed art say a game is not installed; a pill would only shout it.
+        quiet = state == "not_installed"
+        self._has_state_line = not ready and not quiet and state != "unknown"
         self.badge.setVisible(self._has_state_line)
-        if self._has_state_line:
+        if not ready and state != "unknown":
             self.new_pill.hide()
-        self.meta_label.setText(self._default_meta if ready or state == "unknown" else label)
+        self._meta = self._default_meta if ready or state == "unknown" else sentence_case(label)
+        self.art.dim = quiet
         self.setProperty("running", bool(running))
         self.art.setProperty("running", bool(running))
         self.art.update()
@@ -497,13 +486,13 @@ class GameCard(QFrame):
     def enterEvent(self, event) -> None:  # noqa: N802
         self._hover = True
         self._update_play()
-        self.art.update()
+        self.art.set_hover(True)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hover = False
         self._update_play()
-        self.art.update()
+        self.art.set_hover(False)
         super().leaveEvent(event)
 
     def focusInEvent(self, event) -> None:  # noqa: N802
@@ -593,7 +582,7 @@ class AddGameCard(QFrame):
         layout.addStretch(1)
 
     def resize_tile(self, width: int) -> None:
-        self.setFixedSize(width, round(width * 9 / 16))
+        self.setFixedSize(width, posters.poster_height_for(width))
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt naming
         if event.key() in (
@@ -622,6 +611,7 @@ class RecentTile(QFrame):
     """
 
     open_requested = pyqtSignal(str)  # profile name
+    pointed = pyqtSignal(str)  # the pointer or the keyboard is on it
     play_clicked = pyqtSignal(str)
 
     def __init__(self, profile: str, title: str, when: str, parent: QWidget | None = None) -> None:
@@ -637,11 +627,13 @@ class RecentTile(QFrame):
         self._hover = False
         self._focused = False
         self._ready = False
+        self.state_text = ""
         self._shadow = _drop_shadow(self, 22, 90)
 
         self.name = QLabel(self)
         self.name.setObjectName("TileTitle")
-        self._title = str(title)
+        self._title, self.when = str(title), when
+        self.shown_on_top = False
         self.name.setTextFormat(Qt.TextFormat.PlainText)
         self.name.setText(title)
         self.name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -650,10 +642,7 @@ class RecentTile(QFrame):
         self.badge.setTextFormat(Qt.TextFormat.PlainText)
         self.badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.badge.hide()
-        self.play_button = QPushButton("▶", self)
-        self.play_button.setObjectName("QuickPlay")
-        self.play_button.setAccessibleName(f"Play {title}")
-        self.play_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.play_button = posters.PlayDisc(str(title), self)
         self.play_button.clicked.connect(lambda: self.play_clicked.emit(self.profile))
         self.play_button.installEventFilter(self)
         self.play_button.hide()
@@ -692,6 +681,7 @@ class RecentTile(QFrame):
         self.badge.setVisible(not ready and state != "unknown")
         self.setProperty("running", bool(running))
         self._ready = ready
+        self.state_text = "" if ready or state == "unknown" else sentence_case(label)
         self._update_play()
         self.update()
 
@@ -710,6 +700,7 @@ class RecentTile(QFrame):
     def focusInEvent(self, event) -> None:  # noqa: N802
         self._focused = True
         self._update_play()
+        self.pointed.emit(self.profile)
         self.update()
         super().focusInEvent(event)
 
@@ -736,18 +727,20 @@ class RecentTile(QFrame):
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        radius = scaled(16)
+        radius = scaled(10)
         path = QPainterPath()
         path.addRoundedRect(0.0, 0.0, float(self.width()), float(self.height()), radius, radius)
         painter.setClipPath(path)
         if self._pixmap.isNull():
-            painter.fillPath(path, QColor("#1b2436"))
+            painter.drawPixmap(
+                0, 0, posters.backdrop(self.width(), self.height(), self._title)
+            )
         else:
             painter.drawPixmap(
                 0,
                 0,
                 cover_pixmap(
-                    self._pixmap, self.width(), self.height(), self.profile, radius=scaled(16)
+                    self._pixmap, self.width(), self.height(), self.profile, radius=scaled(10)
                 ),
             )
         _paint_scrim(painter, path, self.height())
@@ -757,12 +750,15 @@ class RecentTile(QFrame):
             if self.hasFocus() or self.property("running")
             else (QColor(150, 180, 255, 90) if self._hover else QColor(150, 180, 255, 40))
         )
+        if self.shown_on_top:
+            edge = QColor(255, 255, 255, 230)
         painter.setPen(edge)
         painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), radius, radius)
 
     def enterEvent(self, event) -> None:  # noqa: N802 - Qt naming
         self._hover = True
         self._update_play()
+        self.pointed.emit(self.profile)
         self._shadow.setBlurRadius(scaled(30))
         self.update()
         super().enterEvent(event)

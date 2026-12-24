@@ -29,6 +29,9 @@ from nadare.core.backends import Status
 from nadare.gui import theme
 from nadare.gui.game_view import GameView
 
+# These tests restyle the whole app: end earlier tests' windows first (#1024).
+pytestmark = pytest.mark.usefixtures("restyle_safe")
+
 #: Everything that may be drawn inside the hero's copy column. Hidden widgets take no place.
 ACTION_WIDGETS = (
     "primary",
@@ -36,7 +39,6 @@ ACTION_WIDGETS = (
     "predownload_btn",
     "predownload_ready_label",
     "logs",
-    "report",
     "remember",
     "sandbox",
     "notice_label",
@@ -145,8 +147,10 @@ def _height_problem(page: GameView, *, bloat: bool = False) -> str | None:
     needed = hero.heightForWidth(hero.width())
     if hero.height() < needed:
         return f"hero is {hero.height()}px, its layout needs {needed}px"
-    if bloat and hero.height() > needed + 2:
-        return f"hero is {hero.height()}px, its layout only needs {needed}px"
+    # The hero fills the first screen, or grows to what its layout needs, and no further.
+    allowed = max(needed, page.height() - page._peek)
+    if bloat and hero.height() > allowed + 2:
+        return f"hero is {hero.height()}px, only {allowed}px is called for"
     return None
 
 
@@ -252,10 +256,12 @@ def test_wuwa_secondary_actions_share_one_line(qapp, app_text):
                     "update_available": update, "predownload_version": "4.0.0",
                 }))
                 _settle(qapp)
-                assert page.primary.text() == ("UPDATE" if update else "LAUNCH")
+                assert page.primary.text() == ("UPDATE" if update else "PLAY")
                 assert page.update_btn in page.more_menu.actions()
-                assert page.primary.y() < page.predownload_btn.y() < page.logs.y()
-                assert page.logs.y() == page.report.y() < page.sandbox.y()
+                assert page.predownload_btn.y() < page.primary.y() == page.logs.y()
+                assert page.logs.y() < page.sandbox.y()
+                if width == 1280:  # beside the cover on a 640px page the row may wrap
+                    assert page.logs.y() == page.more_button.y()
                 assert not _layout_problems(page)
     finally:
         _close(page, qapp)
@@ -278,8 +284,8 @@ def test_wuwa_controls_fit_minimum_window(tmp_path, monkeypatch, qapp, app_text)
         window._on_result("wuwa", "status", Status("installed", "3.8.0"))
         _settle(qapp)
         page = window.game
-        assert page.logs.isVisible() and page.report.isVisible()
-        assert page.logs.y() == page.report.y()
+        assert page.logs.isVisible() and page.more_button.isVisible()
+        assert page.logs.y() == page.more_button.y()
         assert not _layout_problems(page)
     finally:
         window.close()

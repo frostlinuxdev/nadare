@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import socket
 import time
-import urllib.request
 from collections.abc import Callable
 from typing import Literal
 from urllib.parse import urlsplit
+
+from .download import proxy_url
 
 #: Seconds between reachability checks while downloads are active (#1949).
 CHECK_INTERVAL_S = 5.0
@@ -31,7 +32,7 @@ def probe_host(host: str, port: int = 443, timeout: float = PROBE_TIMEOUT_S) -> 
     """Cheap TCP reachability check against an active download host (#1949)."""
     if not host:
         return False
-    address = _proxy_for(host) or (host, port)
+    address = _proxy_for(host, port) or (host, port)
     try:
         with socket.create_connection(address, timeout=timeout):
             return True
@@ -39,22 +40,23 @@ def probe_host(host: str, port: int = 443, timeout: float = PROBE_TIMEOUT_S) -> 
         return False
 
 
-def _proxy_for(host: str) -> tuple[str, int] | None:
-    """The HTTPS proxy downloads to ``host`` go through, if any.
+def _proxy_for(host: str, port: int) -> tuple[str, int] | None:
+    """The proxy downloads from ``host``/``port`` go through, if any.
 
     Behind a proxy the download host is often not reachable directly, so probing it would
     pause every download and never resume; the proxy is what has to be reachable (#1949).
+    Which proxy that is, is the download code's rule: probing one it does not use would pause
+    downloads that work.
     """
+    url = proxy_url("http" if port == 80 else "https", host)
+    if not url:
+        return None
     try:
-        proxies = urllib.request.getproxies()
-        url = proxies.get("https") or proxies.get("all")
-        if not url or urllib.request.proxy_bypass(host):
-            return None
         parts = urlsplit(url if "://" in url else "http://" + url)
         if not parts.hostname:
             return None
         return parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
-    except (OSError, ValueError):
+    except ValueError:
         return None
 
 

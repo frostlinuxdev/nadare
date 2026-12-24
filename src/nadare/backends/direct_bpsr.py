@@ -13,7 +13,6 @@ from pathlib import Path
 
 from ..core import atomicfile, directdl, lastdiff
 from ..core.backends import BackendError
-from ..core.diskspace import free_needed, human_size
 from ..core.sources import bpsrglobal, fetch_cancel
 from .direct import DirectBackend, game_subdir, log, publish_game_exports
 from .direct_patches import ObjectPatchMixin
@@ -46,12 +45,7 @@ class BpsrBackend(ObjectPatchMixin, DirectBackend):
     install_space_hint = PEAK_BYTES
     plan_factory = staticmethod(bpsrglobal.resolve)
     page_notice = (
-        "Global (A Plus) build, downloaded straight from the publisher's servers. "
-        f"It is about {human_size(DOWNLOAD_BYTES)} to download and "
-        f"{human_size(INSTALLED_BYTES)} installed; keep about "
-        f"{human_size(free_needed(PEAK_BYTES))} free while unpacking. The game ships "
-        "Anti-Cheat Expert (ACE) and may not run under Wine/Proton. Blue Protocol: Star "
-        "Resonance is also on Steam (app 3681810), which is the easier route if you use Steam.",
+        "The game's anti-cheat may stop it from running on Linux.",
         "https://store.steampowered.com/app/3681810/",
         "Steam page",
     )

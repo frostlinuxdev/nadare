@@ -68,7 +68,7 @@ def test_there_is_only_one_update_button_with_an_update(page):
 
 def test_without_an_update_the_menu_button_updates(page):
     page.set_status(_installed(False))
-    assert page.primary.text() == "LAUNCH"
+    assert page.primary.text() == "PLAY"
     assert page.update_btn.text() == "Update"
     page.update_btn.trigger()
     assert page.emitted == ["update"]

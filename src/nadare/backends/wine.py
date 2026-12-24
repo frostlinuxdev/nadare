@@ -86,7 +86,7 @@ _SIGNAL_TERM = 15
 
 
 # --------------------------------------------------------------------------
-# shared helpers (imported by steam.py / script.py)
+# shared helpers (imported by steam.py)
 # --------------------------------------------------------------------------
 def profile_setting(profile: dict[str, Any], key: str, default: Any = None) -> Any:
     """Read a profile key from the top level or from its ``extra`` mapping."""
@@ -378,9 +378,6 @@ class ProcessQuery:
     names: tuple[str, ...] = ()
     match: str = ""
     args: tuple[str, ...] = ()
-    #: When set, an :attr:`args` hit only counts if ``argv[0]``'s basename is one of these
-    #: (an editor that has the script open must not read as the script running).
-    arg_runners: tuple[str, ...] = ()
     #: Require the executable name as well as prefix ownership (launcher games).
     require_name: bool = False
     #: With :attr:`require_name`: executables that are never the game, not even through
@@ -398,10 +395,6 @@ class ProcessQuery:
     #: file, so another program with the same file name is never stopped.
     exe_path: str = ""
     _extra: tuple[str, ...] = field(default=(), repr=False)
-
-
-#: Backwards-compatible alias.
-ProcessPatterns = ProcessQuery
 
 
 def cmdline_argv(entry: Path) -> list[str] | None:
@@ -574,12 +567,7 @@ def _query_matches(
         else:
             belongs = os.path.basename(argv[0]).lower() in names
     if not belongs and wanted_args:
-        if query.arg_runners:
-            runner = os.path.basename(argv[0]).lower() if argv else ""
-            if runner in {name.lower() for name in query.arg_runners}:
-                belongs = any(arg in argv[1:] for arg in wanted_args)
-        else:
-            belongs = any(arg in argv for arg in wanted_args)
+        belongs = any(arg in argv for arg in wanted_args)
     if not belongs and extra:
         belongs = extra in " ".join(argv)
     return belongs
@@ -991,7 +979,6 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         raw = (
             profile_setting(self.ctx.profile, "exe_name")
             or profile_setting(self.ctx.profile, "launch_exe")
-            or profile_setting(self.ctx.profile, "script")
         )
         if not raw:
             raise BackendError(
@@ -1124,6 +1111,23 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             exe_path=str(target) if target is not None else "",
         )
 
+    @staticmethod
+    def _make_prefix_folder(prefix: Path) -> None:
+        """Create a new prefix's folder, so the Sandbox can open it.
+
+        The Sandbox binds only folders that exist. Plain Wine would create a new prefix inside
+        the Sandbox's private home, and everything in it would be gone when the game ends.
+        Like Wine, this makes the prefix folder only, never its parents: a missing parent is
+        usually a drive that is not connected.
+        """
+        try:
+            prefix.mkdir(exist_ok=True)
+        except OSError as exc:
+            raise BackendError(
+                f"cannot create the Wine prefix {prefix}: {exc.strerror or exc}. "
+                f"Check that {prefix.parent} exists and can be written."
+            ) from exc
+
     def _prefix_command(
         self, args: list[str], *, sandboxed: bool = False
     ) -> tuple[list[str], dict[str, str]]:
@@ -1140,6 +1144,7 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         env = process.build_env(
             {"pass_env": profile_setting(self.ctx.profile, "pass_env")},
             extra={"WINEPREFIX": str(prefix)},
+            sandboxed=sandboxed,
         )
         runner = self._runner()
         if runner:
@@ -1168,6 +1173,8 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
                 cancel=self.ctx.cancel,
             )
         else:
+            if sandboxed:
+                self._make_prefix_folder(prefix)
             resolved_wine = self._wine_binary()
             argv = [
                 str(resolved_wine) if resolved_wine is not None else str(first_wine()),
@@ -1263,7 +1270,6 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
             configured = (
                 profile_setting(self.ctx.profile, "exe_name")
                 or profile_setting(self.ctx.profile, "launch_exe")
-                or profile_setting(self.ctx.profile, "script")
             )
             if isinstance(configured, str) and configured.strip():
                 candidate = Path(os.path.expanduser(configured.strip()))
@@ -1288,7 +1294,6 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
         configured = (
             profile_setting(self.ctx.profile, "exe_name")
             or profile_setting(self.ctx.profile, "launch_exe")
-            or profile_setting(self.ctx.profile, "script")
         )
         problem = self._storage_problem()
         if problem is not None:
@@ -1408,6 +1413,9 @@ class WineBackend(GamePidsMixin, SandboxMixin, PrefixToolsMixin, GameBackend):
                     env,
                     on_line=lambda line: self.info(mask(line)),
                     cancel=self.ctx.cancel,
+                    # Like a Windows shortcut: many games look for their files from here, and
+                    # Wine and Proton both pass on the folder they were started in.
+                    cwd=target.parent,
                     **launch_options(self.ctx.profile),
                 )
             finally:

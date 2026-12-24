@@ -418,6 +418,7 @@ def test_the_settings_picker_asks_for_the_deck_runner_when_deck_mode_applies(mon
             return 0
 
         def setCurrentIndex(self, _i): ...
+        def lineEdit(self): ...  # noqa: N802
 
     fake = types.SimpleNamespace(
         runner=_Combo(), _config=types.SimpleNamespace(data={}), _backend_kind=azurpromilia.KIND

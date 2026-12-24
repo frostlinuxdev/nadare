@@ -185,7 +185,8 @@ def patcher_config(install_dir: Path) -> Path:
 def launcher_version(install_dir: Path, config: Path | None = None) -> str | None:
     """The ``ResVersion`` the launcher recorded, or ``None`` when absent or unreadable."""
     try:
-        root = ET.fromstring((config or patcher_config(install_dir)).read_bytes())
+        path = config or patcher_config(install_dir)
+        root = ET.fromstring(atomicfile.read_regular_bytes(path, max_bytes=1024 * 1024))
     except (OSError, ET.ParseError):
         return None
     node = root.find("ResVersion")

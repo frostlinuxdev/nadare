@@ -80,8 +80,9 @@ def test_externally_sourced_labels_are_plain_text(qapp):
     card = GameCard("p", "<b>Title</b>", "wine", None, None)
     row = GameRow("p", "<b>Row</b>")
     try:
-        for label in (dialog.notice_label, card.title_label, row.title_label):
+        for label in (dialog.notice_label, card.title_label):
             assert label.textFormat() == Qt.TextFormat.PlainText
+        assert "<b>" not in row.toolTip() and "&lt;b&gt;Row" in row.toolTip()
     finally:
         dialog.deleteLater()
         card.deleteLater()

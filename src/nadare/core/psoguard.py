@@ -13,6 +13,8 @@ again. Nadare cannot change how the game saves, so it keeps a copy:
 * when the cache shrank below half of that copy while the GPU, device and driver identity stayed
   the same, the save was cut short: the copy goes back. A new driver or GPU changes the identity,
   and then a smaller fresh cache is right;
+* when that happens again and again, the game does not accept the copy any more (an update of the
+  game can do that): after :data:`MAX_RETURNS` returns in a row the game's own file is kept;
 * when the cache is missing at Play and a copy exists, the copy goes back.
 
 Copies are written to a temporary file, synced and renamed, so either the whole copy is there or
@@ -24,11 +26,12 @@ from __future__ import annotations
 import logging
 import os
 import struct
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import diskspace
+from . import atomicfile, diskspace
 
 log = logging.getLogger("nadare.psoguard")
 
@@ -36,6 +39,10 @@ log = logging.getLogger("nadare.psoguard")
 MIN_KEPT_BYTES = 16 * 1024 * 1024
 #: A cache that shrank below this share of the kept copy was cut short (same identity).
 SHRINK_RATIO = 0.5
+#: How often in a row the copy goes back before the game's smaller file is taken as right.
+MAX_RETURNS = 2
+#: Counts the returns in a row, beside the kept copy (``relink.CACHE_FILES`` moves it along).
+RETURNS_SUFFIX = ".returned"
 
 _UNITY_HEADER = 32
 _VULKAN_HEADER = struct.Struct("<4I16s")  # headerSize, headerVersion, vendorID, deviceID, UUID
@@ -104,9 +111,13 @@ def stamp(path: Path) -> Stamp | None:
 def _copy_into(source: Path, destination: Path) -> None:
     """Copy ``source`` over ``destination`` whole or not at all (temp file, fsync, rename)."""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temp = destination.with_name(f".{destination.name}.nadare-{os.getpid()}.tmp")
+    # A game can write in its prefix: a name it could guess might be a link it made (#2723).
+    fd, name = tempfile.mkstemp(
+        prefix=f".{destination.name}.nadare-", suffix=".tmp", dir=destination.parent
+    )
+    temp = Path(name)
     try:
-        with open(source, "rb") as reader, open(temp, "wb") as writer:
+        with os.fdopen(fd, "wb") as writer, open(source, "rb") as reader:
             while True:
                 chunk = reader.read(4 * 1024 * 1024)
                 if not chunk:
@@ -150,12 +161,17 @@ class Guard:
         say: Callable[[str], None],
         *,
         home: Path | None = None,
+        prefix: Path | None = None,
     ) -> None:
         """``home``: a missing cache is put back only when this folder exists (the prefix's
-        Wine user folder): never into a prefix Proton has not set up yet."""
+        Wine user folder): never into a prefix Proton has not set up yet.
+
+        ``prefix``: nothing is put back through a linked folder below it."""
         self.cache = cache
         self.home = home
+        self.prefix = prefix
         self.kept = backup_dir / cache.name
+        self._returns = backup_dir / f"{cache.name}{RETURNS_SUFFIX}"
         self._say = say
         self._before: Stamp | None = None
 
@@ -169,13 +185,25 @@ class Guard:
             if entry.name.startswith(prefix) and entry.name.endswith(".tmp"):
                 entry.unlink(missing_ok=True)
 
+    def _put_back(self) -> None:
+        if self.prefix is not None:
+            atomicfile.refuse_links(self.cache, self.prefix)
+        _copy_into(self.kept, self.cache)
+
+    def _returned(self) -> int:
+        """How often in a row the copy went back after a session."""
+        try:
+            return int(atomicfile.read_regular_text(self._returns, max_bytes=16))
+        except (OSError, ValueError):
+            return 0
+
     def before(self) -> None:
         try:
             self._sweep_temps()
             kept = stamp(self.kept)
             ready = self.home is None or (self.home.is_dir() and not self.home.is_symlink())
             if kept is not None and ready and not os.path.lexists(self.cache):
-                _copy_into(self.kept, self.cache)
+                self._put_back()
                 self._say(
                     "shader cache: put the last good copy back "
                     f"({diskspace.human_size(kept.size)}), so the game skips its long warm-up"
@@ -187,11 +215,16 @@ class Guard:
     def after(self) -> None:
         try:
             now = stamp(self.cache)
-            if now is None or now == self._before:
-                return  # nothing written, or a link or folder where the file should be
+            if now is None:
+                return  # a link or folder where the file should be
+            if now == self._before:
+                self._returns.unlink(missing_ok=True)  # the game left the copy as it was
+                return
             kept = stamp(self.kept)
-            if kept is not None and _cut_short(now, kept):
-                _copy_into(self.kept, self.cache)
+            returned = self._returned()
+            if kept is not None and _cut_short(now, kept) and returned < MAX_RETURNS:
+                self._put_back()
+                atomicfile.write(self._returns, str(returned + 1))
                 self._say(
                     f"shader cache: the game's save was cut short "
                     f"({diskspace.human_size(now.size)}, was {diskspace.human_size(kept.size)}); "
@@ -203,6 +236,7 @@ class Guard:
             if os.path.islink(self.kept):
                 self.kept.unlink()
             _copy_into(self.cache, self.kept)
+            self._returns.unlink(missing_ok=True)
         except OSError:
             log.warning("shader cache check after Play failed", exc_info=True)
 

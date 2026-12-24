@@ -38,7 +38,7 @@ class QrMixin:
             pixmap = pixmap.scaledToWidth(size, mode)
         self.qr_frame.link.hide()
         self.qr_label.show()
-        self.qr_label.setPixmap(pixmap)
+        self.qr_frame.show_code(pixmap)
         self.qr_hint.setText(self._QR_HINTS["scan"])
         self.qr_frame.show()
         self.qr_frame.raise_()

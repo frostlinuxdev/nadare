@@ -19,7 +19,9 @@ The launch command used to be built in three places (the WineGame backends, CZN,
 
 from __future__ import annotations
 
+import os
 import subprocess
+from collections import ChainMap
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -132,7 +134,7 @@ def proton_argv(
             # umu stops with FileExistsError on these: name them before it does (#2364).
             emit(Event("step", umu.prefix_hint(kept)))
         # Locales the runtime would compile on every launch, kept once (~2 s a Play).
-        env.update(pvlocales.prepare(env, paths.cache_dir() / "sandbox-cache"))
+        env.update(pvlocales.prepare(env, paths.cache_dir()))
         flatpakgl.apply_pressure_vessel_arch(env)
         return umu.run_argv(umu_run, args)
     # Only inside the Flatpak (its Sandbox, or umu unavailable there): run the Proton tree
@@ -194,8 +196,9 @@ def play_speedups(
     if proton:
         # DW-Proton's FSR4 upgrade downloads a manifest on every launch; useless before RDNA4.
         env.update(fsr4.upgrade_env(env))
-    # No gamepad: skip winebus's SDL scan (~2 s a Play on some kernels).
-    note = winebus.prepare(prefix, env)
+    # Steam Input hints can be filtered out of the child environment when a wrapper
+    # drops the Steam launch ID. Consult them here without forwarding them to Wine.
+    note = winebus.prepare(prefix, ChainMap(env, os.environ))
     if note:
         info(note)
 

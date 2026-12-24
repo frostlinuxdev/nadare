@@ -108,7 +108,7 @@ def launch(view, game, code=5, seconds=3, runner="Old-Proton", stop=False):
             },
         )
     )
-    view._last_step_at = time.time() - seconds
+    view._last_step_at = time.monotonic() - seconds
     if stop:
         view._busy_op = "stop"
     view.finish("launch", code)
@@ -194,7 +194,7 @@ def test_wine_crash_box_still_carries_the_runner_notice(view):
         }))
         view.append_event(Event("log", crash))
         view.append_event(Event("log", module))
-        view._last_step_at = time.time() - 3
+        view._last_step_at = time.monotonic() - 3
         view.finish("launch", 5)
     first, second = view.shown
     assert "game.exe (Wine)" in first[1] and "may be broken" not in first[1]

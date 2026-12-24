@@ -14,7 +14,6 @@ ROOT = "https://htkrydpatch1.wmupd.com/clientRes/OBPC_2_5"
 #: The patcher serves the same config and patches from its second host (#1972).
 MIRROR = "https://htkrydpatch2.wmupd.com/clientRes/OBPC_2_5"
 CONFIG_PATH = "/Version/Windows/config.xml"
-CONFIG_URL = ROOT + CONFIG_PATH
 EXE = "Client/WindowsNoEditor/Hotta/Binaries/Win64/QRSL.exe"
 #: The key the patcher seals its containers with, the same for every ToF install.
 APP_ID = "1000129"

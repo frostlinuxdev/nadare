@@ -28,8 +28,8 @@ Example (`~/.config/nadare/config.json`, one game under `profiles`):
 | `sandbox_bind` | A list of absolute paths the game may read and write. Checked at each launch; see `SECURE-MODE.md` | Sandboxed games |
 | `sandbox_symlinks` | A list of links made inside the Sandbox, each `{"link": "/abs/path", "target": "/abs/path"}`; see `SECURE-MODE.md` | Sandboxed games (not in the Flatpak) |
 | `sandbox_tmpfs` | A list of absolute paths given to the game as empty private folders in memory; see `SECURE-MODE.md` | Sandboxed games (not in the Flatpak) |
-| `exe_name` | The game or launcher executable inside the game folder; shown in Settings for Wine and Script games only | all but Wine and Script |
-| `process_match` | Text used to find the running game; shown in Settings for Script games only, config-only for every other kind | all but Script |
+| `exe_name` | The game or launcher executable inside the game folder; set by the catalog | all |
+| `process_match` | Text used to find the running game | all |
 | `stop_grace_seconds` | How long Stop asks the game to close before it is forced (default 8; `0` skips the request). Only for the games Nadare launches itself (launcher-based and direct); CZN stops at once | launcher-based and direct games |
 
 Download workers is now in Settings (1–32). It caps the plan’s automatic worker count.

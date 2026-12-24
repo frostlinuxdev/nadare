@@ -7,6 +7,7 @@ Split out of :mod:`nadare.gui.settings`; the code is unchanged.
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from pathlib import Path
@@ -30,12 +31,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ...core import graphicsapi, launchargs
+from ...core import gamerunner, graphicsapi, launchargs
 from ...core import runners as runners_core
 from ...core.backends import BackendContext, GameBackend, Option, config_only
 from ...core.backends import get as backend_get
 from ...core.config import as_bool, bounded_int, profile_value
+from ..controls import ToggleSwitch, WrapBox
 from ..i18n import tr
+from ..library_cards import FlowLayout
 from .search import SettingsSearchForm
 from .shared import (
     _fill_monitor_combo,
@@ -154,6 +157,11 @@ class MultiChoiceEditor(QWidget):
             self._boxes[0][1].setFocus()
 
 
+#: A list keeps this width at least; by itself it never gets narrower than its longest entry,
+#: which beside the longest option name made the page wider than the smallest window.
+OPTION_LIST_MIN = 220
+
+
 class OptionsMixin:
     """Mixin for :class:`SettingsPage`; see the module text."""
 
@@ -180,10 +188,9 @@ class OptionsMixin:
         form.setContentsMargins(0, 0, 0, 0)
         form.setHorizontalSpacing(20)
         form.setVerticalSpacing(14)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
         self._options_host_layout.addLayout(form)
         self._options_form = form
         self._search_add_options_form(form)
@@ -270,10 +277,9 @@ class OptionsMixin:
             uses_prefix = False
         if not uses_prefix:
             return
-        buttons = QWidget()
-        layout = QHBoxLayout(buttons)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        buttons = WrapBox()
+        # Wraps: on one line the four buttons are wider than the page's column.
+        layout = FlowLayout(buttons, spacing=8)
         # The button text is written literally so the catalogue extractor can check it;
         # each name is the backend's allow-list key (core/prefixtools.PREFIX_TOOLS).
         for name, text in (
@@ -288,7 +294,6 @@ class OptionsMixin:
             button.clicked.connect(lambda _checked=False, tool=name: self._run_prefix_tool(tool))
             layout.addWidget(button)
             self._prefix_tool_buttons[name] = button
-        layout.addStretch(1)
         form.addRow(QLabel(tr("Prefix tools")), buttons)
         self._option_rows.append((True, form.rowCount() - 1))
         for button in self._prefix_tool_buttons.values():
@@ -388,16 +393,18 @@ class OptionsMixin:
             editor.setRange(*INT_RANGES.get(option.key, DEFAULT_INT_RANGE))
             return editor, editor
         if kind == "bool":
-            editor = QCheckBox()
+            editor = ToggleSwitch()
             return editor, editor
         if kind == "choice":
             editor = QComboBox()
             for label, value in option.choices or ():
                 editor.addItem(label, value)
+            editor.setMinimumWidth(OPTION_LIST_MIN)
             return editor, editor
         if kind == "monitor":
             editor = QComboBox()
             _fill_monitor_combo(editor)
+            editor.setMinimumWidth(OPTION_LIST_MIN)
             return editor, editor
         if kind == "multichoice":
             editor = MultiChoiceEditor(option.choices)
@@ -501,7 +508,11 @@ class OptionsMixin:
             self.runner.itemText(index),
             str(self.runner.itemData(index) or ""),
         )
-        if not kept and runner_text:
+        own = {}
+        if runner_text in runners_core.RUNNERS:  # a family id: the game's own build counts (#2609)
+            own = gamerunner.pin_args(self._runner_profile(), runner_text)
+        ready = bool(own) and runners_core.installed_pinned(runner_text, **own) is not None
+        if not kept and runner_text and not ready:
             try:
                 runners_core.resolve_runner(runner_text)
             except runners_core.RunnerError:
@@ -565,7 +576,7 @@ class OptionsMixin:
         if kind in ("path_dir", "path_file"):
             value = editor.text().strip()
             if value:
-                path = Path(value).expanduser()
+                path = Path(os.path.expanduser(value))
                 if kind == "path_dir" and not path.is_dir():
                     warnings.append(f"{option.label}: folder does not exist (kept anyway).")
                 elif kind == "path_file" and not path.is_file():

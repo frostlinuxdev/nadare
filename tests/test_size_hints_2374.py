@@ -128,8 +128,7 @@ def test_mongil_needs_the_space_the_whole_game_takes():
     cls = direct_games.MongilBackend
     assert cls.install_size_hint == 20 * GB
     assert cls.install_space_hint == 20 * GB
-    assert "downloads most of its data" in cls.page_summary
-    assert "20 GB" in cls.page_summary
+    assert "at its first start" in cls.page_notice[0]
 
 
 def test_mongil_install_check_keeps_20_gb_over_the_bootstrap(tmp_path, monkeypatch):

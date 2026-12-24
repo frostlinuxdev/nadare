@@ -26,6 +26,8 @@ log = logging.getLogger(__name__)
 
 TIMEOUT = 20.0
 SUFFIX = ".cred"
+#: A sealed login is a few KB of text; anything far larger is not one.
+MAX_BYTES = 1024 * 1024
 
 _run = subprocess.run
 
@@ -80,7 +82,7 @@ def _creds(verb: str, account: str, data: str) -> str | None:
             check=False,
             env=_host_env(),
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         log.info("systemd-creds %s unavailable: %s", verb, type(exc).__name__)
         return None
     if result.returncode != 0 or not result.stdout:
@@ -117,10 +119,10 @@ def seal(account: str, secret: str) -> bool:
 def unseal(account: str) -> str | None:
     """The secret sealed for ``account``, or None (nothing sealed, or it does not open here)."""
     try:
-        blob = path_for(account).read_text(encoding="utf-8")
+        blob = atomicfile.read_regular_text(path_for(account), max_bytes=MAX_BYTES, whole=True)
     except FileNotFoundError:
         return None
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:  # damaged counts as not there: sign in again
         log.info("cannot read the sealed copy: %s", type(exc).__name__)
         return None
     return _creds("decrypt", account, blob)

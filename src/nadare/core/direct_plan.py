@@ -151,6 +151,9 @@ class Archive:
     #: With ``unwrap[0] == "xdelta"``: the kept archive to patch and what each hop must
     #: produce (#2116). ``None`` for every other archive.
     chain: PatchChain | None = None
+    #: With ``unwrap == ("hdiff-delta",)``: what the patch writes, when its file list could be
+    #: read before the download (#2888). ``None``: only ``installed_size`` is known.
+    delta: DirDelta | None = None
     #: Where to keep this archive's file after it unpacked, so a later version can be patched
     #: from it: relative to the install dir, inside :data:`STATE_DIR` (#2116). ``""``: the
     #: archive is deleted after unpacking, as every other one is.
@@ -161,6 +164,19 @@ class Archive:
 #: (no delta Nadare can apply yet, e.g. Endfield #1936), so the plan's download total is
 #: what the update downloads (#1966).
 FULL_UPDATE_KEY = "update_is_full_download"
+
+
+@dataclass(frozen=True)
+class DirDelta:
+    """What a directory diff writes beside the old install (#2888).
+
+    Files that are the same in both versions and keep their path stay where they are, so they
+    need no room. ``moved`` names the installed files copied to another path; their sizes are
+    not in the patch.
+    """
+
+    new_size: int
+    moved: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -249,6 +265,19 @@ def plan_install_is_floor(plan: Plan) -> bool:
         _slices_planned_bytes(archive) is None and not archive.installed_size
         for archive in plan.archives
     )
+
+
+def delta_space(archive: Archive, root: Path) -> int:
+    """Free bytes a directory diff needs under ``root``, the patch file itself not counted."""
+    if archive.delta is None:
+        return int(archive.installed_size or 0)
+    need = archive.delta.new_size
+    for rel in archive.delta.moved:
+        try:
+            need += (root / rel).stat().st_size
+        except OSError:
+            continue  # applying the patch reports the missing file
+    return need
 
 
 def _archive_size(archive: Archive) -> int:

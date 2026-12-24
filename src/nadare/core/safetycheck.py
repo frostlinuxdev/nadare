@@ -15,13 +15,11 @@ from __future__ import annotations
 
 import fcntl
 import fnmatch
-import hashlib
 import json
 import logging
 import os
 import re
 import stat
-import tempfile
 import time
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
@@ -29,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import atomicfile, hosting, indexfetch, paths, releasesig
+from . import atomicfile, hosting, indexfetch, paths, signeddoc
 from .config import profile_value, valid_profile_name
 
 log = logging.getLogger(__name__)
@@ -62,8 +60,6 @@ ERROR = "error"
 
 _INDICATOR_ID_MAX = 100
 _INDICATOR_TITLE_MAX = 200
-_MAX_BODY = 65536
-_MAX_SIGNATURE = 16384
 
 
 @dataclass(frozen=True)
@@ -213,29 +209,11 @@ def _parse_rule(rule: Any) -> dict[str, Any] | None:
     return None
 
 
-def verified_indicators(envelope: Any) -> list[Indicator]:
-    """Indicators from a ``{"body", "signature"}`` pair signed by the release key; else raise."""
-    return _verified_list(envelope)[0]
-
-
 def _verified_list(envelope: Any) -> tuple[list[Indicator], int, str]:
     """Indicators, serial and the body's sha256 from a signed pair; else raise."""
-    if not isinstance(envelope, dict):
-        raise ValueError("missing signed body")
-    body, signature = envelope.get("body"), envelope.get("signature")
-    if not isinstance(body, str) or len(body.encode()) > _MAX_BODY:
-        raise ValueError("invalid body")
-    if not isinstance(signature, str) or len(signature) > _MAX_SIGNATURE:
-        raise ValueError("invalid signature")
-    raw = body.encode("utf-8")
-    # Verify the exact bytes before parsing or trusting any field.
-    with tempfile.TemporaryDirectory(prefix="nadare-safety-signature-") as folder:
-        target = Path(folder) / "iocs.json"
-        target.write_bytes(raw)
-        releasesig.verify_detached(target, signature)
-    doc = json.loads(body, object_pairs_hook=indexfetch.unique_fields)
+    doc, digest = signeddoc.open_envelope(envelope)
     indicators, _skipped, serial = _parse_document(doc)
-    return indicators, serial, hashlib.sha256(raw).hexdigest()
+    return indicators, serial, digest
 
 
 def _usable_age(age: float) -> bool:
@@ -781,16 +759,27 @@ def _store_path(path: str | os.PathLike[str] | None) -> Path:
     return Path(path) if path is not None else results_path()
 
 
-def _read_store(path: Path) -> dict:
+def _read_store(path: Path, *, to_change: bool = False) -> dict:
+    """Every profile's result. ``to_change``: the caller saves them back, so a damaged file is
+    renamed aside and a read error is raised instead of losing another game's warning."""
     try:
         raw = path.read_bytes()
-        if len(raw) > 512 * 1024:
-            return {}
-        data = json.loads(raw)
-    except (OSError, ValueError):
+        data = json.loads(raw) if len(raw) <= 512 * 1024 else None
+    except FileNotFoundError:
         return {}
+    except OSError:
+        if to_change:
+            raise
+        return {}
+    except ValueError:
+        data = None
     profiles = data.get("profiles") if isinstance(data, dict) else None
-    return profiles if isinstance(profiles, dict) else {}
+    if isinstance(profiles, dict):
+        return profiles
+    if to_change:
+        kept = atomicfile.keep_aside(path)
+        log.warning("the saved safety results are damaged; kept as %s", kept.name)
+    return {}
 
 
 def _record(result: SafetyResult, *, dismissed: bool = False) -> dict:
@@ -850,7 +839,7 @@ def save_result(profile: str, result: SafetyResult, *, path=None) -> None:
     # back a snapshot taken before the other's result (atomic replace alone does not
     # serialize the read-modify-write).
     with _list_lock(target):
-        profiles = _read_store(target)
+        profiles = _read_store(target, to_change=True)
         previous = _result_from(profiles.get(profile))
         if previous and (
             result.truncated or result.level in (INCOMPLETE, NO_LIST, ERROR, CANCELLED)
@@ -885,7 +874,7 @@ def dismiss(profile: str, *, path=None) -> None:
     """Keep the newest result but stop showing its banner."""
     target = _store_path(path)
     with _list_lock(target):
-        profiles = _read_store(target)
+        profiles = _read_store(target, to_change=True)
         record = profiles.get(profile)
         if not isinstance(record, dict):
             return
@@ -949,5 +938,4 @@ __all__ = [
     "results_path",
     "save_result",
     "system_check_line",
-    "verified_indicators",
 ]

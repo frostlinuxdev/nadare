@@ -262,7 +262,9 @@ def test_czn_verify_points_at_the_settings_button_when_the_prefix_is_broken(tmp_
 
 
 def test_arknights_verify_points_at_the_settings_button_when_the_prefix_is_broken(tmp_path):
-    backend = _arknights(tmp_path)
+    backend = _arknights(tmp_path, install_dir=str(tmp_path / "game"))
+    backend.install_dir().mkdir(parents=True)
+    (backend.install_dir() / "Arknights.exe").write_text("game")
 
     report = backend.verify()
 

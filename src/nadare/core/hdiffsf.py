@@ -21,6 +21,7 @@ must end exactly where the head says, with no byte left over.
 from __future__ import annotations
 
 import bisect
+import contextlib
 import hashlib
 import io
 import os
@@ -31,10 +32,19 @@ from pathlib import Path
 from typing import BinaryIO
 
 from . import hpatch, krdiff
+from .direct_plan import DirDelta
 from .events import Cancel
 from .krdiff import FileEntry, read_dir_head
 
-__all__ = ["HDiffError", "Header", "apply_dir", "extract", "read_dir_head", "read_header"]
+__all__ = [
+    "HDiffError",
+    "Header",
+    "apply_dir",
+    "dir_delta",
+    "extract",
+    "read_dir_head",
+    "read_header",
+]
 
 BLOCK = 1024 * 1024
 #: HDiffPatch's own limit on a step buffer beyond the new data's size.
@@ -433,10 +443,27 @@ class _DirOutput:
 
 
 def old_files(patch: str | os.PathLike[str]) -> tuple[str, ...]:
-    """The installed files a directory diff builds its new files from."""
+    """The installed files a directory diff needs: those it builds new files from, and those
+    that are the same in both versions."""
+    head = _dir_head(patch)
+    same = (old_rel for _, old_rel in head.same_file_pairs)
+    return tuple(dict.fromkeys((*head.old_ref_paths, *same)))
+
+
+def dir_delta(patch: str | os.PathLike[str] | bytes) -> DirDelta:
+    """What a directory diff writes; ``bytes`` may be only the start of the patch (#2888)."""
+    head = _dir_head(patch)
+    return DirDelta(
+        new_size=head.new_size,
+        moved=tuple(old_rel for new_rel, old_rel in head.same_file_pairs if new_rel != old_rel),
+    )
+
+
+def _dir_head(patch: str | os.PathLike[str] | bytes) -> krdiff.DirHead:
     try:
-        with hpatch._open_plain(Path(patch)) as f:
-            return read_dir_head(f, allow_old=True, vanilla=True).old_ref_paths
+        source = io.BytesIO(patch) if isinstance(patch, bytes) else hpatch._open_plain(Path(patch))
+        with source as f:
+            return read_dir_head(f, allow_old=True, vanilla=True)
     except (krdiff.KrDiffError, hpatch.HPatchError) as exc:
         raise HDiffError(str(exc)) from exc
 
@@ -448,12 +475,17 @@ def apply_dir(
     *,
     cancel: Cancel | None = None,
     progress: Callable[[int, int], None] | None = None,
+    in_place: bool = False,
 ) -> list[str]:
     """Apply a vanilla HDiffPatch directory diff (``HDIFF19`` + ``HDIFFSF20``/``HDIFF13``).
 
     Reads old files from ``old_root`` (never modifying it) and writes the new tree into the
     empty folder ``out_root``. Returns the relative paths of every file written (both patched
     and copied via ``sameFilePairs``).
+
+    ``in_place``: ``out_root`` is going to be merged over ``old_root``, so a file that is the
+    same in both versions and keeps its path is checked but not copied (#2888). It is still in
+    the returned list, because it belongs to the new version.
     """
     if not isinstance(patch, (str, os.PathLike)):
         raise TypeError("patch must be a path")
@@ -468,7 +500,7 @@ def apply_dir(
     except (krdiff.KrDiffError, hpatch.HPatchError) as exc:
         raise HDiffError(str(exc)) from exc
 
-    total_bytes = head.new_size + head.same_file_size
+    total_bytes = head.new_size + head.same_file_size  # a file left in place counts as read
     old_stream: _ConcatReader | None = None
     out_sink: _DirOutput | None = None
     try:
@@ -486,25 +518,35 @@ def apply_dir(
         for new_rel, old_rel in head.same_file_pairs:
             if cancel is not None:
                 cancel.raise_if_cancelled()
-            target = out_dir / new_rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with hpatch._open_plain(old_dir / old_rel) as src:
-                fd = os.open(
-                    target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644
-                )
-                with os.fdopen(fd, "wb") as dst:
-                    while True:
-                        if cancel is not None:
-                            cancel.raise_if_cancelled()
-                        chunk = src.read(BLOCK)
-                        if not chunk:
-                            break
+            stays = in_place and new_rel == old_rel
+            with hpatch._open_plain(old_dir / old_rel) as src, contextlib.ExitStack() as opened:
+                dst: BinaryIO | None = None
+                if stays and copy_hasher is None:
+                    # Nothing to compare the contents with: the size is all there is to check.
+                    copied += os.fstat(src.fileno()).st_size
+                    if progress is not None:
+                        progress(copied, total_bytes)
+                    continue
+                if not stays:
+                    target = out_dir / new_rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    fd = os.open(
+                        target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644
+                    )
+                    dst = opened.enter_context(os.fdopen(fd, "wb"))
+                while True:
+                    if cancel is not None:
+                        cancel.raise_if_cancelled()
+                    chunk = src.read(BLOCK)
+                    if not chunk:
+                        break
+                    if dst is not None:
                         dst.write(chunk)
-                        if copy_hasher is not None:
-                            copy_hasher.update(chunk)
-                        copied += len(chunk)
-                        if progress is not None:
-                            progress(copied, total_bytes)
+                    if copy_hasher is not None:
+                        copy_hasher.update(chunk)
+                    copied += len(chunk)
+                    if progress is not None:
+                        progress(copied, total_bytes)
         if copied != head.same_file_size:
             raise HDiffError("the copied old files do not match the patch's declared size")
         if copy_hasher is not None and copy_hasher.digest() != head.checksum_copy_file:

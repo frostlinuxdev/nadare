@@ -48,6 +48,7 @@ def make_window(qtbot, tmp_path, monkeypatch):
             return result.pop(0) if isinstance(result, list) else result
 
         monkeypatch.setattr(flatpakgl, "install_missing", install)
+        monkeypatch.setattr(flatpakgl, "can_restart", lambda: True)
         monkeypatch.setattr(
             flatpakgl,
             "restart_nadare",

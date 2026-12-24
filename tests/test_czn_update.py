@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import json
 
 import pytest
 from test_directdl_prune import server  # noqa: F401 - fixture reuse
@@ -238,3 +239,100 @@ def test_probe_budget_is_never_exceeded(monkeypatch) -> None:
     monkeypatch.setattr(czn_update, "_head_ok", lambda url: calls.append(url) or True)
     czn_update.latest_version(0, max_probes=12)
     assert len(calls) <= 12
+
+
+# ---------------------------------------------------------------------------
+# a check that got no answer is not "no newer version"
+# ---------------------------------------------------------------------------
+class _Reply:
+    def __init__(self, status: int) -> None:
+        self.status_code = status
+
+
+def _probe_answers(monkeypatch, answer) -> list[int]:
+    """Let ``answer(version, attempt)`` give an HTTP status or raise; return the versions asked."""
+    asked: list[int] = []
+
+    class Session:
+        def get(self, url, **_kw):
+            version = int(url.rsplit("_", 1)[1].removesuffix(".json"))
+            asked.append(version)
+            return _Reply(answer(version, asked.count(version)))
+
+    monkeypatch.setattr(czn_update, "_SESS", object())
+    monkeypatch.setattr(czn_update, "_probe_session", lambda: Session())
+    monkeypatch.setattr(czn_update, "indexed_version", lambda: None)
+    return asked
+
+
+def _raise_dropped() -> int:
+    raise ConnectionError("dropped")
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_a_refused_probe_is_not_up_to_date(monkeypatch, status) -> None:
+    _probe_answers(monkeypatch, lambda v, _n: 200 if v == 10 else status)
+    with pytest.raises(OSError, match="did not answer"):
+        czn_update.resolve_latest(10)
+
+
+def test_a_dropped_connection_is_not_up_to_date(monkeypatch) -> None:
+    _probe_answers(monkeypatch, lambda v, _n: 200 if v == 10 else _raise_dropped())
+    with pytest.raises(OSError, match="did not answer"):
+        czn_update.resolve_latest(10)
+
+
+@pytest.mark.parametrize("status", [403, 404, 410])
+def test_versions_that_do_not_exist_still_mean_up_to_date(monkeypatch, status) -> None:
+    _probe_answers(monkeypatch, lambda v, _n: 200 if v == 10 else status)
+    assert czn_update.resolve_latest(10) == (10, "probe")
+
+
+def test_one_lost_answer_is_asked_again(monkeypatch) -> None:
+    def answer(version: int, attempt: int) -> int:
+        if version == 11:
+            return _raise_dropped() if attempt == 1 else 200
+        return 200 if version == 10 else 404
+
+    _probe_answers(monkeypatch, answer)
+    assert czn_update.resolve_latest(10) == (11, "probe")
+
+
+def test_a_newer_version_found_counts_although_another_probe_failed(monkeypatch) -> None:
+    def answer(version: int, attempt: int) -> int:
+        if version == 11:
+            return 503
+        return 200 if version in (10, 12) else 404
+
+    _probe_answers(monkeypatch, answer)
+    assert czn_update.resolve_latest(10) == (12, "probe")
+
+
+def test_an_index_version_whose_probe_fails_falls_back_to_the_walk(monkeypatch) -> None:
+    _probe_answers(
+        monkeypatch, lambda v, _n: 503 if v == 13 else (200 if v in (10, 11) else 404)
+    )
+    monkeypatch.setattr(czn_update, "indexed_version", lambda: 13)
+    with pytest.raises(OSError, match="did not answer"):
+        czn_update.resolve_latest(10)
+
+
+@pytest.mark.parametrize("damaged", ["", '{"local_version": 5', "[]", "null", "\xff\xfe"])
+def test_a_damaged_version_file_is_replaced(tmp_path, monkeypatch, damaged):
+    """Every update and repair ended in "could not update" while the old text could not be read."""
+    marker = tmp_path / "combinedata_manifest" / "GameManifest.upf"
+    marker.parent.mkdir()
+    marker.write_bytes(damaged.encode("latin-1"))
+    monkeypatch.setattr(czn_update, "UPF", marker)
+    assert czn_update._write_local_version({"version_no": 58}, 58) is True
+    assert czn_update.local_version() == 58
+
+
+def test_a_good_version_file_keeps_its_other_fields(tmp_path, monkeypatch):
+    marker = tmp_path / "GameManifest.upf"
+    marker.write_text('{"local_version": 5, "game_id": "x", "channel": "live"}')
+    monkeypatch.setattr(czn_update, "UPF", marker)
+    assert czn_update._write_local_version({"version_no": 58}, 58) is True
+    assert json.loads(marker.read_text()) == {
+        "local_version": 58, "game_id": "x", "channel": "live"
+    }

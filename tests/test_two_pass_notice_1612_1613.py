@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from test_directdl_prune import make_zip, md5, server  # noqa: F401 - fixture reuse
 
-from nadare.backends.direct import NteDirectBackend
 from nadare.core import directdl as dd
 
 
@@ -55,11 +54,3 @@ def test_packs_alone_do_not_claim_a_second_pass(server, tmp_path):  # noqa: F811
     steps = _steps(events)
     assert any("pack 1 of 1" in s for s in steps), steps
     assert not any("second pass" in s.lower() for s in steps), steps
-
-
-def test_nte_page_text_is_one_sentence_with_the_size_and_the_launcher_play():
-    # #2580: the page text is one sentence; the install steps still announce the second pass.
-    text = NteDirectBackend.page_notice[0]
-    assert text.count(". ") == 0 and text.endswith(".")
-    assert "GiB" in text
-    assert "launcher" in text and "Play" in text

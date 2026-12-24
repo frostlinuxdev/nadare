@@ -14,10 +14,11 @@ import zlib
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from nadare.core import directdl as dd
 from nadare.core import directslices, lastdiff
-from nadare.core.sources import _aes, nte, tof
+from nadare.core.sources import nte, tof
 
 # The live 6.4.3 feed's game exe (a Res row).
 TOF_EXE = "Client/WindowsNoEditor/Hotta/Binaries/Win64/QRSL.exe"
@@ -30,36 +31,14 @@ CFG = (FIX / "tof_config.xml").read_bytes()
 
 
 def encrypted(xml):
-    """Test-only forward AES, using the shipped AES tables and key expansion."""
+    """``xml`` in the publisher's container."""
     plain = zlib.compress(xml.encode())
     padding = 16 - len(plain) % 16
     plain += bytes([padding]) * padding
-    keys = _aes._expand_key((str(1000129) + "@Patcher").ljust(16, "0").encode())
-    prev = b"PatcherSDK".ljust(16, b"0")
-    output = bytearray()
-    for offset in range(0, len(plain), 16):
-        state = [
-            a ^ b ^ k for a, b, k in zip(plain[offset : offset + 16], prev, keys[0], strict=True)
-        ]
-        for rnd in range(1, 11):
-            state = [_aes._SBOX[b] for b in state]
-            state = [state[(i % 4) + 4 * ((i // 4 + i % 4) % 4)] for i in range(16)]
-            if rnd < 10:
-                mixed = []
-                for c in range(0, 16, 4):
-                    a, b, c1, d = state[c : c + 4]
-                    mixed.extend(
-                        (
-                            _aes._gmul(a, 2) ^ _aes._gmul(b, 3) ^ c1 ^ d,
-                            a ^ _aes._gmul(b, 2) ^ _aes._gmul(c1, 3) ^ d,
-                            a ^ b ^ _aes._gmul(c1, 2) ^ _aes._gmul(d, 3),
-                            _aes._gmul(a, 3) ^ b ^ c1 ^ _aes._gmul(d, 2),
-                        )
-                    )
-                state = mixed
-            state = [a ^ b for a, b in zip(state, keys[rnd], strict=True)]
-        prev = bytes(state)
-        output.extend(prev)
+    key = (str(1000129) + "@Patcher").ljust(16, "0").encode()
+    iv = b"PatcherSDK".ljust(16, b"0")
+    encryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+    output = encryptor.update(plain) + encryptor.finalize()
     return nte.MAGIC + struct.pack("<I", len(xml.encode())) + output
 
 
@@ -384,9 +363,9 @@ def test_plan_missing_verification_hashes_reused_pak_members_once(tmp_path, monk
         digests.append(Path(args[0]).name)
         return real_digest(*args, **kwargs)
 
-    def spy_crc(path):
+    def spy_crc(path, cancel=None):
         crcs.append(Path(path).name)
-        return real_crc(path)
+        return real_crc(path, cancel)
 
     monkeypatch.setattr(dd, "_digest_pass", spy_digest)
     monkeypatch.setattr(dd, "_crc32_file", spy_crc)
@@ -427,7 +406,7 @@ def test_archive_reuse_uses_the_directslices_module(tmp_path, monkeypatch):
     monkeypatch.setattr(directslices, "matches", fake)
     files, archives = dd.plan_missing(update, tmp_path)
     assert files == [] and archives == [update.archives[0]]
-    assert calls and calls[0] == (update.archives[0].name, {"hashes": True})
+    assert calls and calls[0] == (update.archives[0].name, {"hashes": True, "cancel": None})
 
 
 def slice_archive(member_path="data/a.bin"):

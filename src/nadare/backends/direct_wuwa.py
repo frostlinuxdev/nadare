@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core import (
+    atomicfile,
     diskspace,
     flatpakgl,
     installlock,
@@ -28,6 +29,7 @@ from ..core.sources import (
     wuwa,
 )
 from . import (
+    kuro_art,
     kuro_news,
 )
 from .direct import DirectBackend, game_subdir, log, publish_game_exports
@@ -51,6 +53,8 @@ class WutheringWavesBackend(GraphicsApiMixin, DirectBackend):
     #: cannot write it inside the Flatpak, where Proton runs without umu.
     umu_id = "umu-3513350"
     news_source = staticmethod(kuro_news.fetch_wuwa_news)
+    art_source = staticmethod(kuro_art.fetch_wuwa_art)
+    art_image_hosts = kuro_art.IMAGE_HOSTS
     official_image_hosts = kuro_news.IMAGE_HOSTS
     game_tag = "wuwa"
     display_name = "Wuthering Waves"
@@ -340,7 +344,7 @@ class WutheringWavesBackend(GraphicsApiMixin, DirectBackend):
     def _write_recorded_tiers(self, tiers: Mapping[str, str]) -> None:
         path = self._version_path()
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(atomicfile.read_regular_text(path))
         except (OSError, ValueError):
             return
         if not isinstance(data, dict):

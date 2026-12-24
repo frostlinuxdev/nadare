@@ -66,7 +66,7 @@ class TestLockedKeyring:
         assert backend.restore() is False
         err = _login_error(backend)
         assert "keyring" in str(err).lower()
-        assert "launch again" in str(err).lower()
+        assert "play again" in str(err).lower()
         assert str(err) != GENERIC
         assert calls == []  # no network call without a token
 

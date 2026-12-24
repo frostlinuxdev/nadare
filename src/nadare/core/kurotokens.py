@@ -23,7 +23,6 @@ from . import atomicfile, download, hosting, paths
 PREFIXES = {"wuwa": "50004", "pgr": "50015"}
 _TTL = 24 * 60 * 60
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]{8,64}")
-_CACHE_NAME = "kuro-tokens.json"  # 0.1.0b24's one cache for every source: no longer read
 
 
 def _cache_path(url: str) -> Path:

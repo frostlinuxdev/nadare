@@ -11,8 +11,8 @@ in files the game, Proton or DXVK wrote themselves:
   family, both into the prefix folder when a user points them there.
 
 The search is generic, so every game is covered without a per-game list. It never follows a
-symlink, looks only at ``.log`` files written in the last week, stops after a fixed number of
-folder entries (an install can hold 85,000 files) and keeps only the newest few.
+symlink, looks only at ``.log`` files written in the last week, stops in each place after a fixed
+number of folder entries (an install can hold 85,000 files) and keeps only the newest few.
 """
 
 from __future__ import annotations
@@ -32,6 +32,8 @@ MAX_AGE_DAYS = 7
 MAX_ENTRIES = 20_000
 #: How deep below LocalLow a Unity log sits (``Company/Product/log/x.log`` is 4).
 _LOCALLOW_DEPTH = 4
+#: Unity's own folder in LocalLow: the downloaded bundles of every Unity game, never a log.
+_UNITY_CACHE = "unity"
 #: How deep in the install an Unreal ``Saved/Logs`` folder is looked for (``Client/Saved/Logs``).
 _INSTALL_DEPTH = 4
 
@@ -94,7 +96,7 @@ def _walk_logs(
         folder, level = stack.pop()
         for entry in _entries(folder, budget):
             if _is_dir(entry):
-                if level < depth:
+                if level < depth and not (level == 0 and entry.name.lower() == _UNITY_CACHE):
                     stack.append((Path(entry.path), level + 1))
                 continue
             mtime = _log_file(entry, oldest)
@@ -182,14 +184,17 @@ def find(
                 continue
             low = appdata / "LocalLow"
             if _real_dir(low):
-                for path, mtime in _walk_logs(low, _LOCALLOW_DEPTH, budget, oldest):
+                area = _Budget(max_entries)
+                for path, mtime in _walk_logs(low, _LOCALLOW_DEPTH, area, oldest):
                     add(path, _named(path, appdata, "prefix/AppData"), mtime)
             local = appdata / "Local"
             if _real_dir(local):
-                for path, mtime in _unreal_logs(local, 1, budget, oldest):
+                area = _Budget(max_entries)
+                for path, mtime in _unreal_logs(local, 1, area, oldest):
                     add(path, _named(path, appdata, "prefix/AppData"), mtime)
     if install is not None and install.is_dir():
-        for path, mtime in _unreal_logs(install, _INSTALL_DEPTH, budget, oldest):
+        area = _Budget(max_entries)
+        for path, mtime in _unreal_logs(install, _INSTALL_DEPTH, area, oldest):
             add(path, _named(path, install, "install"), mtime)
 
     newest = sorted(found.values(), key=lambda item: item.mtime, reverse=True)
@@ -210,7 +215,7 @@ _ACCOUNT_VALUE = re.compile(
           (?:user|nick|login|account)[_-]?name|phone|mobile|
           (?:e[_-]?)?mail(?:[_-]?addr(?:ess)?)?)(?:[_-]\d{1,2})?\b
           (?:\\?")?\s*[:=]\s*(?:\\?")?)
-    ([^\s",}\]\\]+)
+    ((?<=")[^"\\\n]+|'[^'\n]+'|[^\s",}\]\\]+)
     """
 )
 #: A JSON web token anywhere in a line.

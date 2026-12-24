@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from nadare.core import atomicfile, kuropatch, report, sevenz
 from nadare.core import config as config_mod
-from nadare.core import kuropatch, report, sevenz
 from nadare.core.config import Config
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -61,6 +61,8 @@ def _synced_before_replace(events) -> list[str]:
 def test_a_7z_member_is_synced_before_it_replaces_the_installed_file(tmp_path, monkeypatch):
     dest = tmp_path / "install"
     dest.mkdir()
+    # Without the shared flush of many members (test_7z_syncs_2806.py), so each one shows here.
+    monkeypatch.setattr(atomicfile, "sync_filesystem", lambda folder: False)
     events = _record(monkeypatch, sevenz)
     with open(FIX / "lzma2.7z", "rb") as fh:
         sevenz.extract(fh, dest)

@@ -40,6 +40,9 @@ NOTE = "MOVED-TO-FLATPAK.txt"
 #: Folders the Flatpak can see by default besides its own (packaging/flatpak manifest).
 _VISIBLE = ("Games", ".var/app/com.valvesoftware.Steam", ".local/share/Steam", ".steam")
 _VISIBLE_ROOTS = ("/mnt", "/media", "/run/media")
+#: What the state folder knows about the games themselves: time played, the undo of a Steam
+#: change, the safety check's results. The rest belongs to one build (locks, receipts, pins).
+_STATE_RECORDS = ("playtime", "steam-undo.json", "safety")
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -93,6 +96,28 @@ def _copy_logs(src: Path, dst: Path) -> None:
                     handle.write(data)
             except OSError:
                 continue
+
+
+def _copy_records(src: Path, dst: Path) -> None:
+    """Copy the records in ``_STATE_RECORDS``; one the Flatpak already has is kept (#2652)."""
+    for name in _STATE_RECORDS:
+        top = src / name
+        files = sorted(top.glob("*.json")) if top.is_dir() and not top.is_symlink() else [top]
+        for file in files:
+            target = dst / file.relative_to(src)
+            if file.is_symlink() or not file.is_file() or os.path.lexists(target):
+                continue
+            try:
+                atomicfile.write(target, file.read_bytes(), mode=0o600, make_parent=True)
+            except OSError as exc:
+                log.warning("could not copy %s for the Flatpak: %s", file, exc)
+
+
+def _copy_state(home: Path) -> None:
+    """Copy the logs and the records of the games into the Flatpak's state folder."""
+    logs = logs_target(home)
+    _copy_logs(paths.logs_dir(), logs)
+    _copy_records(paths.state_dir(), logs.parent)
 
 
 def _flatpak(run: Runner, *args: str) -> subprocess.CompletedProcess | None:
@@ -370,6 +395,21 @@ def _shortcuts_follow(profiles: Any, home: Path) -> list[str]:
             f"if it is running). To update them: {shlex.join([*argv, 'shortcut', 'refresh'])}"]
 
 
+def _steam_follows(journal: dict[str, str]) -> list[str]:
+    """Point the runners linked into Steam at their new place, so its games still start."""
+    from . import steamglue
+
+    try:
+        failed = steamglue.follow_move(Path(journal["data_from"]), Path(journal["data_to"]))
+    except Exception:  # noqa: BLE001 - the move itself is done
+        log.warning("the runners in Steam could not be pointed at the Flatpak", exc_info=True)
+        failed = ["a runner"]
+    if not failed:
+        return []
+    return [f"Steam still looks for {', '.join(failed)} in the old folder. Open Set up for each "
+            "Steam game that uses it to repair this."]
+
+
 def move(config, *, home: Path | None = None, run: Runner = subprocess.run) -> list[str]:
     """Move everything; raise :class:`MoveRefused` with the reason when it cannot run.
 
@@ -398,7 +438,7 @@ def move(config, *, home: Path | None = None, run: Runner = subprocess.run) -> l
                 os.rename(data, new_data)
 
         _step("data", rename_data)
-        _step("logs", lambda: _copy_logs(paths.logs_dir(), logs_target(home)))
+        _step("logs", lambda: _copy_state(home))
         _step("config", lambda: _write_config(journal, current))
         _step("retire", lambda: _retire(journal))
         (conf / JOURNAL).unlink(missing_ok=True)
@@ -407,6 +447,7 @@ def move(config, *, home: Path | None = None, run: Runner = subprocess.run) -> l
     return [
         f"Moved your games and settings to the Flatpak ({new_data.parent.parent}).",
         *_unreachable(config.data, home),
+        *_steam_follows(journal),
         *_shortcuts_follow(config.data.get("profiles"), home),
     ]
 
@@ -459,6 +500,7 @@ def finish_interrupted(*, home: Path | None = None) -> list[str]:
                     f"{path} was kept."]
         _write_config(journal, current)
     home = Path(home or Path.home())
+    _copy_state(home)
     _retire(journal)
     path.unlink(missing_ok=True)
     try:
@@ -466,6 +508,7 @@ def finish_interrupted(*, home: Path | None = None) -> list[str]:
     except (OSError, ValueError):
         moved = None
     return [f"Finished moving your games and settings to the Flatpak ({new_data}).",
+            *_steam_follows(journal),
             *_shortcuts_follow(moved.get("profiles") if isinstance(moved, dict) else None, home)]
 
 

@@ -131,7 +131,7 @@ def test_download_reads_stay_off_gui_thread(window, monkeypatch, qtbot):
     )
     monkeypatch.setattr(
         main_window,
-        "profile_art_candidates",
+        "icon_candidates",
         lambda p: reads.append(("art", threading.get_ident())) or [],
     )
     window.show_downloads()

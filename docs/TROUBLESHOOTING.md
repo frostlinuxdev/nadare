@@ -33,7 +33,7 @@ Start it from a terminal, so you see what it prints, and run its own check:
 - **Two copies:** the Flatpak and the AppImage keep separate folders. Settings → **Move to the
   Flatpak…** moves your games and settings over.
 
-When asking for help, attach the log or the support report (**Get support report** in the Logs
+When asking for help, attach the log or the support report (**Report a problem** in the Logs
 window), not whole folders.
 
 ## Compare Endfield storage across launches
@@ -66,7 +66,7 @@ the Support report warns when one is on disk.
 | `nadare: command not found` | Use `.venv/bin/nadare`, or run `.venv/bin/python -m nadare`. |
 | GUI fails to start (AppImage) | Run `./Nadare-*.AppImage doctor`. On Wayland install `libwayland-cursor` and `libwayland-egl`; also install `xkeyboard-config`. If FUSE is unavailable, use `--appimage-extract-and-run`. |
 | GUI fails to start (source) | Install the GUI extras: `.venv/bin/pip install -e ".[dev]"`. On X11 also install `libxcb-cursor0` (Debian/Ubuntu) or `xcb-util-cursor` (Fedora). PyQt6 must load on your display server. |
-| CZN `exit 2` / "cannot reach the update server" | Network or STOVE CDN issue. Retry; check DNS/proxy. Proxies come from the standard `HTTPS_PROXY`/`HTTP_PROXY` environment variables (there is no `proxy_url` setting). |
+| CZN `exit 2` / "cannot reach the update server" | Network or STOVE CDN issue. Retry; check DNS/proxy. Proxies come from the standard `HTTPS_PROXY`/`HTTP_PROXY` environment variables (there is no `proxy_url` setting); SOCKS proxies and `ALL_PROXY` are not used. |
 | CZN "renew failed code=44006" / "Registered OTP user" | Your STOVE account uses two-step (OTP) login. Update to 0.1.0b20 or newer: Nadare then renews through STOVE's second route. |
 | CZN `exit 5` / "has not accepted ... terms of service" | The STOVE account never agreed to the game's terms. Nadare opens a window with the terms; press **Agree and continue**, or open https://policy.onstove.com/?inflow_path=LAUNCHER&show_play_button=Y&game_id=STOVE_CHAOSZERO&lang=en in your browser while signed in to the same account. |
 | CZN `exit 3` / "login expired" | Run `nadare login -p <profile>` and scan the QR again. |
@@ -105,10 +105,10 @@ normal `doctor`.
 
 ## Move a game to another drive
 
-Open the game's page and choose **⋯ → Move game…**, or open **Settings → Game** and use
+Open the game's page and choose **More → Move game…**. It opens the game's settings, where
 **Move game and prefix…** (or **Move prefix only…** for a game whose files you manage
-yourself). Nadare moves the files and updates the game's settings. It refuses a folder
-that belongs to another game or is not safe to use, and says why.
+yourself) does the move. Nadare moves the files and updates the game's settings. It refuses
+a folder that belongs to another game or is not safe to use, and says why.
 
 ## Uninstall
 

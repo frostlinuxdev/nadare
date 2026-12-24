@@ -8,6 +8,7 @@ folders of removed games are listed for review, never deleted without a tick and
 from __future__ import annotations
 
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -20,7 +21,7 @@ try:  # pragma: no cover - exercised only when PyQt6 is missing
 except Exception:  # noqa: BLE001
     pytest.skip("PyQt6 is not importable in this interpreter", allow_module_level=True)
 
-from nadare.core import paths, runners
+from nadare.core import paths, profilefolders, runners
 from nadare.core.config import Config
 from nadare.gui import disk_space_panel
 from nadare.gui.disk_space_panel import DiskSpacePanel, ProfileFoldersDialog
@@ -267,3 +268,33 @@ def test_a_games_settings_do_not_measure_until_the_all_games_tab_opens(
         assert _wait(qapp, lambda: page.disk_space_panel.folders_found is not None)
     finally:
         page.deleteLater()
+
+
+def test_closing_the_review_during_a_delete_still_updates_the_card(
+    qapp, tmp_path, runner_root, profiles_root, monkeypatch
+):
+    config = _config(tmp_path)
+    _orphan(profiles_root, "gone-game", 3000)
+    panel = DiskSpacePanel()
+    panel.load(config)
+    panel.refresh()
+    assert _wait(qapp, lambda: panel.folders_found is not None)
+    may_delete = threading.Event()
+    real = profilefolders.remove
+
+    def slow(*args):
+        may_delete.wait(10)
+        return real(*args)
+
+    def close_while_deleting(dialog):
+        dialog.boxes[0].setChecked(True)
+        dialog._delete_ticked()
+        return dialog.accept()
+
+    monkeypatch.setattr(profilefolders, "remove", slow)
+    monkeypatch.setattr(ProfileFoldersDialog, "_confirm", lambda self, items: True)
+    monkeypatch.setattr(ProfileFoldersDialog, "exec", close_while_deleting)
+    panel._review()
+    assert "0 B" not in panel.folders_label.text()
+    may_delete.set()
+    assert _wait(qapp, lambda: panel.folders_label.text() == "Folders of removed games · 0 B")

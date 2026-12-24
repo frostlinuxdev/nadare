@@ -116,7 +116,7 @@ class AutoUpdateMixin:
 
     def _poll_versions(self) -> None:
         """Start at most one eligible game per timer tick, including while hidden."""
-        if (self._auto_exiting() or time.time() < self._next_version_check
+        if (self._auto_exiting() or 0 < self._next_version_check - time.time() <= 2
                 or not self.config.data.get("check_updates", True)
                 or self._checking_play or self._auto_playing()):
             return
@@ -164,6 +164,7 @@ class AutoUpdateMixin:
             check_updates=bool(self.config.data.get("check_updates", True)),
             # One the player paused stays paused: it is theirs to resume.
             busy=self.controller.is_busy(profile)
+            or getattr(self, "_busy", {}).get(profile) == "remove"
             or bool(self.controller.paused_operation(profile)),
             predownloading=self.predownloads.is_busy(profile)
             or self.predownloads.is_paused(profile),

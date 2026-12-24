@@ -116,11 +116,10 @@ def test_steam_add_without_a_steam_shortcuts_file_warns_and_fails(
     assert "[warn]" in err
 
 
-@pytest.mark.parametrize("kind", ["script", "steam"])
 def test_misconfigured_profile_status_is_an_error_with_nonzero_exit(
-    tmp_path, kind, capsys
+    tmp_path, capsys
 ) -> None:
-    _, path = _config(tmp_path, ("broken", {"backend": kind}))
+    _, path = _config(tmp_path, ("broken", {"backend": "steam"}))
 
     code = app.run_cli(["-c", str(path), "status", "-p", "broken"])
 

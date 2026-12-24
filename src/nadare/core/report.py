@@ -19,7 +19,18 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import atomicfile, events, paths, pending, process, runlog, runners, sessionfiles, steamrt
+from . import (
+    atomicfile,
+    events,
+    gamerunner,
+    paths,
+    pending,
+    process,
+    runlog,
+    runners,
+    sessionfiles,
+    steamrt,
+)
 from .gameversion import read_czn_version, read_install_version
 
 MAX_REPORT_BYTES = 300_000
@@ -250,6 +261,26 @@ def redact_for_share(
     return gamelogs.mask(out) if game_log else gamelogs.mask_accounts(out)
 
 
+def shared_game(name: str) -> str:
+    """``name`` (a game's or its log folder's) as it may stand in something the player shares.
+
+    A player may name a game after an account. A log folder's name keeps such an address
+    readable without the ``@`` the redaction looks for, so a changed name is replaced whole,
+    by a short id that is the same for the game and its folder. Other names stay.
+    """
+    if runlog.is_generated_id(name):
+        return f"game-{name[-6:]}"
+    if redact_for_share(name) == name:
+        return name
+    return f"game-{hashlib.sha256(name.encode('utf-8')).hexdigest()[:6]}"
+
+
+def shared_folder(owner: str) -> str:
+    """The log folder name of the game ``owner`` for something the player shares."""
+    shown = shared_game(owner)
+    return runlog.game_id(owner) if shown == owner else shown
+
+
 def _command(runner: Callable[..., Any], args: list[str], *, timeout: float = 3) -> str:
     try:
         value = runner(
@@ -371,6 +402,7 @@ def build_report(
     from nadare import __version__
 
     from . import channel, graphics, sandbox
+    from .sources import overrides
 
     flatpak = sandbox.in_flatpak()
     lines += [
@@ -419,6 +451,7 @@ def build_report(
             f"Installed version: {installed_version or 'unknown'}",
             # Top level or ``extra``, as the backends read it; redacted like every other line.
             f"Runner: {runner_value}",
+            *overrides.report_lines(str(profile.get("backend") or "")),
         ]
         configured = profile.get("prefix") or profile.get("wineprefix")
         prefix_dir = Path(os.path.expanduser(str(configured))) if configured else profiles / name
@@ -474,7 +507,7 @@ def build_report(
             lines += [f"### {path.name}", _tail(path, head=path.name != "nadare.log")]
     own_folder = runlog.game_id(name) if name else ""
     for path in _newest_runs(logs / own_folder) if own_folder else []:
-        lines += [f"### {own_folder}/{path.name}", _tail(path)]
+        lines += [f"### {shared_folder(name)}/{path.name}", _tail(path)]
     # Other games are counted, not named: which games someone plays, and when, is theirs.
     try:
         others = sum(1 for path in logs.iterdir() if path.is_dir() and path.name != own_folder)
@@ -639,7 +672,7 @@ def _runner_label(profile: dict[str, Any]) -> str:
     if backend in runners.PROTON_DEFAULT_BACKENDS:
         if backend in runners.GE_DEFAULT_KINDS:
             return "default (GE-Proton or DW-Proton, by Vulkan support)"
-        tag = runners.pinned_tag(runners.DEFAULT_FAMILY)
+        tag = gamerunner.tag_for(profile, runners.DEFAULT_FAMILY)
         return f"default ({runners.DEFAULT_FAMILY} {tag})" if tag else "default"
     return "unknown"
 

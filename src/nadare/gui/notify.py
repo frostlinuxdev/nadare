@@ -18,6 +18,8 @@ _PAST = {"install": "installed", "update": "updated", "repair": "repaired"}
 _VERB = {"install": "installed", "update": "updated", "repair": "repaired"}
 #: Seconds the notification stays up before the desktop may hide it.
 TIMEOUT_MS = 10_000
+#: The same for one that says what a start is doing; it is closed when the game starts.
+PROGRESS_TIMEOUT_MS = 120_000
 #: How long a notification call may block the GUI thread when the service hangs.
 CALL_TIMEOUT_MS = 2_000
 
@@ -48,44 +50,68 @@ def still_running_text(titles: list[str]) -> tuple[str, str]:
     )
 
 
-def send(summary: str, body: str = "") -> bool:
-    """Show a notification; ``True`` when the notification service accepted it."""
+def _call(method: str, make_arguments) -> list | None:
+    """Call the notification service; its answer, or ``None`` when there was none."""
     try:
         from PyQt6.QtCore import QMetaType
         from PyQt6.QtDBus import QDBus, QDBusArgument, QDBusConnection, QDBusMessage
 
         bus = QDBusConnection.sessionBus()
         if not bus.isConnected():
-            return False
+            return None
         # A plain message with a short timeout: QDBusInterface introspects the service
         # synchronously, and a hung notification daemon froze the window for 25 s.
         message = QDBusMessage.createMethodCall(
             "org.freedesktop.Notifications",
             "/org/freedesktop/Notifications",
             "org.freedesktop.Notifications",
-            "Notify",
+            method,
         )
-        # Typed as the spec says (susssasa{sv}i): a plain 0, [] and {} went out as int32 and
-        # untyped arrays, which strict services (KDE's, GNOME's) refuse with "no such method".
-        message.setArguments(
-            [
-                "Nadare",
-                QDBusArgument(0, QMetaType.Type.UInt.value),
-                "nadare",
-                summary,
-                body,
-                QDBusArgument([], QMetaType.Type.QStringList.value),
-                # An empty {} is dropped from the message; one real hint keeps the a{sv}.
-                # urgency is a byte (1 = normal); a QDBusVariant here went out as a variant
-                # inside a variant (dbus-monitor), which GLib services cannot read.
-                {"urgency": QDBusArgument(1, QMetaType.Type.UChar.value)},
-                TIMEOUT_MS,
-            ]
-        )
+        message.setArguments(make_arguments(QDBusArgument, QMetaType.Type))
         reply = bus.call(message, QDBus.CallMode.Block, CALL_TIMEOUT_MS)
-        return (
-            reply.type() == QDBusMessage.MessageType.ReplyMessage and reply.errorName() == ""
-        )
+        if reply.type() != QDBusMessage.MessageType.ReplyMessage or reply.errorName() != "":
+            return None
+        return list(reply.arguments())
     except Exception:  # noqa: BLE001 - a notification must never break an install
-        log.debug("could not send a notification", exc_info=True)
-        return False
+        log.debug("could not reach the notification service", exc_info=True)
+        return None
+
+
+def _notify(summary: str, body: str, replaces: int, timeout_ms: int) -> list | None:
+    # Typed as the spec says (susssasa{sv}i): a plain 0, [] and {} went out as int32 and
+    # untyped arrays, which strict services (KDE's, GNOME's) refuse with "no such method".
+    return _call(
+        "Notify",
+        lambda typed, kind: [
+            "Nadare",
+            typed(replaces, kind.UInt.value),
+            "nadare",
+            summary,
+            body,
+            typed([], kind.QStringList.value),
+            # An empty {} is dropped from the message; one real hint keeps the a{sv}.
+            # urgency is a byte (1 = normal); a QDBusVariant here went out as a variant
+            # inside a variant (dbus-monitor), which GLib services cannot read.
+            {"urgency": typed(1, kind.UChar.value)},
+            timeout_ms,
+        ],
+    )
+
+
+def send(summary: str, body: str = "") -> bool:
+    """Show a notification; ``True`` when the notification service accepted it."""
+    return _notify(summary, body, 0, TIMEOUT_MS) is not None
+
+
+def show(summary: str, body: str, replaces: int = 0) -> int:
+    """Show or replace a notification that stays up a while; its number, 0 when not shown."""
+    answer = _notify(summary, body, replaces, PROGRESS_TIMEOUT_MS)
+    try:
+        return int(answer[0]) if answer else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def close(number: int) -> None:
+    """Take a notification from :func:`show` away."""
+    _call("CloseNotification", lambda typed, kind: [typed(number, kind.UInt.value)])

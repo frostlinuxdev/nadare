@@ -21,7 +21,7 @@ from _backend_helpers import make_context, write_exe
 
 from nadare.backends import direct
 from nadare.core import directdl as dd
-from nadare.core import gamefinder, kuropatch, libraries
+from nadare.core import gamefinder, kuropatch, libraries, storage
 from nadare.core.config import Config
 from nadare.core.relink import RelinkError
 from nadare.core.sources import hoyo
@@ -166,6 +166,30 @@ def test_a_game_on_an_unplugged_drive_is_not_offered_another_copy(env):
     cfg.data[libraries.CONFIG_KEY] = [{"path": str(lib)}, {"path": str(usb)}]
     _profile(cfg, usb / "Nadare" / "Honkai Star Rail")
     assert gamefinder.repairs(cfg, [HSR]) == {}
+
+
+def test_a_game_on_an_unplugged_fstab_drive_is_not_offered_another_copy(env, monkeypatch):
+    """A drive from fstab leaves its empty mount folder behind when it is not connected (#2689)."""
+    cfg, tmp, _home = env
+    lib = tmp / "local"
+    _copy(lib / "Nadare" / "Honkai Star Rail")
+    drive = tmp / "games"
+    drive.mkdir()
+    table = tmp / "mountinfo"
+    table.write_text("22 1 8:2 / / rw - ext4 /dev/sda2 rw\n")
+    monkeypatch.setattr(storage, "MOUNTINFO", table)
+    storage.clear_cache()
+    cfg.data[libraries.CONFIG_KEY] = [{"path": str(lib)}, {"path": str(drive)}]
+    _profile(cfg, drive / "Nadare" / "Honkai Star Rail")
+    assert gamefinder.repairs(cfg, [HSR]) == {}
+    # The drive is connected again and the game really is not on it: now the offer is right.
+    table.write_text(
+        "22 1 8:2 / / rw - ext4 /dev/sda2 rw\n"
+        f"30 22 8:17 / {drive} rw - ext4 /dev/sdb1 rw\n"
+    )
+    storage.clear_cache()
+    assert list(gamefinder.repairs(cfg, [HSR])) == ["hsr"]
+    storage.clear_cache()
 
 
 def test_the_support_case_is_still_offered(env):

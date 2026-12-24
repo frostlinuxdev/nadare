@@ -55,7 +55,6 @@ src/nadare/
     backends.py         # GameBackend ABC, BackendContext, Status, Option, registry
     runners.py          # Proton runner manager (ported from czn_runners.py)
     download.py         # resumable, verified downloads
-    journal.py          # crash-safe update journal (phase machine)
     secrets.py          # OS keyring token store
     process.py          # subprocess helpers, env, running-process detection
     hosting.py          # the only place Nadare's own index/release URLs live
@@ -66,7 +65,7 @@ src/nadare/
                         # news.py (stub source: stub/pcsdk-go/)
     arknights.py  arknights_news.py  stellasora.py  hbr.py  azurpromilia.py  # Yostar backends
     winegame.py                          # neutral Wine/Proton base class
-    wine.py  steam.py  script.py         # generic backends
+    wine.py  steam.py                    # generic backends
   gui/                  # PyQt6: main_window, library, game_view, settings,
                         # sidebar, add_game, notice, theme, workers, single_instance
 packaging/              # PyInstaller spec, .desktop, Flatpak manifest, systemd

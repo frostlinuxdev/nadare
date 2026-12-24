@@ -59,8 +59,8 @@ def feed(monkeypatch):
     public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     fingerprint = hashlib.sha1(public).digest()
     pinned = releasesig.PinnedKey(fingerprint.hex().upper(), public)
-    verify = releasesig.verify_detached
-    monkeypatch.setattr(releasesig, "verify_detached", lambda p, s: verify(p, s, key=pinned))
+    verify = releasesig.verify_bytes
+    monkeypatch.setattr(releasesig, "verify_bytes", lambda p, s: verify(p, s, key=pinned))
     doc = {"epoch": 1, "runners": {"dwproton": _row(NEW, critical=True)}}
     clock = _Clock()
     monkeypatch.setattr(runnerindex, "time", clock)
@@ -746,14 +746,14 @@ def test_effective_caches_verified_document_until_state_file_changes(feed, monke
     """#1903: effective() caches verified state by file bytes hash and re-verifies on change."""
     from nadare.core import runnerindex
 
-    verify = releasesig.verify_detached
+    verify = releasesig.verify_bytes
     verify_calls = []
 
     def counting_verify(path, sig):
         verify_calls.append(path)
         return verify(path, sig)
 
-    monkeypatch.setattr(releasesig, "verify_detached", counting_verify)
+    monkeypatch.setattr(releasesig, "verify_bytes", counting_verify)
     assert feed["refresh"]()
     verify_calls.clear()
 

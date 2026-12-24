@@ -795,24 +795,15 @@ def test_backend_is_registered_experimental_with_steam_and_ace_notes():
     assert BpsrBackend.install_size_hint == 47_980_628_350
     assert BpsrBackend.install_space_hint == 42_772_592_920 + 47_980_628_350
     notice, link, _label = BpsrBackend.page_notice
-    assert "3681810" in notice and "Steam" in notice
-    assert "Anti-Cheat Expert" in notice and "Wine" in notice
+    assert "anti-cheat" in notice and "Linux" in notice
     assert "3681810" in link
-    from nadare.core.backends import page_summary
-
-    summary = page_summary("direct-bpsr")
-    assert summary.startswith("Global (A Plus) build")
-    assert len(summary) <= 90
 
 
 def test_sizes_use_one_unit_and_the_page_store_and_progress_agree():
     """The page's download/installed/free numbers match the Store card and the bar's total."""
-    import re
-
     from nadare.backends.direct import BpsrBackend
     from nadare.core import storecatalog
     from nadare.core.backends import install_space_hint
-    from nadare.core.diskspace import human_size
 
     download = BpsrBackend.download_size_hint
     installed = BpsrBackend.install_size_hint
@@ -821,19 +812,9 @@ def test_sizes_use_one_unit_and_the_page_store_and_progress_agree():
     assert installed == 47_980_628_350  # md5list.txt's 9,719 rows, what the Store shows
     assert peak == download + installed  # both on disk while the zip unpacks
 
-    notice = BpsrBackend.page_notice[0]
-    assert f"about {human_size(download)} to download" in notice
-    assert f"{human_size(installed)} installed" in notice
-    from nadare.core.diskspace import free_needed
-
-    assert f"keep about {human_size(free_needed(peak))} free" in notice
-    assert not re.search(r"\d\s*GB\b", notice), "no decimal GB next to the app's GiB"
-
     row = next(entry for entry in storecatalog.entries() if entry.kind == "direct-bpsr")
     # The card shows what a fresh install fetches: the same figure the sheet names.
     assert row.size_bytes == download
-    assert f"about {human_size(download)} to download" in notice
-    assert f"{human_size(installed)} installed" in notice
     assert install_space_hint("direct-bpsr") == peak
 
 
@@ -847,7 +828,6 @@ def test_the_progress_formatter_and_the_page_notice_agree_on_the_download():
     download._emit_progress(events.append, "download", 0, BpsrBackend.download_size_hint)
     shown = human_size(BpsrBackend.download_size_hint)
     assert events and f"/ {shown}" in events[0].message
-    assert f"about {shown} to download" in BpsrBackend.page_notice[0]
 
 
 def _real_bpsr(tmp_path):

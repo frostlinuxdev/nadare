@@ -100,7 +100,7 @@ class TimelineEvent:
             "ts": self.ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
             "dt_ms": self.dt_ms,
             "seq": self.seq,
-            "game": self.game,
+            "game": report.shared_game(self.game) if redact else self.game,
             "run_id": self.run_id,
             "op": self.op,
             "source": self.shared_label(self.source) if redact else self.source,

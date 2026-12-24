@@ -11,18 +11,18 @@ lives in ``gui/steam_wiring.py`` (core must not import backends).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from pathlib import Path
 
 from . import (
     graphics,
     launchenv,
     paths,
-    process,
     runners,
     sandbox,
     steamfix,
@@ -163,6 +163,8 @@ def ensure_steam_tool(root: Path, runner: Path) -> str:
     link = tools / runner.name
     if link.is_symlink() and link.resolve() == runner.resolve():
         return runner.name
+    if broken_tool(root, runner.name):
+        return _point(link, runner)
     if link.exists() or link.is_symlink():
         raise BackendError(
             f"{link} already exists and is a different tool; Nadare will not replace it. "
@@ -173,6 +175,91 @@ def ensure_steam_tool(root: Path, runner: Path) -> str:
     except OSError as exc:
         raise BackendError(f"could not make {runner.name} visible to Steam: {exc}") from exc
     return runner.name
+
+
+def _point(link: Path, runner: Path) -> str:
+    """Make the existing link ``link`` lead to ``runner``, without a moment in which it is gone."""
+    fresh = link.with_name(f".{link.name}.{os.getpid()}.nadare")
+    try:
+        fresh.symlink_to(runner)
+        os.replace(fresh, link)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            fresh.unlink()
+        raise BackendError(f"could not make {runner.name} visible to Steam: {exc}") from exc
+    return runner.name
+
+
+def broken_tool(root: Path, tool: str) -> bool:
+    """Whether Steam's tool ``tool`` is a link to a folder that is gone.
+
+    The Flatpak does not see every folder of the computer, so there the host has to say so.
+    """
+    if not tool or tool in {".", ".."} or "/" in tool:
+        return False
+    link = tool_dir(root) / tool
+    if not link.is_symlink() or link.exists():
+        return False
+    return not sandbox.in_flatpak() or run(["test", "!", "-e", str(link)]) == 0
+
+
+def _roots() -> list[Path]:
+    """Every Steam folder of this user, each once (``~/.steam/steam`` is mostly a link)."""
+    found: dict[Path, Path] = {}
+    for relative in _ROOTS:
+        root = Path.home() / relative
+        if tool_dir(root).is_dir():
+            found.setdefault(root.resolve(), root)
+    return list(found.values())
+
+
+def runner_users(runner: Path) -> list[str]:
+    """The Steam games that run on ``runner`` through Nadare's link, as shown to the player.
+
+    A linked runner counts as used when Steam's settings cannot be read. Without a link Steam
+    cannot use it, whatever a tool of the same name is mapped to.
+    """
+    users: list[str] = []
+    for root in _roots():
+        link = tool_dir(root) / runner.name
+        try:
+            if not link.is_symlink() or link.resolve() != runner.resolve():
+                continue
+        except (OSError, RuntimeError):
+            continue
+        text = compat_text(root)
+        games = steamtools.tool_games(text) if text is not None else None
+        if games is None:
+            users.append("Steam")
+            continue
+        for app_id in games.get(runner.name, []):
+            game = steamsetup.game_for(app_id)
+            if app_id == "0":
+                users.append("Steam (all games)")
+            else:
+                users.append(f"{game.game} (Steam)" if game else f"Steam game {app_id}")
+    return list(dict.fromkeys(users))
+
+
+def follow_move(old: Path, new: Path) -> list[str]:
+    """Point the links into ``old`` at the same place in ``new``; the names that failed."""
+    failed: list[str] = []
+    for root in _roots():
+        try:
+            links = [entry for entry in tool_dir(root).iterdir() if entry.is_symlink()]
+        except OSError:
+            continue
+        for link in links:
+            try:
+                target = link.readlink()
+                if not target.is_relative_to(old):
+                    continue
+                moved = new / target.relative_to(old)
+                if moved.is_dir():
+                    _point(link, moved)
+            except (OSError, BackendError):
+                failed.append(link.name)
+    return failed
 
 
 def remove_unused_tool(root: Path, tool: str, config_text: str | None) -> bool:
@@ -212,7 +299,7 @@ def run(argv: list[str], *, settle: float = 5.0) -> int:
     Inside the Flatpak Steam lives on the host, so ``argv`` is wrapped to run there (#2019).
     """
     argv = sandbox.host_argv(argv)
-    env = process.drop_secret_env(launchenv.inherit(os.environ))
+    env = launchenv.inherit(os.environ)
     try:
         proc = subprocess.Popen(  # noqa: S603 - argv is a list built by Nadare, no shell
             argv,
@@ -281,8 +368,10 @@ def plan_for(
         proton = steamrun.find_proton(
             app_id, compat or "", steamapps_dirs=dirs, tool_dirs=[tool_dir(root)]
         )
+    entry = steamtools.read_compat_entry(compat, app_id) if compat else None
     return steamsetup.plan_setup(
         app_id,
+        runner_gone=entry is not None and broken_tool(root, entry.tool),
         steamapps_dirs=dirs,
         localconfig_texts=local,
         compat_text=compat,
@@ -291,6 +380,18 @@ def plan_for(
         runner_has_wayland=steamwayland.runner_has_wayland(proton),
         launch_options=steamtools.read_launch_options(local[0], app_id) if local else None,
     )
+
+
+def gpu_vulkan_version() -> str | None:
+    """The Vulkan version of the graphics card, ``None`` when it is not known.
+
+    Without ``vulkaninfo`` only the loader's version is known, which says nothing about the card.
+    """
+    try:
+        info = graphics.vulkan_info()
+    except Exception:  # noqa: BLE001 - an unknown version only means "do not call it old"
+        return None
+    return None if info.loader_only else info.api_version
 
 
 _CANCELLED = "Cancelled. Nothing was changed."
@@ -344,7 +445,7 @@ def make_actions(
                     return steamrun.ActionResult(False, NO_STEAM)
                 game = steamsetup.game_for(key)
                 family = (
-                    steamsetup.runner_family_for(game, graphics.vulkan_info().api_version)
+                    steamsetup.runner_family_for(game, gpu_vulkan_version())
                     if game is not None
                     else "dwproton"
                 )
@@ -395,7 +496,3 @@ def make_actions(
         return steamrun.ActionResult(False, f"Unknown step {action!r}; nothing was done.")
 
     return act
-
-
-def all_steamapps(root: Path | None) -> Iterable[Path]:
-    return steamapps_dirs_for(root) if root is not None else []

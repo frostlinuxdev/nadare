@@ -123,6 +123,10 @@ class RunnerError(RuntimeError):
     """A runner could not be listed, downloaded or resolved."""
 
 
+class RunnerInUse(RunnerError):
+    """The runner's files cannot be replaced now: a game or a tool runs on them."""
+
+
 # ---------------------------------------------------------------------------
 # discovery
 # ---------------------------------------------------------------------------
@@ -137,7 +141,7 @@ def _looks_like_runner(path: Path) -> bool:
 def looks_like_runner(path: Path | str) -> bool:
     """Whether ``path`` is a Proton or Wine tree Nadare can start (the launcher's rule)."""
     try:
-        return _looks_like_runner(Path(path).expanduser())
+        return _looks_like_runner(Path(os.path.expanduser(path)))
     except (OSError, ValueError):
         return False
 
@@ -286,7 +290,7 @@ def resolve_runner(value: str | os.PathLike[str] | None) -> Path | None:
         if not candidates:
             raise RunnerError("no Proton runner installed; install one first")
         return max(candidates, key=_runner_rank)
-    candidate = Path(text).expanduser()
+    candidate = Path(os.path.expanduser(text))
     by_name = not candidate.is_absolute() and os.sep not in text
     if not candidate.is_absolute():
         candidate = paths.runners_dir() / text
@@ -318,7 +322,7 @@ def runner_source(runner: str | os.PathLike[str]) -> str:
     """Where a runner comes from: ``"nadare"`` (Nadare's own download, checked by Nadare),
     ``"steam"`` (a Steam or system tool folder, not checked by Nadare) or ``"custom"`` (a folder
     the player named) (#2165)."""
-    key = _resolved(Path(runner).expanduser())
+    key = _resolved(Path(os.path.expanduser(runner)))
     if key in {_resolved(p) for p in nadare_runners()}:
         return "nadare"
     if key in {_resolved(p) for p in steam_runners()}:
@@ -705,22 +709,29 @@ def standing(runner: str | os.PathLike[str]) -> str:
     if is_recommended(runner):
         return "recommended"
     tag = pinned_tag(family)
-    mine = _name_numbers(Path(str(runner)).name)
-    pin = _name_numbers(tag) if tag else ()
-    if mine and pin and mine < pin:
+    if tag and older_than(Path(str(runner)).name, tag):
         return "older"
     return "untested"
 
 
-def installed_pinned(family: str = DEFAULT_FAMILY) -> Path | None:
+def older_than(name: str, tag: str) -> bool:
+    """True when the build folder ``name`` has a lower version than the release ``tag``."""
+    mine, other = _name_numbers(name), _name_numbers(tag)
+    return bool(mine and other and mine < other)
+
+
+def installed_pinned(
+    family: str = DEFAULT_FAMILY, *, pin: RunnerSpec | None = None
+) -> Path | None:
     """Nadare's own installed copy of ``family``'s pinned release, or ``None``.
 
     Only Nadare's folder counts: its download proved the release by sha256 and carries a file
     manifest. A copy of the same tag in a Steam tool folder was never checked by Nadare, so it
     is not the pin; the pin is downloaded instead (#2165). Steam's builds run only when the
-    player picks one, or as the offline stand-in (:func:`fallback_build`).
+    player picks one, or as the offline stand-in (:func:`fallback_build`). ``pin`` is one game's
+    own build of the family (:mod:`gamerunner`, #2609), looked for instead.
     """
-    tag = pinned_tag(family)
+    tag = pin.tested[0] if pin and pin.tested else pinned_tag(family)
     if not tag:
         return None
     for path in nadare_runners():
@@ -1013,13 +1024,19 @@ def _missing_core_files(path: Path) -> tuple[str, ...]:
     return missing + min(layouts, key=len)
 
 
-def launch_facts(proton: str | os.PathLike[str] | None, *, wine: str | None = None) -> dict:
+def launch_facts(
+    proton: str | os.PathLike[str] | None,
+    *,
+    wine: str | None = None,
+    pin: RunnerSpec | None = None,
+) -> dict:
     """What a launch ran on, for the game page (#1732): the runner's name, whether it is the
     recommended build (the one :func:`installed_pinned` picks), and the default's tag.
 
     ``proton`` is the Proton tree used, or ``None`` for plain Wine (``wine`` names its binary).
+    ``pin`` is the game's own build, when it has one (#2609).
     """
-    default = pinned_tag(DEFAULT_FAMILY) or DEFAULT_FAMILY
+    default = pin.tested[0] if pin and pin.tested else pinned_tag(DEFAULT_FAMILY) or DEFAULT_FAMILY
     if proton is None:
         name = f"Wine ({wine})" if wine else "system Wine"
         return {"runner": name, "runner_recommended": False, "runner_default": default}
@@ -1027,7 +1044,10 @@ def launch_facts(proton: str | os.PathLike[str] | None, *, wine: str | None = No
     words = runner_version(path).split()
     name = words[-1] if words else path.name
     family = runner_family(path)
-    pinned = installed_pinned(family) if family else None
+    if pin is not None and pin.id == family:
+        pinned = installed_pinned(family, pin=pin)
+    else:
+        pinned = installed_pinned(family) if family else None
     try:
         recommended = pinned is not None and pinned.resolve() == path.resolve()
     except OSError:
@@ -1069,17 +1089,37 @@ def fallback_build(family: str) -> Path | None:
     return max(whole, key=_runner_rank) if whole else None
 
 
+def repair_must_wait(runner: Path, emit: Emitter) -> bool:
+    """Whether ``runner`` is due for a new copy but another game runs on it.
+
+    The new copy replaces the files that game still loads from. The repair stays due, so the
+    next start with nothing else on the runner does it.
+    """
+    if not runneruse.in_use(runner):
+        return False
+    emit(Event("log", f"runner {runner.name} needs to be downloaded again, but another game or "
+               "tool is using it; using it as it is until that one is closed"))
+    return True
+
+
 def ensure_pinned(
     family: str = DEFAULT_FAMILY,
     *,
     emit: Emitter | None = None,
     cancel: Cancel | None = None,
+    pin: RunnerSpec | None = None,
 ) -> Path:
-    """The pinned release of ``family``: reuse an installed copy, else download it once."""
+    """The pinned release of ``family``: reuse an installed copy, else download it once.
+
+    ``pin`` is one game's own build of the family, used instead (#2609).
+    """
     say = emitter(emit)
-    found = installed_pinned(family)
+    own: dict[str, Any] = {"pin": pin} if pin is not None else {}
+    found = installed_pinned(family, **own)
     force = False
     if found is not None and found in set(nadare_runners()) and needs_reinstall(found):
+        if repair_must_wait(found, say):
+            return found
         # Asked for from the crash box (#2161): the files may match the manifest and still
         # not be what was loaded, so download it again without checking first.
         say(Event("log", f"runner {found.name}: downloading it again, as asked after a crash"))
@@ -1097,10 +1137,12 @@ def ensure_pinned(
         shown = ", ".join(bad[:3])
         if len(bad) > 3:
             shown += f" (+{len(bad) - 3} more)"
+        if repair_must_wait(found, say):
+            return found
         say(Event("log", f"runner {found.name} failed file check ({shown}); downloading it again"))
         force = True
     else:
-        tag = pinned_tag(family)
+        tag = pin.tested[0] if pin and pin.tested else pinned_tag(family)
         for path in nadare_runners():
             if runner_family(path) == family and tag and _is_pin_folder(path.name, tag):
                 missing = _missing_core_files(path)
@@ -1108,9 +1150,9 @@ def ensure_pinned(
                     say(Event("log", f"runner {path.name} is missing files {', '.join(missing)}; "
                               "downloading it again"))
     if force:
-        found = install(family, latest=False, emit=emit, cancel=cancel, force=True)
+        found = install(family, latest=False, emit=emit, cancel=cancel, force=True, **own)
     else:
-        found = install(family, latest=False, emit=emit, cancel=cancel)
+        found = install(family, latest=False, emit=emit, cancel=cancel, **own)
     missing = _missing_core_files(found)
     if missing:
         # A verified release may have changed its layout. Let this launch use it;
@@ -1175,10 +1217,14 @@ def install(
     emit: Emitter | None = None,
     cancel: Cancel | None = None,
     force: bool = False,
+    pin: RunnerSpec | None = None,
 ) -> Path:
-    """Download, verify and extract one runner. Returns its directory."""
+    """Download, verify and extract one runner. Returns its directory.
+
+    ``pin`` is one game's own build, installed instead of the family's pin (#2609).
+    """
     say = emitter(emit)
-    spec = _spec(runner_id)
+    spec = pin or _spec(runner_id)
     if not latest and spec.tested is None:
         raise RunnerError(f"{spec.name} has no tested release yet; use latest=True")
     tag, pinned = (None, None) if latest else spec.tested
@@ -1237,9 +1283,9 @@ def install(
     # Two installs of the same runner must not share (and unlink) one cache file:
     # serialise them on a per-asset lock. The loser then finds the runner installed.
     with _asset_lock(cache, str(tar["name"])):
-        if not force and installed_pinned(runner_id) is not None and not latest:
-            found = installed_pinned(runner_id)
-            assert found is not None
+        own: dict[str, Any] = {"pin": pin} if pin is not None else {}
+        found = None if force or latest else installed_pinned(runner_id, **own)
+        if found is not None:
             say(Event("done", f"installed {found.name}", data={"path": str(found)}))
             return found
         result = _reuse_verified(
@@ -1262,7 +1308,7 @@ def install(
 
         try:
             dest = _extract(result.path, cancel=cancel, emit=say)
-        except Cancelled:
+        except (Cancelled, RunnerInUse):
             # Keep the verified tarball: _reuse_verified takes it on the retry (audit 11-30).
             raise
         except BaseException:
@@ -1378,6 +1424,45 @@ class _asset_lock:  # noqa: N801 - used like a context manager function
             self._handle.close()
 
 
+def _swap_in(new: Path, dest: Path, leases: list[ownerlease.Lease]) -> None:
+    """Put the unpacked runner ``new`` at ``dest``; the leases it takes go into ``leases``."""
+    # Never delete the working install before the replacement is in place
+    # (M4): move the old tree aside, swap the new one in, and only then
+    # remove the old copy. If the swap fails, restore the old tree.
+    stale: Path | None = None
+    if dest.exists():
+        stale = dest.parent / f".{dest.name}.old-{uuid.uuid4().hex}"
+        # Hold this install's lease on the tree BEFORE it becomes a hidden backup, so a
+        # concurrent _prune_stale, in any PID namespace, never sees it unowned (NV-3,
+        # #974, #1494). Without a marker it is unknown, and kept until old.
+        try:
+            leases.append(ownerlease.take(dest))
+        except ownerlease.LeaseHeld as exc:
+            raise RunnerError(f"{dest.name} is being replaced by another install") from exc
+        except OSError:
+            pass
+        try:
+            os.replace(dest, stale)
+        except BaseException:
+            try:
+                (dest / _OWNER_MARKER).unlink()
+            except OSError:
+                pass
+            raise
+    try:
+        os.replace(new, dest)
+    except BaseException:
+        if stale is not None and not dest.exists():
+            os.replace(stale, dest)
+            try:
+                (dest / _OWNER_MARKER).unlink()
+            except OSError:
+                pass
+        raise
+    if stale is not None:
+        shutil.rmtree(stale, ignore_errors=True)
+
+
 def _extract(tar_path: Path, *, cancel: Cancel | None, emit: Emitter) -> Path:
     root = paths.runners_dir()
     root.mkdir(parents=True, exist_ok=True)
@@ -1422,41 +1507,12 @@ def _extract(tar_path: Path, *, cancel: Cancel | None, emit: Emitter) -> Path:
         if cancel is not None:
             cancel.raise_if_cancelled()  # a cancel during unpacking must not still install
         dest = root / tops[0].name
-        # Never delete the working install before the replacement is in place
-        # (M4): move the old tree aside, swap the new one in, and only then
-        # remove the old copy. If the swap fails, restore the old tree.
-        stale: Path | None = None
-        if dest.exists():
-            stale = root / f".{dest.name}.old-{uuid.uuid4().hex}"
-            # Hold this install's lease on the tree BEFORE it becomes a hidden backup, so a
-            # concurrent _prune_stale, in any PID namespace, never sees it unowned (NV-3,
-            # #974, #1494). Without a marker it is unknown, and kept until old.
-            try:
-                leases.append(ownerlease.take(dest))
-            except ownerlease.LeaseHeld as exc:
-                raise RunnerError(f"{dest.name} is being replaced by another install") from exc
-            except OSError:
-                pass
-            try:
-                os.replace(dest, stale)
-            except BaseException:
-                try:
-                    (dest / _OWNER_MARKER).unlink()
-                except OSError:
-                    pass
-                raise
-        try:
-            os.replace(tops[0], dest)
-        except BaseException:
-            if stale is not None and not dest.exists():
-                os.replace(stale, dest)
-                try:
-                    (dest / _OWNER_MARKER).unlink()
-                except OSError:
-                    pass
-            raise
-        if stale is not None:
-            shutil.rmtree(stale, ignore_errors=True)
+        with runneruse.alone(dest) as free:
+            if dest.exists() and not free:
+                raise RunnerInUse(
+                    f"a game or a tool is using {dest.name}; close it, then try again"
+                )
+            _swap_in(tops[0], dest, leases)
         return dest
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1518,7 +1574,7 @@ def is_valve_proton(value: str | os.PathLike[str]) -> bool:
     text = str(value).strip()
     if os.sep not in text and not text.startswith("~"):
         return False
-    path = Path(text).expanduser()
+    path = Path(os.path.expanduser(text))
     if not path.name.startswith("Proton"):
         return False
     parent = _resolved(path.parent)
@@ -1529,7 +1585,7 @@ def dropped_steam_runner(profile: Mapping[str, Any]) -> str | None:
     """The folder name of Valve's Proton the profile was saved on, which Nadare no longer uses
     (the game runs on Default instead, #2242); ``None`` otherwise."""
     value = _saved_runner(profile)
-    return Path(value).expanduser().name if value and is_valve_proton(value) else None
+    return Path(os.path.expanduser(value)).name if value and is_valve_proton(value) else None
 
 
 def profile_runner_value(profile: Mapping[str, Any]) -> str:
@@ -1549,11 +1605,11 @@ def _named_build(profile: Mapping[str, Any]) -> str | None:
     if value and value.lower() not in ("wine", "system", "none", "latest", "auto"):
         if value in RUNNERS:
             return None  # a family id follows that family's pin
-        return Path(value).expanduser().name or None
+        return Path(os.path.expanduser(value)).name or None
     wine = str(profile_value(profile, "wine_binary") or "").strip()
     if wine:
         # A custom Wine inside a runner tree (``…/dwproton-11.0-15/files/bin/wine``).
-        for parent in Path(wine).expanduser().parents:
+        for parent in Path(os.path.expanduser(wine)).parents:
             if runner_family(parent.name):
                 return parent.name
     return None
@@ -1565,12 +1621,17 @@ def behind_pin(profile: Mapping[str, Any]) -> tuple[str, str] | None:
     A profile that follows the pin (no runner, a family id, ``latest``) gets new builds on its
     own; one that names a build, or a ``wine_binary`` inside one, stays put and can fall behind.
     """
+    from . import gamerunner
+
     build = _named_build(profile)
-    if not build or standing(build) != "older":
+    family = runner_family(build) if build else None
+    if not build or not family:
         return None
-    family = runner_family(build)
-    tag = pinned_tag(family) if family else None
-    return (build, tag) if tag else None
+    own = gamerunner.spec_for(profile, family)  # the build this one game is tested on (#2609)
+    if own is not None and own.tested is not None:
+        return (build, own.tested[0]) if older_than(build, own.tested[0]) else None
+    tag = pinned_tag(family)
+    return (build, tag) if tag and standing(build) == "older" else None
 
 
 def runner_usage(profiles: Mapping[str, Mapping[str, Any]]) -> dict[str, list[str]]:
@@ -1578,7 +1639,8 @@ def runner_usage(profiles: Mapping[str, Mapping[str, Any]]) -> dict[str, list[st
 
     A profile uses a runner when it names it by path or folder, by family id
     (``dwproton`` means that family's pinned build), by ``latest``/``auto``, or
-    names nothing on a backend that defaults to the pinned DW-Proton.
+    names nothing on a backend that defaults to the pinned DW-Proton. Steam games
+    that Nadare's Set up put on a runner count too.
     """
     # Several entries can resolve to one folder (a symlink and its target): a game
     # that uses it uses every alias, so none of them may be offered for deletion.
@@ -1592,6 +1654,8 @@ def runner_usage(profiles: Mapping[str, Mapping[str, Any]]) -> dict[str, list[st
         alias: [] for aliases in by_resolved.values() for alias in aliases
     }
 
+    from . import gamerunner
+
     for name, profile in profiles.items():
         value = profile_runner_value(profile)
         if value.lower() in ("wine", "system", "none"):
@@ -1600,24 +1664,29 @@ def runner_usage(profiles: Mapping[str, Mapping[str, Any]]) -> dict[str, list[st
         if not value:
             backend = profile.get("backend")
             if backend in PROTON_DEFAULT_BACKENDS:
-                targets.append(installed_pinned(default_family(backend)))
+                family = default_family(backend)
+                targets.append(installed_pinned(family))
+                targets.append(gamerunner.installed_for_kind(backend, family))  # #2609
                 # Steam Deck mode may run it on GE-Proton; the setting is not known here, so
                 # the GE pin counts too and never looks free while this game could need it.
                 if backend in _deck_kinds() and _on_a_deck():
-                    targets.append(installed_pinned(default_family(backend, deck_mode=True)))
+                    family = default_family(backend, deck_mode=True)
+                    targets.append(installed_pinned(family))
+                    targets.append(gamerunner.installed_for_kind(backend, family))
         elif value in RUNNERS:
             # When the pin is not installed, CZN launches with the newest installed
             # build of that family instead: keep that fallback as well.
             targets.append(
                 installed_pinned(value) or fallback_build(value) or installed_family(value)
             )
+            targets.append(gamerunner.installed_for_kind(profile.get("backend"), value))
         elif value in ("latest", "auto"):
             try:
                 targets.append(resolve_runner(value))
             except RunnerError:
                 pass
         elif value.lower() not in ("wine", "system", "none"):
-            candidate = Path(value).expanduser()
+            candidate = Path(os.path.expanduser(value))
             if not candidate.is_absolute():
                 candidate = paths.runners_dir() / value
             targets.append(candidate)
@@ -1637,6 +1706,13 @@ def runner_usage(profiles: Mapping[str, Mapping[str, Any]]) -> dict[str, list[st
                 continue
             for alias in by_resolved.get(key, []):
                 usage[alias].append(str(name))
+    from . import steamglue  # it imports this module
+
+    for aliases in by_resolved.values():
+        found = [user for alias in aliases for user in steamglue.runner_users(Path(alias))]
+        users = list(dict.fromkeys(found))
+        for alias in aliases:
+            usage[alias].extend(users)
     return usage
 
 
@@ -1664,7 +1740,7 @@ def _runner_holding(
     if not wine:
         return None
     try:
-        resolved = Path(wine).expanduser().resolve()
+        resolved = Path(os.path.expanduser(wine)).resolve()
     except (OSError, RuntimeError):
         return None
     for parent in resolved.parents:
@@ -1720,10 +1796,13 @@ def prefetch_families(
     Only after a pin bump (an older build of the family is installed): a fresh setup still
     fetches its runner at install time, never as a surprise download at start-up.
     """
+    from . import gamerunner
+
     wanted: list[str] = []
     for profile in profiles.values():
         family = _wanted_family(profile, settings)
-        if family and family not in wanted:
+        # A game with its own build does not need the family's (:func:`gamerunner.prefetch_specs`).
+        if family and family not in wanted and gamerunner.spec_for(profile, family) is None:
             wanted.append(family)
     return [
         family
@@ -1742,13 +1821,14 @@ def prefetch(
     on_change: Callable[[list[Any]], None] | None = None,
     settings: Mapping[str, Any] | None = None,
 ) -> list[Path]:
-    """Download the pins :func:`prefetch_families` names; return the new runner folders.
+    """Download the pins :func:`prefetch_families` and :func:`gamerunner.prefetch_specs` name;
+    return the new runner folders.
 
     A failure is logged and skipped: the launch still fetches the runner itself.
     ``on_change`` receives the signed pin changes once (an empty list when none), for
     the caller's UI.
     """
-    from . import runnerindex
+    from . import gamerunner, runnerindex
 
     changes = runnerindex.refresh()
     if on_change is not None:
@@ -1759,6 +1839,11 @@ def prefetch(
             got.append(ensure_pinned(family, emit=emit, cancel=cancel))
         except (RunnerError, download.DownloadError, OSError) as exc:
             log.warning("background fetch of the %s runner failed: %s", family, exc)
+    for spec in gamerunner.prefetch_specs(profiles, settings=settings):
+        try:
+            got.append(ensure_pinned(spec.id, emit=emit, cancel=cancel, pin=spec))
+        except (RunnerError, download.DownloadError, OSError) as exc:
+            log.warning("background fetch of a game's %s runner failed: %s", spec.id, exc)
     return got
 
 
@@ -1768,7 +1853,7 @@ def remove(runner_id_or_path: str | os.PathLike[str]) -> bool:
     One that a running game uses is kept, whatever the settings say.
     """
     root = paths.runners_dir().resolve()
-    candidate = Path(runner_id_or_path).expanduser()
+    candidate = Path(os.path.expanduser(runner_id_or_path))
     # A dot or dot-dot component names somewhere else (``..`` is the folder that holds the
     # runners, profiles and saves): never a runner. ``Path`` drops a lone ``.``, so an empty
     # name is refused with the rest.

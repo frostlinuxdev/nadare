@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nadare-launcher"
-version = "0.1.0b44"
+version = "0.1.0b45"
 description = "An open-source Linux launcher for anime gacha games (Fate/Grand Order, Chaos Zero Nightmare, and more)"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -31,6 +31,9 @@ dependencies = [
   "SecretStorage>=3.3",
   # HoYo's Sophon chunk manifests and game chunks are zstd frames.
   "zstandard>=0.22",
+  # AES game manifests and account storage, Ed25519 release signatures. SecretStorage
+  # needs it too, but Nadare imports it itself.
+  "cryptography>=43",
 ]
 
 [project.optional-dependencies]
@@ -39,8 +42,8 @@ build = ["pyinstaller>=6.6"]
 # predate PEP 639 (#1549).
 dev = ["pytest>=8", "pytest-qt>=4.4", "pytest-timeout>=2.3", "pytest-xdist>=3.5", "ruff>=0.6", "pyyaml>=6", "setuptools>=77"]
 # The one-click sign-in window (nadare.signin): built as its own download by
-# scripts/build_signin_helper.sh, never bundled into Nadare. The helper pins WebEngine to 6.11.
-signin = ["PyQt6-WebEngine==6.11.*"]
+# scripts/build_signin_helper.sh, never bundled into Nadare. WebEngine 6.140 goes with PyQt6 6.12 (#2496).
+signin = ["PyQt6-WebEngine==6.140.*"]
 # Enables "Remember me": stores CZN logins in the OS keyring (never plaintext).
 secure = ["keyring>=24"]
 

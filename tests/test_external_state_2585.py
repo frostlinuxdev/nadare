@@ -70,7 +70,12 @@ def test_old_record_hashes_once_off_thread_on_open(tmp_path, monkeypatch, qtbot)
     qtbot.addWidget(window)
     window._snapshot("azur")["status"] = Status("installed")
     window.open_game("azur")
-    qtbot.waitUntil(lambda: window.game._external_state == "applied")
+    # The window opened the game too, so a second read may be queued: under load it would meet
+    # the file half written below, and hash it twice.
+    qtbot.waitUntil(
+        lambda: window.game._external_state == "applied"
+        and not window._snapshot("azur").get("external_reading")
+    )
     assert all(thread != gui for _, thread in calls)
     assert len(calls) == 2
     calls.clear()

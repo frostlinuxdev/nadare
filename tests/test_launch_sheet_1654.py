@@ -153,8 +153,7 @@ def test_failed_launch_restores_history_and_clears_all_playing(window, ending, p
     assert window.game.badge.text() != "PLAYING"
     assert window.game.primary.text() != "PLAYING"
     assert window.game.step_label.text() != "Playing"
-    assert window.game.kicker.isHidden()
-    assert window.sidebar_games._rows["g"].playing_label.isHidden()
+    assert window.sidebar_games._rows["g"].dot.isHidden()
     assert window.library._cards["g"].property("running") is False
     assert "Playing" not in window.side_status.text()
     assert [tile.profile for tile in window.library.recent_tiles] == (["g"] if previous else [])
@@ -181,8 +180,7 @@ def test_failed_launch_reprobe_reports_surviving_process_without_counting_play(w
     window._on_failed("g", "launch", "Could not start")
     window._on_busy("g", "launch", False)
     window._on_result("g", "status", Status("running", running=True))
-    assert window.game.kicker.text() == "NOW PLAYING"
-    assert not window.game.kicker.isHidden()
+    assert window.game.primary.text() == "PLAYING"
     assert not window.config.profiles["g"].get("last_played")
     window._on_result("g", "status", Status("installed"))
     window._on_result("g", "status", Status("running", running=True))

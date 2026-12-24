@@ -2,8 +2,9 @@
 # Copyright (C) 2026 Nadare contributors
 """The questions around the one-click sign-in window (:mod:`nadare.core.signin_helper`).
 
-Before the first sign-in of a game that needs it Nadare asks once whether to download the window
-or to keep signing in through the browser. When the last game that needs it is removed,
+Before a game that needs it signs in, Nadare asks whether to download the window or to keep
+signing in through the browser. It asks until a sign-in has worked; only then is the answer
+saved (#2573). When the last game that needs it is removed,
 Nadare offers to remove the window too. Either way, the answer can be changed later on the Disk
 space card: removing the window makes the next sign-in ask again, and a browser answer can be
 switched to the window there (#2573).
@@ -78,15 +79,22 @@ def save_choice(config: Config, choice: str | None) -> None:
 
 
 def confirm_signin(parent: QWidget | None, config: Config, profile: str) -> bool:
-    """Ask before the first sign-in through the window; ``False`` when the user backed out."""
+    """Ask until a sign-in has worked; ``False`` when the user backed out."""
     kind = str((config.profiles.get(profile) or {}).get("backend") or "")
     if not uses_signin_window(kind) or not signin_helper.offer_needed(config.data):
         return True
     choice = ask_download(parent)
     if choice is None:
         return False
-    save_choice(config, choice)
+    signin_helper.answer_once(profile, choice)
     return True
+
+
+def signin_ended(config: Config, profile: str, *, ok: bool) -> None:
+    """Save the answer given for this sign-in when it worked; otherwise the next one asks."""
+    choice = signin_helper.take_answer(profile)
+    if ok and choice is not None:
+        save_choice(config, choice)
 
 
 def forget(config: Config) -> int:

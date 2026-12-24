@@ -147,6 +147,7 @@ TOP_DEFAULTS: dict[str, Any] = {
     "sandbox_broad_seen": [],  # games told at start that their folder stops the Sandbox (#1299)
     "flatpak_reach_seen": [],  # games told at start the Flatpak cannot see their folder (#1299)
     "sidebar_hide_uninstalled": False,  # hide games known not to be installed in the sidebar
+    "sidebar_names": False,  # the games' names beside their icons in the sidebar
     "language": None,  # no saved choice: follow the desktop locale
     "download_speed_limit": 0,  # global MB/s; zero is unlimited
     "telemetry": False,  # always false; kept explicit for the record
@@ -158,7 +159,7 @@ TOP_DEFAULTS: dict[str, Any] = {
 #: absent when the file never had them (following the default is not a choice).
 OPTIONAL_TOP_KEYS: frozenset[str] = frozenset(
     {"download_speed_limit", "check_holds", "inhibit_sleep", "steam_deck_mode", "keep_in_tray",
-     "tray_icon", "sandbox_steam_runtime"}
+     "tray_icon", "sandbox_steam_runtime", "sidebar_names"}
 )
 
 #: The copy a save replaced, kept beside the config while it still listed games (#2015).
@@ -294,6 +295,9 @@ class Config:
     #: The same for the top-level settings, so a save only overwrites the keys
     #: this process actually changed.
     _top_snapshot: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    #: Profiles as their ``location`` record was last built in this process; one still equal to
+    #: it is not looked up on the disk again.
+    _located: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
     #: Unsafe profile keys renamed by :meth:`load`, so a save still finds the
     #: on-disk entry instead of dropping the migrated profile.
     _renames: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
@@ -918,15 +922,22 @@ class Config:
     def _refresh_location_records(self) -> None:
         """Mirror each catalog game's legacy keys into its ``location`` record (#1372 2a).
 
-        The legacy keys stay the truth for now; the record is rebuilt from them on every save,
-        so it can never drift. Never fails a save: a record that cannot be built stays as is.
+        The legacy keys stay the truth for now; the record is rebuilt from them whenever the
+        profile changed, and once after a start. A game that did not change is left alone: its
+        drive may be asleep or gone, and looking there blocks the window. Never fails a save: a
+        record that cannot be built stays as is.
         """
         from . import location
 
         for name, profile in self.profiles.items():
-            if isinstance(profile, dict):
+            if isinstance(profile, dict) and self._located.get(name) != profile:
                 try:
                     location.refresh_record(profile, name)
+                    # No record is right only for a game outside the catalog; else it failed.
+                    if location.record_is_current(profile) or not location.catalog_kind(
+                        profile.get("backend")
+                    ):
+                        self._located[name] = copy.deepcopy(profile)
                 except Exception as exc:  # noqa: BLE001 - a record must never cost a save
                     log.warning("could not record where %s lives: %s", name, exc)
 

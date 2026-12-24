@@ -18,6 +18,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ....core import (
+    atomicfile,
+    gamerunner,
     graphics,
     launchwait,
     operation_policy,
@@ -225,7 +227,8 @@ class LaunchingMixin:
         proton, _kind = self.resolve_runner()
         self._launch_proton = proton
         env = process.build_env(
-            {"pass_env": _profile_setting(self.ctx.profile, "pass_env")}
+            {"pass_env": _profile_setting(self.ctx.profile, "pass_env")},
+            sandboxed=sandboxed,
         )
         env["WINEPREFIX"] = str(prefix)
         # CZN is an OpenGL game whose render thread is CPU-bound under Wine. Driver-side
@@ -297,7 +300,17 @@ class LaunchingMixin:
 
     def _runner_note(self, proton: str | os.PathLike[str]) -> str:
         """The launch log line for the runner: its build, folder and source (#2165)."""
-        return core_runners.runner_log_line(proton)
+        profile = {**self.ctx.profile, "backend": getattr(self, "kind", None)}
+        settings = getattr(getattr(self.ctx, "config", None), "data", None)
+        return core_runners.runner_log_line(proton) + gamerunner.needs_newer_note(
+            profile, settings
+        )
+
+    def _launch_facts(self, proton: str) -> dict:
+        """The runner this launch uses, for the game page (#1732)."""
+        rid = core_runners.profile_runner_value(self.ctx.profile)
+        family = rid if rid in core_runners.RUNNERS else self._default_family()
+        return core_runners.launch_facts(proton, **self._pin_args(family))
 
     def _wayland_default(self) -> str:
         """``1`` (native Wayland) unless the profile asks for X11/XWayland."""
@@ -501,7 +514,7 @@ class LaunchingMixin:
                 self.ctx.emit = emit
             proton = env.get("PROTONPATH")
             if proton:
-                self.info(self._runner_note(proton), **core_runners.launch_facts(proton))
+                self.info(self._runner_note(proton), **self._launch_facts(proton))
             process.apply_first_frame_env(env)  # the game command, not vcredist/WebView2
             full = protoncmd.as_game(full, env)  # protonfixes in the Sandbox too (#2380)
             # Set after _prefix_command: its env cleanup drops every CZN_* name, and
@@ -566,7 +579,9 @@ class LaunchingMixin:
     def _stub_result(log: Path) -> str | None:
         try:
             m = None
-            for line in log.read_text(errors="replace").splitlines():
+            for line in atomicfile.read_regular_text(
+                log, max_bytes=4 * 1024 * 1024, errors="replace"
+            ).splitlines():
                 hit = _RESULT.search(line)
                 if hit:
                     m = hit.group(1)

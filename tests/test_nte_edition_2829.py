@@ -393,8 +393,7 @@ def test_settings_asks_nothing_when_the_launcher_updates_the_game(game, settings
 def test_the_page_says_to_accept_the_launchers_own_update():
     """#2829: a launcher older than the editions looks only for UHD and offers it whole."""
     notice = NteDirectBackend.page_notice[0]
-    assert "New launcher available" in notice and "Update" in notice
-    assert "HD" in notice
+    assert "press Update" in notice and "HD needs it" in notice
 
 
 def _big_update(game, monkeypatch, free):
@@ -510,6 +509,49 @@ def test_nothing_is_removed_when_the_new_version_would_still_not_fit(game, monke
         backend.update()
     assert REMOVE_OLD_FIRST not in refused.value.message
     assert _files(game.root) == before
+
+
+@pytest.fixture
+def old_files(game, monkeypatch):
+    """The names ``_old_files`` picks for a new list and a record of the old version."""
+    root = game.root
+    for name, data in {
+        nte.EXE: b"old game",
+        "Client/dropped.pak": b"dropped",
+        "Client/changed.pak": b"changed by the player",
+        "NTEGlobal/UserData/account.dat": b"sign-in",
+        "nteglobal/launcher.dll": b"launcher",
+    }.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def pick(new=(), dropped=None):
+        monkeypatch.setattr(
+            directdl,
+            "_dropped_loose_files",
+            lambda *_a, **_k: {name: {"size": size} for name, size in (dropped or {}).items()},
+        )
+        files = [directdl.RemoteFile(name, "http://127.0.0.1/none", 1) for name in new]
+        plan = directdl.Plan("nte", "1.6.5", files=tuple(files), exe=nte.EXE)
+        old, _freed = game()._old_files(plan, files, root)
+        return sorted(path.relative_to(root).as_posix() for path in old)
+
+    return pick
+
+
+def test_the_launchers_folder_is_never_an_old_file(old_files):
+    """Its sign-in lives there: not even a list or a record that names it may remove it."""
+    account, library = "NTEGlobal/UserData/account.dat", "nteglobal/launcher.dll"
+    assert old_files(new=(nte.EXE, account, library)) == [nte.EXE]
+    assert old_files(dropped={"Client/dropped.pak": 7, account: 7, library: 8}) == [
+        "Client/dropped.pak"
+    ]
+
+
+def test_a_dropped_file_that_was_changed_is_not_an_old_file(old_files):
+    dropped = {"Client/dropped.pak": 7, "Client/changed.pak": 7}
+    assert old_files(dropped=dropped) == ["Client/dropped.pak"]
 
 
 def test_a_file_with_a_second_name_frees_nothing(game, monkeypatch):

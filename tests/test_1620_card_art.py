@@ -13,17 +13,17 @@ from nadare.core import artindex
 SEED = Path(__file__).resolve().parents[1] / "docs" / "art-index.seed.json"
 
 
-def _first(kind: str, art: str = "cover") -> str:
+def _first(kind: str, art: str = "cover", shape: str | None = None) -> str:
     games = json.loads(SEED.read_text("utf-8"))["games"]
     parsed = artindex.parse({"schema": 1, "games": {kind: games[kind]}})
     if art == "wide":
         parsed = artindex.parse_wide({"schema": 1, "games": {kind: games[kind]}})
-    return parsed[kind][0].url
+    return next(c.url for c in parsed[kind] if shape in (None, c.orientation))
 
 
-def test_mongil_cover_is_the_share_image_whose_middle_holds_the_wordmark():
+def test_mongils_first_wide_cover_is_the_share_image_whose_middle_holds_the_wordmark():
     # The 1886x800 banner has the wordmark on its left third: a centre crop cut it off.
-    assert _first("direct-mongil").endswith("/m3sm1772674620510.jpg")
+    assert _first("direct-mongil", shape="wide").endswith("/m3sm1772674620510.jpg")
 
 
 def test_mongil_keeps_the_wide_banner_for_the_hero():

@@ -9,7 +9,7 @@ force feedback. Closing an input device waits for a kernel RCU grace period: 48 
 Debian kernel, 5 ms on a CachyOS one. With 25 input devices (sound-card jacks count) that was
 ~2 s of every Play on the test desktop (Endfield, Play -> window: 13.9 -> 11.9 s).
 
-When no gamepad is connected Nadare sets winebus's own ``"Enable SDL"=dword:0`` in the prefix
+Outside Steam and the Deck, if no gamepad is connected Nadare sets ``"Enable SDL"=dword:0``
 before the start; winebus then uses its udev/evdev backend only. With a gamepad, or when Nadare
 cannot tell, Wine's default (SDL on) is put back, so controller players keep SDL's mappings. A
 pad plugged in while the game already runs then goes through the evdev backend (Xbox pads are
@@ -27,12 +27,22 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import atomicfile
+from . import atomicfile, launchenv, steamdeck
 
 log = logging.getLogger(__name__)
 
 ENV_CHOICE = "NADARE_WINEBUS_SDL"
 INPUT_ROOT = Path("/sys/class/input")
+
+# Steam Input may create its virtual pad only after Play. Log only these known names,
+# never the controller configuration or the path to Steam's mapping file.
+_STEAM_INPUT = (
+    "SteamVirtualGamepadInfo",
+    "SteamVirtualGamepadInfo_Proton",
+    "SteamGenericControllers",
+    "SteamStreamingInput",
+    "SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD",
+)
 
 #: Key codes that make an input device a gamepad or joystick for SDL and udev:
 #: BTN_JOYSTICK..BTN_DEAD, BTN_GAMEPAD (BTN_SOUTH)..BTN_THUMBR, BTN_TRIGGER_HAPPY1..40.
@@ -160,10 +170,17 @@ def set_sdl(prefix: Path | str, enabled: bool) -> bool:
 def prepare(prefix: Path | str, env: Mapping[str, str]) -> str | None:
     """Set winebus's SDL backend for this start; returns a line for the launch log.
     Never raises: a registry that cannot be changed leaves Wine as it was."""
+    signals = [key for key in _STEAM_INPUT if key in env]
     choice = str(env.get(ENV_CHOICE, "")).strip()
     if choice in ("0", "1"):
         enabled = choice == "1"
         why = f"{ENV_CHOICE}={choice}"
+    elif launchenv.steam_started(env):
+        enabled, why = True, "Steam launch"
+    elif any(env[key].strip().lower() not in ("", "0", "false", "off", "no") for key in signals):
+        enabled, why = True, "Steam Input"
+    elif steamdeck.detected(environ=env):
+        enabled, why = True, "Steam Deck"
     else:
         pad = gamepad_connected()
         enabled = pad is not False
@@ -174,11 +191,13 @@ def prepare(prefix: Path | str, env: Mapping[str, str]) -> str | None:
             if pad is None
             else "no gamepad connected"
         )
+    if signals:
+        why += f" ({', '.join(signals)})"
     try:
         set_sdl(prefix, enabled)
     except (OSError, UnicodeError) as exc:
         log.warning("winebus: could not change system.reg: %s", exc)
-        return f"controllers: registry not changed ({exc})"
+        return f"controllers: {why}, registry not changed ({exc})"
     if enabled:
         return f"controllers: {why}, full SDL controller support"
     return f"controllers: {why}, quick start (Wine's SDL gamepad scan skipped)"

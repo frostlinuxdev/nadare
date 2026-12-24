@@ -9,6 +9,7 @@ Split out of :mod:`nadare.gui.settings`; the code is unchanged.
 from __future__ import annotations
 
 import copy
+import os
 from pathlib import Path
 
 from PyQt6.QtCore import QFile, QThreadPool, QUrl
@@ -18,8 +19,9 @@ from PyQt6.QtWidgets import (
     QMessageBox,
 )
 
-from ...core import app_uninstall, community, flatpakmove, steamdeck
+from ...core import app_uninstall, community, flatpakmove, gamerunner, steamdeck
 from ...core import runners as runners_core
+from .. import i18n
 from ..library import count_text
 from ..workers import CallTask
 
@@ -27,15 +29,22 @@ from ..workers import CallTask
 SYSTEM_WINE = "System Wine"
 
 
-def _runner_label(path: Path, family: str = "") -> str:
+def _runner_label(
+    path: Path, family: str = "", pin: runners_core.RunnerSpec | None = None
+) -> str:
     """Picker label for an installed runner: tested builds are marked.
 
     A Steam build is marked as such and never called recommended: Nadare did not download or
-    check it, and it runs only because the player picks it (#2165).
+    check it, and it runs only because the player picks it (#2165). ``pin`` is the game's own
+    build (#2609): that one is recommended, and the family's is then only a tested one.
     """
     if runners_core.runner_source(path) == "steam":
         return f"{path.name} · from Steam (not checked by Nadare)"
     standing = runners_core.standing(path)
+    if pin is not None and pin.tested and runners_core.matches_tag(path.name, pin.tested[0]):
+        standing = "recommended"
+    elif pin is not None and standing == "recommended":
+        standing = "tested"
     if standing == "recommended" and runners_core.runner_family(path) != family:
         standing = "tested"
     if standing == "custom":
@@ -44,7 +53,11 @@ def _runner_label(path: Path, family: str = "") -> str:
 
 
 def discover_runners(
-    kind: str = "", *, include_default: bool = True, deck_mode: bool = False
+    kind: str = "",
+    *,
+    include_default: bool = True,
+    deck_mode: bool = False,
+    pin: runners_core.RunnerSpec | None = None,
 ) -> list[tuple[str, str]]:
     """Return ``(label, value)`` pairs for the runner picker.
 
@@ -56,13 +69,15 @@ def discover_runners(
     ``include_default=False`` is for a profile whose ``wine_binary`` is what will
     actually run: then the pinned DW-Proton is not an option at all. ``deck_mode``: Steam
     Deck mode applies to this game, so the default is its Deck runner (b29 final review).
+    ``pin``: the build the signed file names for this game, which is then its default (#2609).
     """
     entries: list[tuple[str, str]] = []
     proton_default = kind in runners_core.PROTON_DEFAULT_BACKENDS
     family = ""
     if proton_default and include_default:
         family = runners_core.default_family(kind, deck_mode=deck_mode)
-        tag = runners_core.pinned_tag(family) or "DW-Proton"
+        own = pin.tested[0] if pin is not None and pin.tested else None
+        tag = own or runners_core.pinned_tag(family) or "DW-Proton"
         entries.append((f"Default · recommended ({tag})", ""))
     seen: set[str] = set()
     for path in runners_core.all_runners():
@@ -70,7 +85,7 @@ def discover_runners(
         if key in seen:
             continue
         seen.add(key)
-        entries.append((_runner_label(path, family), key))
+        entries.append((_runner_label(path, family, pin), key))
     if not proton_default:
         entries.append((SYSTEM_WINE, ""))
     return entries
@@ -164,7 +179,7 @@ class ExtrasMixin:
         if not text:
             self.note.setText(f"No {what} is set yet.")
             return
-        target = Path(text).expanduser()
+        target = Path(os.path.expanduser(text))
         if not target.exists():
             self.note.setText(f"The {what} does not exist yet: {target}")
             return
@@ -217,7 +232,7 @@ class ExtrasMixin:
             self._fetch_button.setEnabled(False)
         self.note.setText("Searching for artwork…")
 
-        task = CallTask(lambda: artwork.fetch_all(snapshot, title=title))
+        task = CallTask(lambda: artwork.fetch_all(snapshot, title=title), droppable=True)
         task.signals.done.connect(
             lambda found: self._on_art_fetched(profile_name, found)
         )
@@ -237,9 +252,9 @@ class ExtrasMixin:
 
         self._pending_art = dict(paths)
         cover = paths.get("cover") or next(iter(paths.values()))
-        self.background.setText(str(cover))
+        self.cover.setText(str(cover))
         self.note.setText(f"Fetched {count_text(len(paths), 'image')} to {Path(cover).parent}")
-        self._search_reapply_soon()  # the Background field now shows other text (#1855)
+        self._search_reapply_soon()  # the Cover field now shows other text (#1855)
 
     def _on_art_failed(self, message: str) -> None:
         if self._fetch_button is not None:
@@ -278,11 +293,30 @@ class ExtrasMixin:
         self._open_runners_dialog()
         self.disk_space_panel.refresh()
 
+    def app_only(self) -> bool:
+        """Whether the page shows Nadare's own settings and no game's."""
+        return self._app_only
+
     def _tab_shown(self, index: int) -> None:
         # Switching to the tab because a search found its first hit must not start a
         # disk walk; only a real tab click does. The clear-time switch back is quiet too.
         if index == self._app_tab and not self._search_applying:
             self.disk_space_panel.refresh_if_stale()
+
+    def _runner_profile(self) -> dict[str, object]:
+        """What decides this game's own runner build (#2609): its kind and where it is."""
+        profile: dict[str, object] = {"backend": getattr(self, "_backend_kind", "")}
+        config = getattr(self, "_config", None)
+        name = getattr(self, "_profile", None)
+        if config is not None and name:
+            try:
+                saved = config.profile(name)
+            except KeyError:
+                return profile
+            for key in ("install_dir", "prefix", "wineprefix"):
+                if value := runners_core.profile_value(saved, key):
+                    profile[key] = value
+        return profile
 
     def _update_runner_behind(self) -> None:
         """Say when the build this game is fixed to is older than the tested pin (#1595)."""
@@ -293,7 +327,7 @@ class ExtrasMixin:
         text = self.runner.currentText()
         listed = index >= 0 and self.runner.itemText(index) == text
         value = self.runner.itemData(index) if listed else text
-        profile: dict[str, object] = {"runner": str(value or "")}
+        profile = {**self._runner_profile(), "runner": str(value or "")}
         config = getattr(self, "_config", None)
         name = getattr(self, "_profile", None)
         if config is not None and name:
@@ -303,6 +337,18 @@ class ExtrasMixin:
                 wine = None
             if wine:
                 profile["wine_binary"] = wine
+        settings = getattr(config, "data", None)
+        other = gamerunner.needs_family(
+            profile, settings if isinstance(settings, dict) else None
+        )
+        if other is not None:
+            _used, family, tag = other
+            label.setText(
+                i18n.tr("This game needs {family}. It was tested with {tag}.",
+                        family=runners_core.RUNNERS[family].name, tag=tag)
+            )
+            self._set_widget_visible(label, True)
+            return
         behind = runners_core.behind_pin(profile)
         if behind is None:
             label.setText("")
@@ -320,7 +366,9 @@ class ExtrasMixin:
         self.runner.clear()
         data = getattr(getattr(self, "_config", None), "data", None)
         deck = steamdeck.applies(data if isinstance(data, dict) else {}, self._backend_kind)
-        entries = discover_runners(self._backend_kind, deck_mode=deck)
+        default = runners_core.default_family(self._backend_kind, deck_mode=deck)
+        own = gamerunner.pin_args(ExtrasMixin._runner_profile(self), default)
+        entries = discover_runners(self._backend_kind, deck_mode=deck, **own)
         if not getattr(self, "_runner_default_applies", True):
             # An explicit wine_binary runs instead of the default pinned runner.
             entries = [
@@ -334,8 +382,8 @@ class ExtrasMixin:
         matched = index >= 0
         if index < 0 and selected in runners_core.RUNNERS:
             # A family id (``"dwproton"``) means that family's pinned, tested build.
-            tag = runners_core.pinned_tag(selected) or selected
-            default = runners_core.default_family(self._backend_kind, deck_mode=deck)
+            profile = ExtrasMixin._runner_profile(self)
+            tag = gamerunner.tag_for(profile, selected) or selected
             label = "recommended" if selected == default else "tested"
             self.runner.insertItem(0, f"{tag} · {label} (pinned)", selected)
             index = 0
@@ -347,7 +395,8 @@ class ExtrasMixin:
             matched = True
         elif index < 0 and selected and _is_runner_folder(selected):
             # A Proton tree of the user's own (not in Nadare's list) works: say so (#331 F-10).
-            self.runner.insertItem(0, f"Custom · {Path(selected).expanduser().name}", selected)
+            name = Path(os.path.expanduser(selected)).name
+            self.runner.insertItem(0, f"Custom · {name}", selected)
             index = 0
             matched = True
         elif index < 0 and selected:
@@ -357,4 +406,6 @@ class ExtrasMixin:
             index = self.runner.findData("")
             matched = True
         self.runner.setCurrentIndex(max(0, index))
+        if (edit := self.runner.lineEdit()) is not None:
+            edit.setCursorPosition(0)  # a narrow box shows the start of a long name, not its end
         return matched

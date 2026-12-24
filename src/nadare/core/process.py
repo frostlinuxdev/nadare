@@ -31,6 +31,7 @@ from typing import Any
 from . import atomicfile, launchenv, location, paths, runneruse
 from .config import profile_value
 from .events import Cancel, Emitter, Event, emitter, mask
+from .launchenv import is_secret_name
 
 #: How long ``run`` waits after a cancel before escalating to SIGKILL.
 GRACE_SECONDS = 5.0
@@ -39,8 +40,6 @@ REAP_SECONDS = 5.0
 LOCK_DIR_NAME = "locks"
 #: Where a host ``true`` can live; NixOS has neither /bin/true nor /usr/bin/true (#2262).
 TRUE_CANDIDATES = ("/bin/true", "/usr/bin/true", "/run/current-system/sw/bin/true")
-log = logging.getLogger(__name__)
-
 log = logging.getLogger(__name__)
 
 
@@ -105,29 +104,10 @@ _SHIM_MARKERS = (
     "/.local/share/shims",
 )
 _SYSTEM_DIRS = ("/usr/bin", "/bin")
-#: Credential-looking variables (matched case-insensitively) never reach a game.
-_SECRET_SUFFIXES = (
-    "_TOKEN",
-    "_SECRET",
-    "_API_KEY",
-    "_APIKEY",
-    "_ACCESS_KEY",
-    "_SECRET_KEY",
-    "_PRIVATE_KEY",
-    "_PASSWORD",
-    "_PASSWD",
-    "_CREDENTIALS",
-)
-_SECRET_PREFIXES = ("AWS_", "SSH_", "GPG_", "CZN_")
 
 
 def _system_python_exists() -> bool:
     return any(os.access(os.path.join(d, "python3"), os.X_OK) for d in _SYSTEM_DIRS)
-
-
-def is_secret_name(name: str) -> bool:
-    upper = name.upper()
-    return upper.endswith(_SECRET_SUFFIXES) or upper.startswith(_SECRET_PREFIXES)
 
 
 def drop_secret_env(env: Mapping[str, str]) -> dict[str, str]:
@@ -136,7 +116,11 @@ def drop_secret_env(env: Mapping[str, str]) -> dict[str, str]:
     For launches that start the user's own programs (a script, the Steam client): only the
     secrets go; ``PATH`` and the Python variables stay as the user set them (#811).
     """
-    return {key: value for key, value in env.items() if not is_secret_name(key)}
+    return {
+        key: value
+        for key, value in env.items()
+        if key in launchenv.AUTH_FILE_PATHS or not is_secret_name(key)
+    }
 
 
 def sanitize_game_env(
@@ -155,7 +139,7 @@ def sanitize_game_env(
     back to, so a machine whose only Python is a shim keeps working.
     Names in ``preserve`` restore deliberate user/backend settings afterwards.
     """
-    out = {key: value for key, value in env.items() if not is_secret_name(key)}
+    out = drop_secret_env(env)
     venv = out.get("VIRTUAL_ENV", "").rstrip("/")
     has_system_python = _system_python_exists()
     if has_system_python:
@@ -260,12 +244,12 @@ def build_env(
     extra: Mapping[str, str] | None = None,
     *,
     base: Mapping[str, str] | None = None,
+    sandboxed: bool = False,
 ) -> dict[str, str]:
     """Return a child environment.
 
-    Only the host variables allowed by :mod:`launchenv` or profile ``pass_env``
-    are inherited, so ``DISPLAY``, ``WAYLAND_DISPLAY``, ``XAUTHORITY``,
-    ``DBUS_SESSION_BUS_ADDRESS`` and friends survive; Nadare's XDG roots are then
+    :mod:`launchenv` filters host variables before any backend settings. Pass
+    ``sandboxed=True`` for a game Sandbox. Nadare's XDG roots are then
     pinned so children never write to a hard-coded ``~/.local``. Profile
     ``prefix``/``runner`` become ``WINEPREFIX``/``PROTONPATH`` when set. ``extra``
     is merged last and can override anything except the profile's own prefix and
@@ -274,14 +258,7 @@ def build_env(
     runner pins ``PROTONPATH``. A conflicting ``extra`` value for those is ignored
     with a warning.
     """
-    env = launchenv.inherit(os.environ if base is None else base, profile)
-    # Prefix allow-list entries must not implicitly opt host credentials in.
-    passed = launchenv.pass_names(profile)
-    dropped = tuple(sorted(key for key in env if key not in passed and is_secret_name(key)))
-    for key in dropped:
-        del env[key]
-    if dropped:
-        log.debug("Launch environment dropped credential names: %s", ", ".join(dropped))
+    env = launchenv.inherit(os.environ if base is None else base, profile, sandboxed=sandboxed)
 
     env["XDG_DATA_HOME"] = _xdg_home(paths.data_dir())
     env["XDG_CONFIG_HOME"] = _xdg_home(paths.config_dir())
@@ -398,7 +375,8 @@ def iter_processes() -> Iterator[ProcessInfo]:
         cmdline, exe, name = _read_cmdline(pid)
         if not cmdline and not exe:
             continue
-        yield ProcessInfo(pid=pid, name=name or Path(cmdline[0]).name, cmdline=cmdline, exe=exe)
+        name = name or Path(cmdline[0] if cmdline else exe or "").name
+        yield ProcessInfo(pid=pid, name=name, cmdline=cmdline, exe=exe)
 
 
 @dataclass(frozen=True)

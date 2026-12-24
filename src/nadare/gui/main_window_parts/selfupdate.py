@@ -83,10 +83,13 @@ class SelfUpdateMixin:
         self._notice_update_failed = False
         # A notice fixed by this release can now offer it (banner and game page).
         self.game.set_update_offer(str(info.version))
-        if getattr(self, "_notice", None) is not None and not self.notice_banner.isHidden():
+        if getattr(self, "_notice", None) is not None and self._notice_is_up():
             self._show_notice_banner()
+        # Short enough for the sidebar with names; the hover text says it in full.
         self.update_button.setText(f"Update: v{info.version}")
-        self.update_button.setToolTip(f"{info.name}\n{self._update_url}")
+        self.update_button.setToolTip(
+            f"Nadare v{info.version} is available.\n{self._update_url}"
+        )
         self.update_button.setVisible(True)
         self._update_version = str(info.version)
         if self.config.data.get("dismissed_update") != self._update_version:
@@ -112,9 +115,10 @@ class SelfUpdateMixin:
     def _dismiss_update(self) -> None:
         """Hide the banner for this release; the sidebar button stays."""
         self.update_banner.hide_banner()
-        self.config.data["dismissed_update"] = self._update_version
         try:
-            self.config.save()
+            with self.config.locked():
+                self.config.data["dismissed_update"] = self._update_version
+                self.config.save()
         except OSError:
             log.debug("could not remember the dismissed update", exc_info=True)
 
@@ -199,9 +203,12 @@ class SelfUpdateMixin:
         self._close_update_progress()
         self._restart_target = Path(str(new))
         self._notice_update_failed = False
-        if self._notice_offers_update() and not self.notice_banner.isHidden():
+        if self._notice_offers_update() and self._notice_is_up():
             self._show_notice_banner()
-        self.update_button.setText("Restart to finish updating")
+        self.update_button.setText("Restart to update")
+        self.update_button.setToolTip(
+            f"Nadare v{self._update_version} is installed. Restart to start using it."
+        )
         self.update_banner.show_message(
             f"Nadare v{self._update_version} is installed. Restart to start using it.",
             "Restart",
@@ -213,7 +220,7 @@ class SelfUpdateMixin:
         if self._notice_offers_update() and self._self_update.can_update(self._update_info):
             self._notice_update_failed = True
             self.update_banner.show_message("Nadare update failed.", "Retry")
-            if not self.notice_banner.isHidden():
+            if self._notice_is_up():
                 self._show_notice_banner()
             self._show_update_failure(message)
             return

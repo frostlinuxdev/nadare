@@ -15,7 +15,6 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlparse
 
 from ..core import maintenance
 from ..core.news import (
@@ -24,6 +23,7 @@ from ..core.news import (
     expiry_ms,
     feed_summary,
     http_get_json,
+    https_on,
     is_expired,
 )
 
@@ -90,16 +90,7 @@ def _validated_url(value: Any) -> str | None:
         return None
     if url.startswith("//"):
         url = "https:" + url
-    parsed = urlparse(url)
-    if parsed.scheme != "https":
-        return None
-    if parsed.hostname != IMAGE_HOST:
-        return None
-    if parsed.username or parsed.password:
-        return None
-    if parsed.port is not None:
-        return None
-    return url
+    return https_on(url, IMAGE_HOSTS)
 
 
 def _article_url(
@@ -109,13 +100,7 @@ def _article_url(
     article_url: str = ARTICLE_URL,
 ) -> str:
     """Prefer an on-site ``link``; otherwise use the canonical article URL."""
-    link = str(raw.get("link") or "").strip()
-    if link:
-        parsed = urlparse(link)
-        if parsed.scheme == "https" and parsed.hostname in link_hosts:
-            if not parsed.username and not parsed.password and parsed.port is None:
-                return link
-    return article_url.format(id=news_id)
+    return https_on(raw.get("link"), link_hosts) or article_url.format(id=news_id)
 
 
 def _item(
@@ -135,7 +120,7 @@ def _item(
         return None
     try:
         published = int(raw.get("publishTime") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         published = 0
     # The site's own label ("Events") beats the raw type ("activity").
     category = str(raw.get("typeLabel") or "").strip()

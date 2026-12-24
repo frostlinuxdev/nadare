@@ -224,8 +224,11 @@ class NetmarbleLoginMixin:
             self.ctx.set("nm_device_key", key)
             return key
 
-    def _session_checked(self) -> tuple[Session | None, bool]:
-        """The usable session, and True when a remembered sign-in could not be read (#2283)."""
+    def _session_checked(self, *, background: bool = False) -> tuple[Session | None, bool]:
+        """The usable session, and True when a remembered sign-in could not be read (#2283).
+
+        ``background``: a status check, which must not ask for a refused unlock again.
+        """
         name = self.ctx.name
         with _LOCK:
             live = _LIVE.get(name)
@@ -235,30 +238,37 @@ class NetmarbleLoginMixin:
                 return None, False
             if name in _CACHE:
                 return _CACHE[name], False
-            store = _store()
-            try:
-                raw = store.get(name)
-            except SecretStoreError as exc:
-                # Type names only: the message can carry text from the keyring (#2283).
-                cause = exc.__cause__
-                log.warning(
-                    "saved login for %s could not be read: %s%s",
-                    name,
-                    type(exc).__name__,
-                    f" ({type(cause).__name__})" if cause is not None else "",
-                )
-                return None, True
-            if (
-                raw is None
-                and not getattr(store, "keyring_available", True)
-                and getattr(store, "secure", False)
-            ):
-                # No sealed copy yet and no Secret Service in this process (e.g. Steam shortcut):
-                # do not cache as "nothing saved", and report the keyring as unreadable (#2283).
-                return None, True
-            saved = _decode(raw)
-            _CACHE[name] = saved
-            return saved, False
+            wipes = _WIPES.get(name, 0)
+        # Outside the lock: this can wait on the desktop's unlock window.
+        store = _store()
+        try:
+            raw = store.get(name, background=True) if background else store.get(name)
+        except SecretStoreError as exc:
+            # Type names only: the message can carry text from the keyring (#2283).
+            cause = exc.__cause__
+            log.warning(
+                "saved login for %s could not be read: %s%s",
+                name,
+                type(exc).__name__,
+                f" ({type(cause).__name__})" if cause is not None else "",
+            )
+            return None, True
+        if (
+            raw is None
+            and not getattr(store, "keyring_available", True)
+            and getattr(store, "secure", False)
+        ):
+            # No sealed copy yet and no Secret Service in this process (e.g. Steam shortcut):
+            # do not cache as "nothing saved", and report the keyring as unreadable (#2283).
+            return None, True
+        saved = _decode(raw)
+        with _LOCK:
+            live = _LIVE.get(name)
+            if live is not None:
+                return live, False
+            if _WIPES.get(name, 0) != wipes:
+                return None, False  # forgotten while it was being read
+            return _CACHE.setdefault(name, saved), False
 
     def _session(self) -> Session | None:
         return self._session_checked()[0]
@@ -294,7 +304,7 @@ class NetmarbleLoginMixin:
     # ---- GameBackend contract ----------------------------------------------
     def status(self):  # type: ignore[no-untyped-def]
         result = super().status()  # type: ignore[misc]
-        session = self._session()
+        session = self._session_checked(background=True)[0]
         expired = bool(session and netmarble.is_expired(session))
         result.data["logged_in"] = bool(session) and not expired
         # The game cannot start without a token: ask for the login before Launch.
@@ -336,7 +346,7 @@ class NetmarbleLoginMixin:
         """Sign in through the one-click helper; ``None`` when it is missing or failed."""
         cmd = signin_helper.command()
         settings = getattr(self.ctx.config, "data", None) or {}
-        if cmd is None and signin_helper.wanted(settings):
+        if cmd is None and signin_helper.wanted(settings, profile=self.ctx.name):
             self.ctx.emit(Event("step", "Downloading the Netmarble sign-in window…"))
             try:
                 signin_helper.install(emit=self.ctx.emit, cancel=self.ctx.cancel)

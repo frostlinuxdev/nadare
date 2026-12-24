@@ -231,7 +231,9 @@ def build_handoff(
 def device_id(data_dir: Path, prefix: Path) -> str:
     """36 hex digits: the launcher's registry value if it ran, else a value kept per profile."""
     try:
-        registry = (prefix / "system.reg").read_text(encoding="utf-8", errors="replace")
+        registry = atomicfile.read_regular_text(
+            prefix / "system.reg", max_bytes=atomicfile.REG_READ_LIMIT, errors="replace"
+        )
     except OSError:
         registry = ""
     match = re.search(r'"DeviceUDID"="([0-9A-Fa-f]{36})"', registry)

@@ -33,7 +33,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import download, paths, sandbox, selfupdate
+from . import download, ownerlease, paths, sandbox, selfupdate
 from .events import Cancel, Cancelled
 
 log = logging.getLogger(__name__)
@@ -74,6 +74,19 @@ PIN = Pin(
 
 #: Settings key holding the user's answer to the download offer: "download" or "paste".
 CHOICE_KEY = "signin_window"
+#: Answers given for a sign-in that has not worked yet, by profile. Kept out of the settings, so
+#: that no save writes one down before its sign-in succeeded (#2573).
+_answers: dict[str, str] = {}
+
+
+def answer_once(profile: str, choice: str) -> None:
+    """Use ``choice`` for ``profile``'s next sign-in only."""
+    _answers[profile] = choice
+
+
+def take_answer(profile: str) -> str | None:
+    """The answer given for ``profile``'s sign-in, which is over now."""
+    return _answers.pop(profile, None)
 
 
 def offer_needed(settings: dict, pin: Pin | None = None) -> bool:
@@ -84,10 +97,10 @@ def offer_needed(settings: dict, pin: Pin | None = None) -> bool:
     return command(pin) is None
 
 
-def wanted(settings: dict, pin: Pin | None = None) -> bool:
+def wanted(settings: dict, pin: Pin | None = None, *, profile: str = "") -> bool:
     """The user said yes to the download (and this Nadare has one to fetch)."""
     pin = pin or PIN
-    return pin.published and settings.get(CHOICE_KEY) == "download"
+    return pin.published and (_answers.get(profile) or settings.get(CHOICE_KEY)) == "download"
 
 
 class HelperError(Exception):
@@ -253,7 +266,9 @@ def install(pin: Pin | None = None, *, emit=None, cancel: Cancel | None = None) 
     base = root()
     base.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=".install-", dir=base))
+    lease: ownerlease.Lease | None = None
     try:
+        lease = ownerlease.take(work)  # a start-up tidy-up leaves a running install alone
         archive = work / "helper.tar.gz"
         try:
             download.download(
@@ -284,6 +299,8 @@ def install(pin: Pin | None = None, *, emit=None, cancel: Cancel | None = None) 
             shutil.rmtree(dest)
         os.replace(unpacked / EXECUTABLE, dest)
     finally:
+        if lease is not None:
+            lease.release()
         shutil.rmtree(work, ignore_errors=True)
     # Older helpers go; only folders an install marked as a helper, nothing else in here (#2004).
     for other in base.iterdir():

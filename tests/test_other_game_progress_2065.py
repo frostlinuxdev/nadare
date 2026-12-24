@@ -165,7 +165,7 @@ def _assert_azur_page_has_nothing_of_dna(win: MainWindow) -> None:
     # Console.
     assert game.console.toPlainText() == ""
     # Primary button and the busy-only controls around it.
-    assert game.primary.text() == "LAUNCH", game.primary.text()
+    assert game.primary.text() == "PLAY", game.primary.text()
     assert game.primary.isEnabled()
     assert game.primary.toolTip() == ""
     assert game.pause_button.isHidden()

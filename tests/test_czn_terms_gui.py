@@ -285,7 +285,7 @@ def test_after_a_failed_login_the_user_is_told_they_are_already_logged_in(
         window._on_terms_agreed("czn", "login")
         window._on_terms_agreed("czn", "launch")
         assert "logged in" in notes[0].lower() and "log in again" not in notes[0].lower()
-        assert "launch" in notes[1].lower()
+        assert "press play" in notes[1].lower()
     finally:
         window.close()
         window.deleteLater()

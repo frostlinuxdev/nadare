@@ -354,6 +354,7 @@ def window(qtbot, tmp_path, monkeypatch):
     monkeypatch.setattr(artwork, "fetch", lambda *args, **kwargs: None)
     monkeypatch.setattr(flatpakgl, "problem", lambda: BAD)
     seen = SimpleNamespace(restarts=[], quit=0, busy=0)
+    monkeypatch.setattr(flatpakgl, "can_restart", lambda: True)
     monkeypatch.setattr(
         flatpakgl, "restart_nadare", lambda sock, **k: seen.restarts.append(sock) or True
     )

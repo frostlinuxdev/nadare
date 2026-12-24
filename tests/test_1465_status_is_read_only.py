@@ -21,7 +21,6 @@ _SCANNERS = (
     "nadare.backends.winegame",
     "nadare.backends.winegame_parts.launching",
     "nadare.backends.steam",
-    "nadare.backends.script",
     "nadare.backends.launcher",
 )
 

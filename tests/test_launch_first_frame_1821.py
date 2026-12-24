@@ -19,13 +19,11 @@ from _backend_helpers import make_context, write_exe
 from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtWidgets import QMessageBox
 
-from nadare.backends import script as script_mod
 from nadare.backends import wine, winegame
 from nadare.backends.direct import DirectBackend
 from nadare.backends.direct_games import DnaBackend
 from nadare.backends.direct_wuwa import WutheringWavesBackend
 from nadare.backends.launcher import NikkeBackend
-from nadare.backends.script import ScriptBackend
 from nadare.backends.wine import WineBackend
 from nadare.backends.winegame_parts import launching
 from nadare.core import gamesandbox, launch_window, process, runlock, sandbox
@@ -196,26 +194,6 @@ def test_wineboot_and_installer_commands_do_not_get_the_first_frame_env(tmp_path
         _argv, env = backend._prefix_command(argv)
         for name in FIRST_FRAME_ENV:
             assert name not in env
-
-
-def test_a_script_launch_does_not_get_the_first_frame_env(tmp_path, monkeypatch):
-    _clear_layer_env(monkeypatch)
-    write_exe(tmp_path / "run.sh", "#!/bin/sh\necho hi\n")
-    captured = {}
-
-    def fake_stream(argv, env, **kwargs):
-        captured.update(env)
-        return 0
-
-    monkeypatch.setattr(script_mod, "stream", fake_stream)
-    backend = ScriptBackend(
-        make_context(
-            tmp_path, "script", {"launch_exe": "run.sh", "install_dir": str(tmp_path)}
-        )
-    )
-    assert backend.launch() == 0
-    for name in FIRST_FRAME_ENV:
-        assert name not in captured
 
 
 @pytest.mark.parametrize("flatpak", [False, True])

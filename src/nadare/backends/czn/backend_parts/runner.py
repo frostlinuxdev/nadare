@@ -11,8 +11,8 @@ import logging
 from pathlib import Path
 
 from ....core import download as net
+from ....core import gamerunner, steamdeck
 from ....core import runners as core_runners
-from ....core import steamdeck
 from ....core.backends import (
     BackendError,
 )
@@ -46,7 +46,12 @@ class RunnerMixin:
     # ---- runner ------------------------------------------------------------
     def _installed_pinned(self, rid: str) -> Path | None:
         """The already-installed *tested* release of ``rid``, if there is a whole one."""
-        return core_runners.installed_pinned(rid)
+        return core_runners.installed_pinned(rid, **self._pin_args(rid))
+
+    def _pin_args(self, rid: str) -> dict:
+        """This game's own build of the family ``rid``; ``{}`` when it has none (#2609)."""
+        profile = {**self.ctx.profile, "backend": getattr(self, "kind", None)}
+        return gamerunner.pin_args(profile, rid)
 
     def _pinned_runner(self, rid: str) -> Path:
         """The tested release of ``rid``: reuse it when installed, else download it once.
@@ -59,6 +64,8 @@ class RunnerMixin:
         pinned = self._installed_pinned(rid)
         if pinned is not None and core_runners.needs_reinstall(pinned):
             # The player asked for it from the crash box (#2161).
+            if core_runners.repair_must_wait(pinned, self.ctx.emit):
+                return pinned
             self.ctx.emit(
                 Event("log", f"runner {pinned.name}: downloading it again, as asked after a crash")
             )
@@ -69,6 +76,8 @@ class RunnerMixin:
             bad = core_runners.verify_runner(pinned, full=True, cancel=self.ctx.cancel)
             if not bad:
                 core_runners.mark_full_check_done(pinned)
+                return pinned
+            if core_runners.repair_must_wait(pinned, self.ctx.emit):
                 return pinned
             self.ctx.emit(
                 Event("log", f"runner {pinned.name} failed file check; downloading it again")
@@ -100,6 +109,7 @@ class RunnerMixin:
             return core_runners.install(
                 rid, latest=latest, emit=self.ctx.emit, cancel=self.ctx.cancel,
                 **({"force": True} if force else {}),
+                **({} if latest else self._pin_args(rid)),
             )
         except Cancelled:
             raise

@@ -8,6 +8,7 @@ An older profile with no ``secure_mode`` whose folder is the home folder, a fold
 
 from __future__ import annotations
 
+import contextlib
 import copy
 
 import pytest
@@ -116,6 +117,9 @@ class _Cfg:
         self.data = dict(data or {})
         self.notice = notice
         self.saved = 0
+
+    def locked(self):
+        return contextlib.nullcontext()
 
     def save(self):
         self.saved += 1

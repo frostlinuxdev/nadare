@@ -62,8 +62,7 @@ def test_the_header_buttons_and_cover_fit_the_smallest_window(window, qapp, prof
     assert window.width() == window.minimumWidth()
     assert page.more_button.isVisible()
     assert _right_edge(page.more_button, window) <= limit
-    assert page.art_label.isVisible()  # the cover always has a pixmap (a placeholder at worst)
-    assert _right_edge(page.art_label, window) <= limit
+    assert page.art.isHidden()  # the smallest page keeps its room for the text and buttons
 
 
 def test_a_retired_game_offers_remove_not_retry(window, qapp, monkeypatch):

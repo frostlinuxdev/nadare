@@ -188,10 +188,10 @@ def test_split_prefix_goes_only_in_the_default_library(tmp_path, monkeypatch):
     libraries.add_library(cfg, linux)
     default = libraries.default_root()
     default.mkdir(parents=True, exist_ok=True)
-    assert pairedstorage.suggest_prefix_library(cfg, needed_bytes=0) == (default, True)
+    assert pairedstorage.check_prefix_library(default, is_default=True, needed_bytes=0) is None
     # The Default library on NTFS: another Linux library is never used instead.
     _ntfs_with_links(monkeypatch, default)
-    assert pairedstorage.suggest_prefix_library(cfg, needed_bytes=0) is None
+    assert pairedstorage.check_prefix_library(default, is_default=True, needed_bytes=0) is not None
 
 
 # ---- Add game ------------------------------------------------------------------------------

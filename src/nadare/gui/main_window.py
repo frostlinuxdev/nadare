@@ -21,25 +21,24 @@ from typing import Any
 
 from PyQt6.QtCore import (
     QEvent,
+    QPoint,
     Qt,
     QThreadPool,
     QTimer,
     pyqtSignal,
 )
+from PyQt6.QtGui import QDesktopServices as QDesktopServices
 
 # Names that tests and callers reach through this module; the code that uses them moved to
 # main_window_parts/ (#1248). Re-exported so ``main_window.X`` is still the same object.
-from PyQt6.QtGui import QDesktopServices as QDesktopServices  # noqa: E402
+from PyQt6.QtGui import QPainter, QPixmap  # noqa: E402
 from PyQt6.QtWidgets import (
     QApplication,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
     QProgressDialog,
-    QPushButton,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -58,6 +57,7 @@ from ..core import (
     selfupdate,
     steamstore,
     storage,
+    storeicons,
 )
 from ..core import backends as core_backends  # noqa: E402, F401
 from ..core import libraries as core_libraries
@@ -76,10 +76,13 @@ from ..core.directkinds import DIRECT_KINDS
 from ..core.eta import EtaEstimator, format_eta
 from ..core.events import Event
 from . import i18n, notify, steam_setup, steam_wiring
+from .ambient import Ambient, PageStack
 from .banner import InfoBanner
 from .downloads_page import DownloadRow, DownloadsPage, downloads_label
 from .game_view import GameSnapshot, GameView
-from .library import LibraryPage, profile_art_candidates, profile_title
+from .icon_tiles import icon_candidates
+from .images import ImageLoader
+from .library import LibraryPage, profile_art_candidates, profile_title, recent_art_candidates
 from .main_window_parts.accounts import (
     AccountsMixin,
 )
@@ -143,13 +146,15 @@ from .main_window_parts.window_state import (
 )
 from .nm_paste import NetmarblePasteDialog
 from .operation_presentation import OperationPresentation
+from .posters import landscape_first
+from .rail import WIDE_FROM, Brand, Rail, RailButton, Toast
 from .safety_check import SafetyCheckSignals, SafetyCheckTask, SafetyResultDialog
 from .selfupdate_flow import SelfUpdateFlow
 from .settings import SettingsPage
 from .sidebar import SidebarGames
 from .store_flow import StoreFlow
 from .terms_dialog import TermsDialog
-from .theme import app_icon, apply_theme, brand_pixmap, repolish, scaled
+from .theme import app_icon, apply_theme, repolish, scaled
 from .workers import PAUSABLE, BackendController, InstallOverview
 
 PAGE_LIBRARY = 0
@@ -179,6 +184,23 @@ def game_log_folders(profiles: Any) -> dict[str, tuple[Path | None, Path | None]
         for name, profile in dict(profiles).items()
         if isinstance(profile, dict)
     }
+
+
+def _page_art(games: list[tuple[str, dict]], shown: str) -> tuple[str, list[str]]:
+    """The first of ``games`` with art on the disk, and its files (off the GUI thread).
+
+    ``shown`` is the game whose own settings are open: they never show another game.
+    """
+    name, paths = "", []
+    for name, profile in games:
+        # The picture without a logo first: a store's wide art has the game's name in it.
+        paths = []
+        for candidates in (profile_art_candidates, recent_art_candidates):
+            found = [path for path in candidates(profile) if Path(path).is_file()]
+            paths = paths or landscape_first(found)
+        if paths or name == shown:
+            break
+    return name, paths
 
 
 class MainWindow(
@@ -213,8 +235,6 @@ class MainWindow(
     sandbox_broad_found = pyqtSignal(object)
     flatpak_reach_found = pyqtSignal(object)
     sandbox_trust_found = pyqtSignal(object)
-    #: deleted, bytes freed (``object``: a Qt int is 32-bit), failed
-    runner_cleanup_done = pyqtSignal(int, object, int)
     #: Unused WuWa resource tiers measured in the background: ``(profile, items)``.
     quality_cleanup_ready = pyqtSignal(str, object)
     #: Missing Flatpak packages were installed (or failed): ``(ok, message)``.
@@ -281,6 +301,7 @@ class MainWindow(
         self._quit_after_games = False
         #: True once the window is really closing: callbacks must not start new work.
         self._closing = False
+        self._icons_asked: set[str] = set()  # games whose icon was looked up this session
         self._confirming_close = False
         self._terms_dialog: TermsDialog | None = None
         #: Open Netmarble paste boxes, by profile (Mongil's sign-in).
@@ -330,6 +351,8 @@ class MainWindow(
         self._play_updates: dict[str, None] = {}
         #: Profiles whose Remember-me change arrived while a worker owned them.
         self._remember_pending: set[str] = set()
+        #: What an earlier, cut-off Uninstall had recorded, while a new one runs.
+        self._earlier_removals: dict[str, object] = {}
         #: Backend kinds whose patch index is currently being refreshed in the background.
         self._patch_refreshing: set[str] = set()
         self._patch_refresh_tasks: dict[str, Any] = {}
@@ -379,7 +402,6 @@ class MainWindow(
         self.sandbox_broad_found.connect(self._show_sandbox_broad)
         self.flatpak_reach_found.connect(self._show_flatpak_reach)
         self.sandbox_trust_found.connect(self._ask_sandbox_trust)
-        self.runner_cleanup_done.connect(self._runner_cleanup_finished)
         self.quality_cleanup_ready.connect(self._offer_quality_cleanup)
         self._start_update_check()
         self._start_notices_check()
@@ -388,6 +410,8 @@ class MainWindow(
         self._start_shortcut_repair()
         # After start-up settles: a bumped runner pin is fetched before the next Play (#1425).
         self._startup_timer(20_000, self._start_runner_prefetch)
+        self._schedule_runner_recheck()
+        self._startup_timer(2_000, self._renew_covers)
         self._startup_timer(3_000, self._start_sandbox_broad_check)
         self._startup_timer(3_000, self._start_flatpak_reach_check)
         self._startup_timer(3_000, self._start_sandbox_trust_check)
@@ -526,8 +550,14 @@ class MainWindow(
 
         root.addWidget(self._build_sidebar())
 
-        self.stack = QStackedWidget()
-        self.library = LibraryPage(ensure_ready=self._ensure_library_cards)
+        self.ambient = Ambient(self)
+        self._ambient_images = ImageLoader(capacity=8, parent=self)
+        self._ambient_for: tuple | None = None
+        self._ambient_asked = 0
+        self.stack = PageStack(self.ambient)
+        self.library = LibraryPage(
+            ensure_ready=self._ensure_library_cards, waiting=lambda: self._library_stale
+        )
         self.game = GameView()
         self.settings = SettingsPage()
         self.store = StoreFlow()
@@ -545,7 +575,8 @@ class MainWindow(
         right_column.setContentsMargins(0, 0, 0, 0)
         right_column.setSpacing(0)
         right_column.addWidget(self.update_banner)
-        self.notice_banner = InfoBanner()
+        # "Later" promised a return that a dismissed notice never makes (#2822).
+        self.notice_banner = InfoBanner(dismiss_text="Dismiss")
         self.notice_banner.action_clicked.connect(self._open_notice_link)
         self.notice_banner.dismissed.connect(self._dismiss_notice)
         self._notice = None
@@ -567,6 +598,14 @@ class MainWindow(
         right_column.addWidget(self.graphics_banner)
         right_column.addWidget(self.stack, 1)
         root.addWidget(right, 1)
+        self.toast = Toast(self.stack)
+        # On a game page the key art runs on under the rail.
+        self._fit_rail()
+        self.rail.art = self._paint_rail_art
+        self.game.hero.source_changed.connect(self.rail.update)
+        self.game.scroll.verticalScrollBar().valueChanged.connect(lambda _value: self.rail.update())
+        self.stack.currentChanged.connect(self._on_page_changed)
+        self.ambient.changed.connect(self.rail.update)
 
         # UI intent -> controller / navigation.
         self.library.open_game.connect(self.open_game)
@@ -586,9 +625,6 @@ class MainWindow(
         self.game.graphics_api_chosen.connect(self._on_graphics_api_chosen)
         self.game.page_option_toggled.connect(self._on_page_option_toggled)
         self.game.settings_requested.connect(self.open_settings)
-        saved_notice = self.config.data.get("page_notice_expanded")
-        self.game.set_notice_preference(saved_notice if isinstance(saved_notice, bool) else None)
-        self.game.notice_preference_changed.connect(self._save_notice_preference)
         self.game.set_console_preference(bool(self.config.data.get("output_expanded", False)))
         self.game.console_preference_changed.connect(self._save_console_preference)
         self.game.remove_requested.connect(self._on_remove_requested)
@@ -612,6 +648,7 @@ class MainWindow(
         self.game.removed_here_requested.connect(self._mark_removed_here)
         self.game.waiting_crash_reported.connect(self._operations.mark_waiting_crash_shown)
         self.settings.saved.connect(self._on_settings_saved)
+        self.settings.app_saved.connect(self._on_app_settings_saved)
         self.settings.notice.connect(lambda _profile, text: self._set_side_status(text))
         self.settings.download_requested.connect(self._on_quality_download_requested)
         self.settings.cancelled.connect(self._leave_settings)
@@ -625,62 +662,37 @@ class MainWindow(
         self.sidebar_games.play_game.connect(self._library_play)
         self.sidebar_games.remove_game.connect(self._on_remove_requested)
         self.sidebar_games.favourite_toggled.connect(self._on_favourite_toggled)
-        self.sidebar_games.open_game.connect(lambda name: self._guarded(self.open_game, name))
+        self.sidebar_games.open_game.connect(
+            lambda name: self._guarded(self._open_from_sidebar, name)
+        )
 
     def _build_sidebar(self) -> QWidget:
-        sidebar = QWidget()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(scaled(208))
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(scaled(14), scaled(22), scaled(14), scaled(20))
-        side.setSpacing(6)
+        self.rail = Rail()
+        side = QVBoxLayout(self.rail)
+        side.setContentsMargins(0, scaled(20), 0, scaled(12))
+        side.setSpacing(scaled(6))
+        middle = Qt.AlignmentFlag.AlignHCenter
 
-        brand_row = QHBoxLayout()
-        brand_row.setSpacing(11)
-        mark = QFrame()
-        mark.setObjectName("BrandMark")
-        mark.setFixedSize(36, 36)
-        mark_layout = QVBoxLayout(mark)
-        mark_layout.setContentsMargins(0, 0, 0, 0)
-        self.brand_mark_icon = QLabel()
-        self.brand_mark_icon.setObjectName("BrandGlyph")
-        self.brand_mark_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.brand_mark_icon.setPixmap(brand_pixmap(24))
-        mark_layout.addWidget(self.brand_mark_icon)
-        brand_row.addWidget(mark)
-        brand = QLabel("NADARE")
-        brand.setObjectName("Brand")
-        # First public releases are betas: say so where people look first.
-        # 雪崩 ("nadare" = avalanche) sits on the same row as the pill.
-        self.beta_pill = QLabel("BETA")
-        self.beta_pill.setObjectName("Pill")
-        self.beta_pill.setProperty("state", "info")
-        self.beta_pill.setToolTip(
-            f"Nadare {__version__}, a beta: expect bugs. "
-            "Use Report a problem on a game's page to tell us what went wrong."
+        # First public releases are betas: the mark says so, and the version is at the foot.
+        about = (
+            f"Nadare 雪崩 {__version__}, a beta: expect bugs. "
+            "Use Report a problem in a game's More menu to tell us what went wrong."
         )
-        self.brand_cjk = QLabel("雪崩")
-        self.brand_cjk.setObjectName("BrandCJK")
-        brand_col = QVBoxLayout()
-        brand_col.setSpacing(3)
-        brand_col.addWidget(brand)
-        pill_row = QHBoxLayout()
-        pill_row.setSpacing(6)
-        pill_row.addWidget(self.brand_cjk)
-        pill_row.addWidget(self.beta_pill)
-        pill_row.addStretch(1)
-        brand_col.addLayout(pill_row)
-        brand_row.addLayout(brand_col)
-        brand_row.addStretch(1)
-        side.addLayout(brand_row)
+        self.brand = Brand(about)
+        self.brand_mark, self.brand_mark_icon = self.brand.mark, self.brand.icon
+        self.wordmark, self.brand_cjk = self.brand.word, self.brand.cjk
+        self.beta_pill = self.brand.beta
+        self.brand.toggle.clicked.connect(self._toggle_names)
+        side.addWidget(self.brand)
+        side.addSpacing(scaled(10))
+        self.sidebar_games = SidebarGames()
+        side.addWidget(self.sidebar_games, 1)
+        side.addSpacing(scaled(6))
         self.version_label = QLabel(f"v{__version__}")
-        self.version_label.setObjectName("Hint")
-        self.version_label.setToolTip("The Nadare version you are running.")
-        side.addWidget(self.version_label)
+        self.version_label.setObjectName("RailVersion")
+        self.version_label.setToolTip(about)
         # Shown only when the startup check finds a newer release.
-        self.update_button = QPushButton()
-        self.update_button.setObjectName("GhostButton")
-        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_button = RailButton("", "update", accent=True)
         self.update_button.setVisible(False)
         self.update_button.clicked.connect(self._on_update_clicked)
         self._update_url = ""
@@ -703,65 +715,122 @@ class MainWindow(
                 threading.Thread(
                     target=selfupdate.cleanup_previous, args=(running,), daemon=True
                 ).start()
-        side.addSpacing(8)
-        side.addWidget(self.update_button)
-        side.addSpacing(26)
-
-        nav_label = QLabel("LIBRARY")
-        nav_label.setObjectName("Section")
-        side.addWidget(nav_label)
-        side.addSpacing(4)
-
-        self.store_button = QPushButton("Store")
-        self.store_button.setObjectName("NavItem")
-        self.store_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.store_button = RailButton("Store", "store")
         self.store_button.clicked.connect(lambda: self._guarded(self.show_store))
-        side.addWidget(self.store_button)
-
-        self.library_button = QPushButton("Library")
-        self.library_button.setObjectName("NavItem")
-        self.library_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.library_button = RailButton("Library", "library")
         self.library_button.clicked.connect(lambda: self._guarded(self.show_library))
-        side.addWidget(self.library_button)
-
-        self.downloads_button = QPushButton("Downloads")
-        self.downloads_button.setObjectName("NavItem")
-        self.downloads_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.downloads_button = RailButton("Downloads", "download")
         self.downloads_button.clicked.connect(lambda: self._guarded(self.show_downloads))
-        side.addWidget(self.downloads_button)
-
-        self.settings_button = QPushButton("Settings")
-        self.settings_button.setObjectName("NavItem")
-        self.settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_button = RailButton("Settings", "gear")
         self.settings_button.clicked.connect(self._open_settings_from_sidebar)
-        side.addWidget(self.settings_button)
+        for button in (
+            self.update_button,
+            self.library_button,
+            self.store_button,
+            self.downloads_button,
+            self.settings_button,
+        ):
+            side.addWidget(button, 0, middle)
+        side.addWidget(self.version_label, 0, middle)
 
-        side.addSpacing(20)
-        self.sidebar_games = SidebarGames()
-        side.addWidget(self.sidebar_games, 1)
-
-        divider = QFrame()
-        divider.setObjectName("SideDivider")
-        divider.setFixedHeight(1)
-        side.addWidget(divider)
-        side.addSpacing(12)
-
-        status_row = QHBoxLayout()
-        status_row.setSpacing(7)
-        self._status_dot = QLabel("●")
-        self._status_dot.setObjectName("Accent")
-        self._status_dot.setAccessibleName("No game selected")
-        self._status_dot.setToolTip("No game selected")
-        status_row.addWidget(self._status_dot)
-        self.side_status = QLabel("No game selected")
-        self.side_status.setObjectName("Dim")
+        # The newest status, never shown itself: the toast has the messages worth a look.
+        self.side_status = QLabel("No game selected", self)
+        self.side_status.hide()
+        self.side_status.setTextFormat(Qt.TextFormat.PlainText)
         self.side_status.setWordWrap(True)
         self.side_status.setToolTip("No game selected")
-        status_row.addWidget(self.side_status, 1)
-        side.addSpacing(6)
-        side.addLayout(status_row)
+        return self.rail
 
-        return sidebar
+    def _fit_rail(self) -> None:
+        """Names or icons alone: as chosen, but a narrow window has no room for names."""
+        room = self.width() >= scaled(WIDE_FROM)
+        wide = room and bool(self.config.data.get("sidebar_names", False))
+        self.brand.toggle.setVisible(room)
+        if self.rail.wide != wide:
+            buttons = self.rail.findChildren(RailButton)
+            for part in (self.rail, self.brand, self.sidebar_games, *buttons):
+                part.set_wide(wide)
+        self.library.show_brand(not wide)
+        if self.game.hero.art_inset != self.rail.width():
+            self.game.hero.art_inset = self.rail.width()
+            self.game.update()
+
+    def _toggle_names(self) -> None:
+        """Kept for the next start; a full disk still leaves it changed for now."""
+        with contextlib.suppress(OSError), self.config.locked():
+            self.config.data["sidebar_names"] = not self.rail.wide
+            self.config.save()
+        self._fit_rail()
+
+    def _paint_rail_art(self, painter: QPainter) -> bool:
+        if self.stack.currentWidget() is not self.game:
+            at = self.rail.mapTo(self, QPoint(0, 0))
+            self.ambient.paint(painter, self.size(), at)
+            return True
+        offset = self.game.mapTo(self.centralWidget(), QPoint(0, 0)).y()
+        return self.game.paint_art_beside(painter, self.rail.width(), offset)
+
+    def _light_page(self) -> None:
+        """Light the pages with the art of the open game, else of the one played last."""
+        if self.stack.currentWidget() is self.game:
+            return  # it has its own art, over the whole page
+        shown = self._settings_return if self.stack.currentWidget() is self.settings else ""
+        art = self.game.hero.source()
+        if shown and shown == self._current_profile and art is not None:
+            self._ambient_asked += 1  # a lookup still running is out of date
+            self._ambient_for = (shown, ())  # exactly what that game's own page shows
+            self.ambient.set_art(art)
+            return
+        profiles = self.config.profiles
+        names = sorted(
+            profiles, key=lambda each: str(profiles[each].get("last_played") or ""), reverse=True
+        )
+        if self._current_profile in profiles:
+            names.insert(0, self._current_profile)
+        if self.stack.currentWidget() is self.library:
+            names = []  # its large picture is there already
+        games = [(name, dict(profiles[name])) for name in names]
+        self._ambient_asked += 1
+        asked = self._ambient_asked
+
+        def ready(found: object) -> None:
+            if asked == self._ambient_asked and not self._closing:
+                self._light_with(*found)
+
+        # The names of the art files are looked up on the disk: not on the GUI thread.
+        from .workers import CallTask
+
+        task = CallTask(lambda: _page_art(games, shown), droppable=True)
+        task.signals.done.connect(ready)
+        QThreadPool.globalInstance().start(task)
+
+    def _light_with(self, name: str, paths: list[str]) -> None:
+        """Light the pages with the first of ``paths`` that can be read; none leaves them plain."""
+        wanted = (name, tuple(paths))
+        if wanted == self._ambient_for:
+            return
+        self._ambient_for = wanted
+
+        def light(art: QPixmap | None) -> None:
+            if self._ambient_for == wanted:
+                self.ambient.set_art(art)
+
+        if paths:
+            self._ambient_images.request(paths, 1600, 900, light, cover=True)
+        else:
+            light(None)
+
+    def _on_page_changed(self, _index: int) -> None:
+        self._light_page()
+        self.rail.update()
+        self._sync_notice_banner()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        if getattr(self, "toast", None) is not None:  # built after the sidebar and the pages
+            self._fit_rail()
+        if getattr(self, "toast", None) is not None and self.toast.isVisible():
+            self.toast.reposition()
 
     def _wire_controller(self) -> None:
         self.controller.backend_event.connect(self._on_event)
@@ -786,6 +855,7 @@ class MainWindow(
             lambda name: self.controller.start_now(name, self._can_pause_profile)
         )
         self.downloads.open_requested.connect(self.open_game)
+        self.downloads.store_requested.connect(self.show_store)
         self.downloads.predownload_requested.connect(self._predownload_action)
         self.predownloads.paused.connect(self._on_predownload_paused)
         self.downloads.update_requested.connect(self._update_from_downloads)
@@ -811,17 +881,26 @@ class MainWindow(
             repolish(button)
 
     def _set_side_status(self, text: str) -> None:
-        """Set the sidebar footer, with the full text available as a tooltip."""
+        """Say ``text`` for a moment at the top of the page."""
+        self._note_status(text)
+        if text:
+            self.toast.pop(text)
+
+    def _say_error(self, text: str) -> None:
+        """Say what went wrong at the top of the page; it stays until it is closed."""
+        self._set_side_status(text)
+        toast = getattr(self, "toast", None)
+        if toast is not None:
+            toast.hold()
+
+    def _note_status(self, text: str) -> None:
+        """Keep ``text`` as the last status without a message: the page already shows it."""
         self.side_status.setText(text)
         self.side_status.setToolTip(text)
-        self._status_dot.setAccessibleName(text)
-        self._status_dot.setToolTip(text)
 
     def show_unexpected_error(self) -> None:
         """An action raised an error nobody caught; the traceback is in the log."""
-        self._set_side_status(
-            i18n.tr("Something went wrong. Use Report a problem to send the details.")
-        )
+        self._say_error(i18n.tr("Something went wrong. Use Report a problem to send the details."))
 
     def _game_title(self, profile: str) -> str:
         """The human title for ``profile`` (falling back to its key)."""
@@ -837,13 +916,16 @@ class MainWindow(
             self._refresh_library_cards()
 
     def _refresh_library_cards(self) -> None:
-        """Build the Library grid now and replay the statuses already known."""
+        """Build the Library grid now, with the statuses already known."""
         self._library_stale = False
-        self.library.refresh(self.config.profiles)
-        for name, snap in self._snapshots.items():
-            st = snap.get("status")
-            if st is not None and name in self.config.profiles:
-                self.library.set_state(name, st)
+        known = {
+            name: snap["status"]
+            for name, snap in self._snapshots.items()
+            if snap.get("status") is not None and name in self.config.profiles
+        }
+        self.library.refresh(self.config.profiles, known)
+        for name, status in known.items():
+            self.library.set_state(name, status)
 
     def refresh_library(self, *, update_cards: bool = True) -> None:
         """Rebuild the library cards and the sidebar game list from the config."""
@@ -856,20 +938,63 @@ class MainWindow(
             if name not in current:
                 self.predownloads.forget(name)
                 self._clear_predownload_progress(name)
+                self.library.forget(name)
+                self._snapshots.pop(name, None)  # or a new game of that name shows it
             self._update_retry.pop(name, None)
         # Start-up calls this too. Do not immediately offer a game just removed with files kept.
         if not self._known_profiles - current:
             self.settings.libraries_panel.rescan(self.config)
         self._known_profiles = current
-        if update_cards:
+        if update_cards and not self._library_stale:
             self._refresh_library_cards()
         else:
-            self._library_stale = True
+            self._library_stale = True  # built when the Library is opened (#2806)
         self.sidebar_games.set_hide_uninstalled(
             bool(self.config.data.get("sidebar_hide_uninstalled", False))
         )
         self.sidebar_games.set_profiles(self.config.profiles)
+        self._fetch_icons()
         self.store.set_installed_kinds(frozenset(steamstore.installed_kinds(self.config.profiles)))
+
+    def _fetch_icons(self) -> None:
+        """Get the icons of games that are new here, off the GUI thread."""
+        from .workers import CallTask
+
+        games = [dict(profile) for profile in self.config.profiles.values()]
+        kinds = {kind for kind in map(storeicons.key, games) if kind}
+        if kinds <= self._icons_asked or self._closing:
+            return
+        self._icons_asked |= kinds
+
+        def ready(changed: object) -> None:
+            if changed and not self._closing:
+                self.sidebar_games.reload_icons()
+
+        task = CallTask(lambda: storeicons.refresh(games), droppable=True)
+        task.signals.done.connect(ready)
+        QThreadPool.globalInstance().start(task)
+
+    def _renew_covers(self) -> None:
+        """Replace covers the project's list has newer ones for, off the GUI thread."""
+        from ..core import artwork
+        from .workers import CallTask
+
+        if self._closing:
+            return
+        games = [dict(profile) for profile in self.config.profiles.values()]
+
+        def ready(changed: object) -> None:
+            if self._closing:
+                return
+            if changed:
+                self.library.reload_art()
+            self.store.grid.renew_art()
+
+        task = CallTask(
+            lambda: artwork.renew_covers(games, stopped=lambda: self._closing), droppable=True
+        )
+        task.signals.done.connect(ready)
+        QThreadPool.globalInstance().start(task)
 
     def _on_favourite_toggled(self, profile: str, favourite: bool) -> None:
         """Persist a library pin and update both copies of the cover."""
@@ -885,7 +1010,7 @@ class MainWindow(
                 error = str(exc)
         self.refresh_library()
         if error:
-            self._set_side_status(i18n.tr("Could not save this choice: {error}", error=error))
+            self._say_error(i18n.tr("Could not save this choice: {error}", error=error))
 
     def _remember_active(self, name: str) -> None:
         """Reopen this game next start (the config's ``active_profile``)."""
@@ -904,7 +1029,7 @@ class MainWindow(
         self._current_profile = ""
         self._set_active_nav("library")
         self.sidebar_games.set_active("")
-        self._set_side_status("Library")
+        self._note_status("Library")
 
     def show_store(self) -> None:
         self.store.show_grid()
@@ -912,7 +1037,7 @@ class MainWindow(
         self._current_profile = ""
         self._set_active_nav("store")
         self.sidebar_games.set_active("")
-        self._set_side_status("Store")
+        self._note_status("Store")
         self.store.grid.focus_search()
 
     def show_downloads(self) -> None:
@@ -922,7 +1047,7 @@ class MainWindow(
         self._current_profile = ""
         self._set_active_nav("downloads")
         self.sidebar_games.set_active("")
-        self._set_side_status("Downloads")
+        self._note_status("Downloads")
 
     def _read_download_files(self) -> None:
         """Refresh local locks and cover paths off the GUI thread, once per poll."""
@@ -979,9 +1104,12 @@ class MainWindow(
             if interrupted and facts.extensions.get("update_interrupted") is not True:
                 operation = "install"
             updates[name] = DownloadRow(
-                name, self._game_title(name), operation,
+                name,
+                self._game_title(name),
+                operation,
                 "interrupted" if interrupted else "available",
-                detail=" · ".join(filter(None, (versions, size))), blocked=blocked,
+                detail=" · ".join(filter(None, (versions, size))),
+                blocked=blocked,
                 art=self._download_covers.get(name, ()),
             )
         return updates
@@ -1084,18 +1212,16 @@ class MainWindow(
         return self._group_runner_rows(rows)
 
     def _download_art(self, name: str) -> tuple[str, ...]:
-        """The cover candidates a Downloads row tries, as the library card does (#1623)."""
+        """The icon files a Downloads row tries, the same as the rail's (#1623)."""
         profile = self.config.profiles.get(name)
-        return tuple(profile_art_candidates(profile)) if isinstance(profile, dict) else ()
+        return tuple(icon_candidates(profile)) if isinstance(profile, dict) else ()
 
     def _refresh_downloads(self, force: bool = False) -> None:
         """Keep the Downloads entry's count current, and the list when the page is open."""
         if self._closing:
             return
         overview = self.controller.install_overview()
-        active = (
-            len(overview.running) + len(overview.waiting) + self._runner_active_count()
-        )
+        active = len(overview.running) + len(overview.waiting) + self._runner_active_count()
         updates = self._available_updates(overview)
         early = [row.state for row in self._predownload_rows()]
         active += early.count("running")
@@ -1152,9 +1278,7 @@ class MainWindow(
             ),
         )
         self.game.set_found_copy(self._found_copy_path(profile))
-        self.game.set_unfinished_removal(
-            pending.removal_leftovers(self.config.profiles[profile])
-        )
+        self.game.set_unfinished_removal(pending.removal_leftovers(self.config.profiles[profile]))
         self.game.set_safety_result(safetycheck.load_result(profile))
         self.game.set_safety_running(
             self._safety_task is not None and self._safety_task.profile == profile
@@ -1174,19 +1298,21 @@ class MainWindow(
         self._sync_external(profile)
         self._start_patch_index_refresh(profile)
         self.stack.setCurrentIndex(PAGE_GAME)
-        self._set_active_nav("library")
+        self._set_active_nav("game")  # the game's own tile is marked
         self.sidebar_games.set_active(profile)
         title = self._game_title(profile)
         snap_status = snp.get("status")
-        running = bool(
-            gamefacts.is_running(snap_status)
-        )
-        self._set_side_status(f"Playing {title}" if running else f"Viewing {title}")
+        running = bool(gamefacts.is_running(snap_status))
+        self._note_status(f"Playing {title}" if running else f"Viewing {title}")
+        self._sync_notice_banner()
+        self.rail.update()
         self._operations.sync_paused(profile, self.controller.paused_operation(profile))
         operation_view = self._operations.view(profile)
         if operation_view.busy is not None:
             self.game.set_busy(
-                operation_view.busy, waiting_crash_shown=operation_view.waiting_crash_shown
+                operation_view.busy,
+                waiting_crash_shown=operation_view.waiting_crash_shown,
+                started_at=operation_view.started_at,
             )
             for past in operation_view.events:
                 self.game.append_event(past)
@@ -1202,6 +1328,12 @@ class MainWindow(
             if operation_view.paused is not None:
                 self.game.set_paused(operation_view.paused)
 
+    def _open_from_sidebar(self, profile: str) -> None:
+        """Clicking the game whose page is open does nothing: a rebuild makes the picture jump."""
+        if self.stack.currentIndex() == PAGE_GAME and self._current_profile == profile:
+            return
+        self.open_game(profile)
+
     def _guarded(self, action: Any, *args: Any) -> None:
         """Run a sidebar navigation, first asking when Settings holds unsaved edits (#852)."""
         if self.stack.currentIndex() == PAGE_SETTINGS and not self.settings.confirm_leave():
@@ -1209,13 +1341,14 @@ class MainWindow(
         action(*args)
 
     def _open_settings_from_sidebar(self) -> None:
-        """Clicking Settings while on Settings keeps the form as it is."""
+        """The rail opens Nadare's own settings; a game's are behind the gear on its page."""
         if self.stack.currentIndex() == PAGE_SETTINGS:
-            return
-        self.open_settings()
+            if self.settings.app_only() or not self.settings.confirm_leave():
+                return
+        self.open_settings(app=True)
 
-    def open_settings(self) -> None:
-        profile = self._current_profile
+    def open_settings(self, *, app: bool = False) -> None:
+        profile = "" if app else self._current_profile
         self._settings_return = profile
         if profile and profile in self.config.profiles:
             self.settings.load(self.config, profile)
@@ -1225,9 +1358,9 @@ class MainWindow(
             self.settings.load_app_only(self.config)
             status = "Settings · Nadare"
         self.stack.setCurrentIndex(PAGE_SETTINGS)
-        self._set_active_nav("settings")
-        self.sidebar_games.set_active("")
-        self._set_side_status(status)
+        self._set_active_nav("" if profile else "settings")
+        self.sidebar_games.set_active(profile)
+        self._note_status(status)
 
     def _open_move(self, profile: str) -> None:
         """Open Settings on the tab where the game can be moved."""
@@ -1240,6 +1373,7 @@ class MainWindow(
         # Empty profile (app-only Settings) opens an app-level report, not the active game (#2503).
         selected = profile if profile in self.config.profiles else ""
         self._report_dialog = ReportDialog(self, selected)
+        self._report_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         if hasattr(self._report_dialog, "set_bundle_context"):
             self._report_dialog.set_bundle_context(
                 config=self.config.data,
@@ -1429,16 +1563,14 @@ class MainWindow(
             "Remove the old KiboTL English patch? Nadare no longer offers it. The original "
             "Japanese files are put back."
         )
-        box = QMessageBox(QMessageBox.Icon.Question, i18n.tr("Japanese (original)"), text,
-                          parent=self)
+        box = QMessageBox(
+            QMessageBox.Icon.Question, i18n.tr("Japanese (original)"), text, parent=self
+        )
         go = box.addButton(i18n.tr("Restore Japanese"), QMessageBox.ButtonRole.AcceptRole)
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
         box.exec()
         return box.clickedButton() is go
-
-    def _tell(self, title: str, text: str) -> None:
-        QMessageBox.information(self, title, text)
 
     def _on_language_requested(self, profile: str, choice: str) -> None:
         """Apply the Language entry the user picked, after the tool's own notice (#2054)."""
@@ -1477,8 +1609,11 @@ class MainWindow(
         if tool is None:
             return
         entry = next(
-            (t for t in externalpatch.TRANSLATIONS
-             if t.tool_id == tool.id and t.language == language),
+            (
+                t
+                for t in externalpatch.TRANSLATIONS
+                if t.tool_id == tool.id and t.language == language
+            ),
             None,
         )
         hints = []
@@ -1495,18 +1630,25 @@ class MainWindow(
             )
         elif holder is not None and holder.id != tool.id:
             hints.append(
-                i18n.tr("Nadare first puts the Japanese text back from {other}.",
-                        other=holder.short)
+                i18n.tr(
+                    "Nadare first puts the Japanese text back from {other}.", other=holder.short
+                )
             )
         if not tool.headless and entry is not None and entry.more_languages:
             hints.append(
-                i18n.tr("In {tool}'s window, choose {language} or another language, then "
-                        "apply it.", tool=tool.short, language=language)
+                i18n.tr(
+                    "In {tool}'s window, choose {language} or another language, then apply it.",
+                    tool=tool.short,
+                    language=language,
+                )
             )
         elif not tool.headless:
             hints.append(
-                i18n.tr("In {tool}'s window, choose {language}, then apply it.",
-                        tool=tool.short, language=language)
+                i18n.tr(
+                    "In {tool}'s window, choose {language}, then apply it.",
+                    tool=tool.short,
+                    language=language,
+                )
             )
         if entry is not None and entry.more_languages:
             hints.append(i18n.tr(externalpatch.COMMUNITY_NOTE))  # i18n: dynamic
@@ -1696,9 +1838,10 @@ class MainWindow(
         """The user removed this empty game folder: stop reading it as a lost drive (#2368)."""
         data = self.config.profiles.get(profile)
         if isinstance(data, dict) and path:
-            storage.mark_removed_here(data, path)
             try:
-                self.config.save()
+                with self.config.locked():
+                    storage.mark_removed_here(data, path)
+                    self.config.save()
             except OSError as exc:
                 QMessageBox.critical(
                     self,
@@ -1772,10 +1915,17 @@ class MainWindow(
         if profile == self._current_profile and self.controller.is_paused(profile):
             self.game.set_paused(self.controller.paused_operation(profile))
 
+    def _on_app_settings_saved(self) -> None:
+        self._refresh_tray_icon()
+        self.refresh_library()
+
     def _on_settings_saved(self, profile: str) -> None:
         self._sync_remember(profile)
         self._refresh_tray_icon()
         self.refresh_library()
+        snap = self._snapshots.get(profile, {})
+        for key in ("media", "media_at"):  # the background may have been changed
+            snap.pop(key, None)
         self._leave_settings()
 
     def _on_quality_download_requested(self, profile: str) -> None:
@@ -1886,7 +2036,9 @@ class MainWindow(
         self._sync_profiles_from_disk()
         if profile not in self.config.profiles:
             return False
-        if not self.controller.start(profile, operation, payload):
+        # A removal runs outside the controller, which would start the new job beside it.
+        removing = self._busy.get(profile) == "remove"
+        if removing or not self.controller.start(profile, operation, payload):
             if not silent:
                 QMessageBox.information(
                     self,
@@ -1936,10 +2088,15 @@ class MainWindow(
         full = profile == self._current_profile or autoupdate.enabled(
             self.config.profiles.get(profile, {})
         )
-        if (not self._version_due(profile, now, full=full) or self._auto_exiting()
-                or self._auto_playing() or self._checking_play
-                or self.controller.is_busy(profile) or self.controller.paused_operation(profile)
-                or self.predownloads.is_busy(profile)):
+        if (
+            not self._version_due(profile, now, full=full)
+            or self._auto_exiting()
+            or self._auto_playing()
+            or self._checking_play
+            or self.controller.is_busy(profile)
+            or self.controller.paused_operation(profile)
+            or self.predownloads.is_busy(profile)
+        ):
             return False
         mode = "game_page" if full else "library"
         if not self._start(profile, "check_update", payload=mode, silent=True):
@@ -1964,7 +2121,9 @@ class MainWindow(
         return bool(
             self.config.data.get("check_updates", True)
             and (last is None or not 0 <= now - last < PAGE_UPDATE_CHECK_INTERVAL)
-            and now >= self._update_retry.get(profile, (0, 0))[1]
+            # A wait longer than the longest one means the clock was set back.
+            and not 0 < self._update_retry.get(profile, (0, 0))[1] - now
+            <= PAGE_UPDATE_CHECK_INTERVAL
             and self._has_direct_manifest(profile)
         )
 
@@ -2014,7 +2173,9 @@ class MainWindow(
     def _start_media(self, profile: str) -> bool:
         """Kick off the game-page art: the publisher feed where there is one, a hero otherwise."""
         data = self.config.profiles.get(profile)
-        if not data or not supports_hero(str(data.get("backend") or "")):
+        if not data:
+            return False
+        if not data.get("custom_background") and not supports_hero(str(data.get("backend") or "")):
             return False
         return self._start(profile, "media", silent=True)
 
@@ -2103,6 +2264,7 @@ class MainWindow(
             return
         titles = [self._game_title(p) for p in self.controller.launching_profiles()]
         notify.send(*notify.still_running_text(titles))
+
 
 #: The real Stop download question; tests stub the method (conftest) and call this one directly.
 _REAL_ASK_CANCEL_CHOICE = MainWindow._ask_cancel_choice

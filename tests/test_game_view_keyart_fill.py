@@ -8,12 +8,12 @@ from contextlib import contextmanager
 import pytest
 from PyQt6.QtCore import QPoint
 from PyQt6.QtGui import QColor, QPainter, QPixmap
-from PyQt6.QtWidgets import QApplication, QWidget
+from PyQt6.QtWidgets import QApplication
 
 from nadare.core.backends import Status
 from nadare.core.news import NewsResult
 from nadare.gui import theme
-from nadare.gui.game_view import GameView, HeroCard
+from nadare.gui.game_view import FIRST_SCREEN_PEEK, GameView
 from nadare.gui.images import ImageLoader
 
 
@@ -87,20 +87,21 @@ def tail_pixels(view):
     return [
         image.pixelColor(round(x * ratio), round(y * ratio)).rgba()
         for x in (hero.center().x(), hero.right() - 20)
-        for y in (hero.bottom() + 30, content.height() - 50)
+        for y in (content.height() * 2 // 3, content.height() - 50)
     ]
 
 
-def test_no_news_art_reaches_below_the_header(qapp, monkeypatch):
+def test_no_news_art_fills_the_page_to_its_bottom(qapp, monkeypatch):
     with page(qapp, monkeypatch) as view:
         assert view.news_frame.isHidden()
+        assert view.hero.height() >= view.scroll.viewport().height()
         painted = tail_pixels(view)
         before = launch_rect(view)
         view.hero.set_source(None)
         qapp.processEvents()
         plain = tail_pixels(view)
         assert all(a != b for a, b in zip(painted, plain, strict=True)), (
-            "art stops at the hero header"
+            "the art stops above the bottom of the page"
         )
         view.set_media("fixture-keyart")
         view.set_news(NewsResult(items=[{"id": "1", "title": "News"}]))
@@ -108,47 +109,26 @@ def test_no_news_art_reaches_below_the_header(qapp, monkeypatch):
         assert launch_rect(view) == before
 
 
-def test_news_keeps_the_original_hero_and_page_pixels(qapp, monkeypatch):
+def test_news_changes_neither_the_first_screen_art_nor_the_page_below_it(qapp, monkeypatch):
+    def pixels(view, spots):
+        image = view.scroll.widget().grab().toImage()
+        ratio = image.devicePixelRatio()
+        return [image.pixelColor(round(x * ratio), round(y * ratio)).rgba() for x, y in spots]
+
+    with page(qapp, monkeypatch) as view:
+        width, height = view.hero.width(), view.hero.height()
+        art = [(x, y) for x in (2, width - 30) for y in (30, height // 2, height - 30)]
+        without_news = pixels(view, art)
+        launch = launch_rect(view)
     with page(qapp, monkeypatch, news=True) as view:
-        before = launch_rect(view)
+        assert not view.news_frame.isHidden()
+        assert launch_rect(view) == launch
+        assert pixels(view, art) == without_news
         content = view.scroll.widget()
-        plain_page = QWidget()
-        plain_page.setObjectName("Page")
-        plain_page.setStyleSheet(theme.stylesheet())
-        plain_page.resize(content.size())
-        plain_page.show()
+        content.setMinimumHeight(1400)  # a long feed: the page goes on past the window
         qapp.processEvents()
-        actual_page = content.grab().toImage()
-        expected_page = plain_page.grab().toImage()
-        ratio = actual_page.devicePixelRatio()
-        for y in (0, content.height() // 2, content.height() - 20):
-            assert actual_page.pixelColor(0, round(y * ratio)) == expected_page.pixelColor(
-                0, round(y * ratio)
-            )
-        plain_page.close()
-        plain_page.deleteLater()
-        # The old hero painter is still the reference when news occupies the page.
-        reference = HeroCard()
-        reference.setStyleSheet(theme.stylesheet())
-        reference.resize(view.hero.size())
-        reference.set_source(artwork())
-        reference.show()
-        qapp.processEvents()
-        background = QPixmap(view.hero.size() * view.devicePixelRatioF())
-        background.setDevicePixelRatio(view.devicePixelRatioF())
-        view.hero.render(background, flags=QWidget.RenderFlag.DrawWindowBackground)
-        actual = background.toImage()
-        expected = reference.grab().toImage()
-        ratio = actual.devicePixelRatio()
-        for x in (view.hero.width() - 30, view.hero.width() - 100):
-            for y in (30, view.hero.height() // 2, view.hero.height() - 30):
-                assert actual.pixelColor(round(x * ratio), round(y * ratio)) == expected.pixelColor(
-                    round(x * ratio), round(y * ratio)
-                )
-        reference.close()
-        reference.deleteLater()
-        painted = tail_pixels(view)
+        below = [(2, height + FIRST_SCREEN_PEEK + 4), (2, content.height() - 20)]
+        painted = pixels(view, below)
         view.hero.set_source(None)
         qapp.processEvents()
-        assert tail_pixels(view) == painted
-        assert launch_rect(view) == before
+        assert pixels(view, below) == painted

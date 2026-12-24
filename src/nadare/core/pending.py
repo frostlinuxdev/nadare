@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import gamefacts
+
 REMOVAL = "removal_pending"  # removal._PENDING_REMOVAL
 ORIGINALS = "move_originals_pending"  # relocate.PENDING_ORIGINALS
 IN_PROGRESS = "move_in_progress"  # relocate.MOVE_IN_PROGRESS
@@ -68,6 +70,15 @@ def _where(value: Any) -> str:
     except (OSError, ValueError):
         there = False
     return f"{text} ({'still there' if there else 'gone'})"
+
+
+def shows_unfinished_removal(status: Any) -> bool:
+    """Whether a page with this status may say that an Uninstall did not finish.
+
+    An installed game, or one part-way through an update, was installed again since.
+    """
+    facts = gamefacts.CommonStatus.from_status(status)
+    return facts.state == "not_installed" and not facts.extensions.get("update_interrupted")
 
 
 def removal_leftovers(profile: Mapping[str, Any]) -> list[str]:

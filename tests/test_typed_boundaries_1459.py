@@ -164,7 +164,7 @@ def test_explicit_verify_outcome_is_validated():
         VerifyResult("passsed")
 
 
-@pytest.mark.parametrize("kind", ["script", "direct-bd2", "launcher-nikke"])
+@pytest.mark.parametrize("kind", ["steam", "direct-bd2", "launcher-nikke"])
 def test_representative_backends_project_without_interpreting_extensions(kind, tmp_path):
     from _backend_helpers import make_context
 

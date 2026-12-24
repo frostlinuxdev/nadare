@@ -87,8 +87,9 @@ def slug(profile: str) -> str:
 def _quote_exec(arg: str) -> str:
     """Quote one ``Exec`` argument per the Desktop Entry spec.
 
-    A literal backslash is doubled for the general value escape and then again
-    for the quoted argument; control characters use the value spelling (``\\n``)
+    The quoted argument puts a backslash before ``"``, `````, ``$`` and a backslash; the general
+    value escape then doubles that backslash (a single one makes GLib refuse the whole value,
+    #2654). Control characters use the value spelling (``\\n``)
     instead of silently changing the path.
     """
     arg = arg.replace("%", "%%")
@@ -105,7 +106,7 @@ def _quote_exec(arg: str) -> str:
         elif ch == "\r":
             escaped.append("\\r")
         elif ch in '"`$':
-            escaped.append("\\" + ch)
+            escaped.append("\\\\" + ch)
         elif ord(ch) < 0x20 or ord(ch) == 0x7F:
             escaped.append(" ")
         else:
@@ -657,16 +658,6 @@ def repair_stale_desktop_entries(
 # ---------------------------------------------------------------------------
 # Steam shortcuts.vdf
 # ---------------------------------------------------------------------------
-_STRING_KEYS = ("AppName", "Exe", "StartDir", "icon", "ShortcutPath", "LaunchOptions")
-_INT_KEYS = (
-    "IsHidden",
-    "AllowDesktopConfig",
-    "AllowOverlay",
-    "OpenVR",
-    "Devkit",
-    "DevkitOverrideAppID",
-    "LastPlayTime",
-)
 _SHORTCUTS_HEADER = b"\x00shortcuts\x00"
 
 
@@ -890,7 +881,9 @@ def _write_shortcuts(path: Path, entries: list[dict[str, Any]]) -> None:
         if not first.exists():
             _atomic_write_bytes(first, original, 0o644)
         _atomic_write_bytes(path.with_name(path.name + ".nadare-prev"), original, 0o644)
-    _atomic_write_bytes(path, vdf_dumps(entries), 0o644)
+    # Steam's own file: a link there (dotfile setups) stays a link, as with its config files.
+    # The file behind a link, so a linked shortcuts.vdf stays a link (#2673).
+    _atomic_write_bytes(Path(os.path.realpath(path)), vdf_dumps(entries), 0o644)
 
 
 def _steam_target(argv: list[str]) -> tuple[str, str]:

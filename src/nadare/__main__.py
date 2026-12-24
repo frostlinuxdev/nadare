@@ -14,11 +14,17 @@ import sys
 from collections.abc import Sequence
 
 from .app import build_parser, run_cli
+from .core import imagecodec
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI. Returns the process exit code."""
-    return run_cli(argv)
+    try:
+        return run_cli(argv)
+    finally:
+        # As the GUI does: the cover migration's thread may still be inside Qt image code, and
+        # Python finalising under it crashes the process after its work is done (#1062).
+        imagecodec.close()
 
 
 __all__ = ["main", "build_parser"]

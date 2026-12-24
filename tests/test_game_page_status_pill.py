@@ -37,6 +37,10 @@ def view(_one_qapplication):
     page.deleteLater()
 
 
+#: Too narrow for the long status in any test font; the window itself is never this small.
+NARROW = 220
+
+
 def _settle(page: GameView, width: int, height: int = 800) -> None:
     page.resize(width, height)
     page.show()
@@ -51,7 +55,7 @@ def _one_line_height(label) -> int:
 
 def test_long_status_is_one_line_elided_and_keeps_the_whole_text_tooltip(view):
     view.set_status(Status("not_installed", message=LONG))
-    _settle(view, 380)
+    _settle(view, NARROW)
 
     label = view.detail_label
     assert label.isVisible()
@@ -72,7 +76,7 @@ def test_long_status_is_one_line_elided_and_keeps_the_whole_text_tooltip(view):
 @pytest.mark.parametrize("status", [LONG, LONGER])
 def test_a_longer_status_still_keeps_one_line(view, status):
     view.set_status(Status("not_installed", message=status))
-    _settle(view, 380)
+    _settle(view, NARROW)
 
     label = view.detail_label
     assert label.isVisible()
@@ -84,7 +88,7 @@ def test_a_longer_status_still_keeps_one_line(view, status):
 
 def test_short_status_is_shown_whole_without_ellipsis_or_tooltip(view):
     view.set_status(Status("installed", message=SHORT))
-    _settle(view, 380)
+    _settle(view, NARROW)
 
     label = view.detail_label
     assert label.isVisible()
@@ -103,7 +107,7 @@ def test_the_elide_follows_resizes(view):
     assert label.toolTip() == ""
 
     # Narrow: it elides.
-    _settle(view, 380)
+    _settle(view, NARROW)
     assert label.display_text().endswith("…")
     assert label.display_text() != LONG
     assert label.toolTip() == LONG
@@ -116,7 +120,7 @@ def test_the_elide_follows_resizes(view):
 
 def test_the_elide_follows_a_new_status(view):
     view.set_status(Status("installed", message=SHORT))
-    _settle(view, 380)
+    _settle(view, NARROW)
     label = view.detail_label
     assert label.display_text() == SHORT
     assert label.toolTip() == ""

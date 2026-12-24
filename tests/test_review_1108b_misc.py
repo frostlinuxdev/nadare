@@ -133,24 +133,6 @@ def test_stop_and_remove_keeps_the_page_busy_with_the_removal(window, monkeypatc
     assert window._busy["wuwa"] == "remove"
 
 
-def test_a_snapshot_installed_status_folds_the_page_notice(qapp):
-    from nadare.core.backends import Status
-    from nadare.gui.game_view import GameSnapshot, GameView
-
-    view = GameView()
-    try:
-        view.set_profile(
-            "gfl2",
-            {"backend": "direct-gfl2", "title": "GFL2"},
-            snapshot=GameSnapshot(status=Status("installed")),
-        )
-        assert "How this game runs" in view.notice_label.text()
-        assert "Show less" not in view.notice_label.text()
-    finally:
-        view.deleteLater()
-        qapp.processEvents()
-
-
 # ---------------------------------------------------------------- core: directdl slot record
 def test_a_non_string_done_slot_does_not_abort_the_update(tmp_path):
     plan = dd.Plan(

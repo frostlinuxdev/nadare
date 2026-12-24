@@ -169,6 +169,8 @@ def main() -> int:
         # Settings page (per-backend Game options card).
         window.open_settings()
         app.processEvents()
+        window.grab()  # the first drawing lays the cards out; their fields show from the next one
+        app.processEvents()
         settings_path = OUTPUT_DIR / "settings.png"
         assert window.grab().save(str(settings_path)), "failed to write settings.png"
 

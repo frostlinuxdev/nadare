@@ -107,7 +107,7 @@ def test_an_installed_game_never_shows_the_offer(qapp):
     view.set_profile("hsr", {"title": "Honkai: Star Rail", "backend": "direct-hsr"})
     view.set_found_copy("/somewhere")
     view.set_status(Status(state="installed", message=""))
-    assert view.primary.text() == "LAUNCH"
+    assert view.primary.text() == "PLAY"
     view.deleteLater()
 
 

@@ -104,26 +104,6 @@ def test_filter_lines_is_case_insensitive_by_default():
     assert logview.filter_lines(text, "") == text
 
 
-def test_trim_sessions_drops_oldest_sessions_but_keeps_the_newest(tmp_path):
-    blocks = [
-        HEADER.format(op="install", profile="X") + f"run {i}\n" + "x" * 200 + "\n"
-        for i in range(10)
-    ]
-    path = write(tmp_path, "X-install.log", "".join(blocks))
-    assert logview.trim_sessions(path, max_bytes=700) is True
-    left = path.read_text(encoding="utf-8")
-    assert len(left.encode()) <= 700 and "run 9" in left and "run 0" not in left
-    assert left.startswith("=====")
-
-
-def test_trim_sessions_leaves_small_files_alone_and_never_empties_the_file(tmp_path):
-    small = write(tmp_path, "s.log", HEADER.format(op="a", profile="X") + "tiny\n")
-    assert logview.trim_sessions(small, max_bytes=10_000) is False
-    huge = write(tmp_path, "h.log", HEADER.format(op="a", profile="X") + "y" * 5000 + "\n")
-    assert logview.trim_sessions(huge, max_bytes=100) is False
-    assert "y" * 5000 in huge.read_text(encoding="utf-8")
-
-
 def test_redacted_hides_the_home_path_and_emails():
     home = os.path.expanduser("~")
     out = logview.redacted(f"opened {home}/games/x by me@example.com\n")

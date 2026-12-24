@@ -10,21 +10,62 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import QLabel
+from PyQt6.QtCore import QCoreApplication, QEvent, Qt, QTimer
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from ...core import maintenance
 from ...core.backends import (
     supports_news,
 )
 from ..i18n import tr
-from ..theme import set_state_property
+from ..theme import scaled, set_state_property
 from .shared import (
     NewsCard,
 )
 
 #: The longest the maintenance line goes without a fresh look at the clock.
 _RECHECK_MS = 6 * 3600 * 1000
+#: Rounds of layout until the news stands still: section, card, picture and title.
+_LAYOUT_ROUNDS = 4
+
+
+class NewsStrip(QWidget):
+    """The newest articles as small pictures at the foot of the first screen."""
+
+    TILE, GAP, MOST = 180, 12, 3
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.tiles: list[NewsCard] = []
+        self._row = QHBoxLayout(self)
+        self._row.setContentsMargins(0, 0, 0, 0)
+        self._row.setSpacing(scaled(self.GAP))
+
+    @classmethod
+    def count_for(cls, room: int) -> int:
+        """How many tiles fit in ``room`` pixels."""
+        gap = scaled(cls.GAP)
+        return max(0, min(cls.MOST, (room + gap) // (scaled(cls.TILE) + gap)))
+
+    @classmethod
+    def width_for(cls, count: int) -> int:
+        """How wide ``count`` tiles are, with the gaps between them."""
+        return max(0, count * (scaled(cls.TILE) + scaled(cls.GAP)) - scaled(cls.GAP))
+
+    def set_tiles(self, tiles: list[NewsCard]) -> None:
+        for tile in self.tiles:
+            self._row.removeWidget(tile)
+            tile.setParent(None)
+            tile.deleteLater()
+        self.tiles = tiles
+        for tile in tiles:
+            tile.setFixedWidth(scaled(self.TILE))
+            self._row.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
+
+    def show_first(self, count: int) -> None:
+        for index, tile in enumerate(self.tiles):
+            tile.setVisible(index < count)
+        self.setVisible(bool(self.tiles) and count > 0)
 
 
 class NewsMixin:
@@ -91,6 +132,18 @@ class NewsMixin:
             card = NewsCard(item, self.news_frame, loader=self.images, fallback=self._news_fallback)
             card.clicked.connect(self._open_external)
             self.news_rows.append(card)
+        tiles = []
+        for item in items[: NewsStrip.MOST]:
+            tile = NewsCard(
+                item,
+                self.news_strip,
+                loader=self.images,
+                fallback=self._news_fallback,
+                compact=True,
+            )
+            tile.clicked.connect(self._open_external)
+            tiles.append(tile)
+        self.news_strip.set_tiles(tiles)
         if self.news_rows:
             self.news_hint.setVisible(False)
             self.news_reason.setVisible(False)
@@ -113,15 +166,28 @@ class NewsMixin:
             # has no feed at all; otherwise keep the reason and Retry, plus the log.
             self._set_news_visible(available or has_feed)
         self._refresh_maintenance(items)
+        self._settle_news()
+
+    def _settle_news(self) -> None:
+        """Bring the new cards to their final place before anything is painted.
+
+        A card's height follows its width (the picture, a title on two lines), so placing
+        them takes a few rounds of layout. Left to the event loop, the page was painted in
+        between and the news visibly dropped into place.
+        """
+        if not self.isVisible():
+            return  # laid out in full when the page is shown
+        for _ in range(_LAYOUT_ROUNDS):
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
 
     # ---- server maintenance line (#2155) -------------------------------------
     def _build_maintenance_pill(self) -> QLabel:
-        """The hidden pill; information only, Launch is never blocked by it."""
+        """The hidden pill; information only, Play is never blocked by it."""
         self.maintenance_pill = QLabel("")
         self.maintenance_pill.setObjectName("Pill")
         set_state_property(self.maintenance_pill, "warn")
         self.maintenance_pill.setToolTip(
-            tr("From the publisher's news. Launch still works; the game may refuse to start.")
+            tr("From the publisher's news. Play still works; the game may refuse to start.")
         )
         self.maintenance_pill.setVisible(False)
         self._maintenance_items: list[dict[str, Any]] = []
@@ -155,12 +221,14 @@ class NewsMixin:
         operation so the progress bar and output get the room."""
         self._news_shown = bool(shown)
         self.news_frame.setVisible(self._news_shown and self._busy_op is None)
+        self._sync_news_strip()
 
     def _clear_news(self) -> None:
         for card in self.news_rows:
             card.setParent(None)
             card.deleteLater()
         self.news_rows = []
+        self.news_strip.set_tiles([])
         self._news_key = None
         self._refresh_maintenance([])
         if getattr(self, "news_grid", None) is not None:

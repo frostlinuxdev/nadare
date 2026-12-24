@@ -63,9 +63,16 @@ class TermsDialog(QDialog):
         self.status = QLabel("")
         self.status.setWordWrap(True)
         self.text = _TextBrowser()
+        # STOVE's page is written for white paper and may bring its own dark colours, so it is
+        # shown on a light sheet with dark text and links.
+        self.text.setObjectName("Terms")
+        document = self.text.document()
+        if document is not None:
+            document.setDefaultStyleSheet("a { color: #1a4fa3; }")
         self.text.setOpenLinks(False)
         self.text.setOpenExternalLinks(False)
         self.agree_button = QPushButton("Agree and continue")
+        self.agree_button.setObjectName("Primary")
         self.agree_button.setEnabled(False)
         # Enter must never press it: the agreement is sent only by an explicit click.
         self.agree_button.setAutoDefault(False)

@@ -147,7 +147,7 @@ def check(
                     )
     if good > notices.MAX_NOTICES:
         found.append(
-            ("warning", f"{good} notices: builds read only the first {notices.MAX_NOTICES}")
+            ("warning", f"{good} notices: older builds read only the first {notices.MAX_NOTICES}")
         )
     return found
 

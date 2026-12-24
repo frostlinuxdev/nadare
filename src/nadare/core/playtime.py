@@ -8,7 +8,8 @@ was killed, the power went out) is closed at its last heartbeat by :func:`recove
 is kept apart from the sessions, so trimming old sessions never loses time played.
 
 Nothing here may break a launch: a missing or damaged file reads as no time played, and a
-failed write is logged and dropped.
+failed write is logged and dropped. A damaged file is renamed aside before a new one is written,
+and one that cannot be read right now is left as it is (#2653).
 """
 
 from __future__ import annotations
@@ -105,12 +106,28 @@ def _clean_session(raw: Any) -> dict[str, Any] | None:
     }
 
 
-def _load(name: str) -> dict[str, Any]:
+def _keep_aside(path: Path) -> None:
+    target = atomicfile.keep_aside(path)
+    log.warning("the time played in %s could not be read; kept as %s", path, target.name)
+
+
+def _load(name: str, *, to_change: bool = False) -> dict[str, Any]:
+    """The record of ``name``. ``to_change``: the caller saves it back, so what is on disk must
+    not be lost: a damaged file is renamed aside, and a read error is raised."""
+    path = _path(name)
     try:
-        raw = json.loads(_path(name).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raw = {}
+    except OSError:
+        if to_change:
+            raise
+        raw = {}
+    except ValueError:
         raw = None
     if not isinstance(raw, dict):
+        if to_change:
+            _keep_aside(path)
         raw = {}
     total = _number(raw.get("total"))
     sessions = raw.get("sessions")
@@ -140,14 +157,20 @@ def _close(data: dict[str, Any], session: dict[str, Any], end: float, status: st
     data["total"] += session["end"] - session["start"]
 
 
+def _watched(session: dict[str, Any], now: float, stale: float = STALE_SECONDS) -> bool:
+    """Whether the last heartbeat is recent; one well ahead of ``now`` is not (clock set back)."""
+    return -stale < now - session["last_seen"] < stale
+
+
 def _live_session(data: dict[str, Any], now: float) -> tuple[dict[str, Any] | None, bool]:
     """The open session still being watched, and whether a stale one was closed on the way.
 
     A heartbeat that stopped means nobody saw the session end: it ends at that heartbeat, so a
-    Nadare killed while the game ran never counts the hours it was gone.
+    Nadare killed while the game ran never counts the hours it was gone. A clock set back ends
+    it the same way, so the time played before the change is kept.
     """
     session = _open_session(data)
-    if session is None or now - session["last_seen"] < STALE_SECONDS:
+    if session is None or _watched(session, now):
         return session, False
     _close(data, session, session["last_seen"], "recovered")
     return None, True
@@ -157,7 +180,7 @@ def start(name: str, now: float | None = None) -> None:
     """Open a session for ``name`` unless one is already open."""
     now = time.time() if now is None else now
     with _locked():
-        data = _load(name)
+        data = _load(name, to_change=True)
         session, _ = _live_session(data, now)
         if session is not None:
             return
@@ -169,7 +192,7 @@ def seen(name: str, now: float | None = None) -> None:
     """The game is still running: move the open session's heartbeat (opens one if needed)."""
     now = time.time() if now is None else now
     with _locked():
-        data = _load(name)
+        data = _load(name, to_change=True)
         session, healed = _live_session(data, now)
         if session is None:
             if healed:
@@ -186,7 +209,7 @@ def end(name: str, now: float | None = None, status: str = "ended") -> None:
     """Close the open session of ``name`` (``status``: ended, crashed); none open is fine."""
     now = time.time() if now is None else now
     with _locked():
-        data = _load(name)
+        data = _load(name, to_change=True)
         session, healed = _live_session(data, now)
         if session is not None:
             _close(data, session, now, status)
@@ -207,9 +230,13 @@ def recover(now: float | None = None, stale: float = STALE_SECONDS) -> list[str]
             name = path.stem
             if not valid_profile_name(name):
                 continue
-            data = _load(name)
+            try:
+                data = _load(name, to_change=True)
+            except OSError as exc:
+                log.warning("could not read the time played for %s: %s", name, exc)
+                continue
             session = _open_session(data)
-            if session is None or now - session["last_seen"] < stale:
+            if session is None or _watched(session, now, stale):
                 continue
             _close(data, session, session["last_seen"], "recovered")
             _save(name, data)
@@ -233,7 +260,7 @@ def total(name: str, now: float | None = None) -> float:
     if session is None:
         return data["total"]
     # A stale session counts only to its last heartbeat (it is closed there on the next write).
-    upto = now if now - session["last_seen"] < STALE_SECONDS else session["last_seen"]
+    upto = now if _watched(session, now) else session["last_seen"]
     return data["total"] + max(0.0, upto - session["start"])
 
 

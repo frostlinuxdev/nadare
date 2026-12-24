@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ...core import atomicfile
 from .session import DEFAULT_GAME_RESOURCE_PATH, GAME_ID, REQUIRED_AUTH_FIELDS, build_session
 
 #: Re-exported for the command-line entry point (``scripts/nikke_launcherless``).
@@ -268,15 +269,14 @@ def _below(root: Path, path: Path) -> tuple[str, ...]:
 
 
 def _write_plain(path: Path, data: bytes, mode: int) -> None:
-    """Replace ``path`` with a new regular file; a link there is removed, never followed."""
-    if path.is_symlink() or path.exists():
-        if path.is_dir() and not path.is_symlink():
-            raise HostError(f"{path} is a folder")
-        path.unlink()
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-    with os.fdopen(fd, "wb") as handle:
-        os.fchmod(handle.fileno(), mode)  # O_CREAT's mode is cut by the umask
-        handle.write(data)
+    """Replace ``path`` with a new regular file; a link there is replaced, never followed.
+
+    The old file stays until the new one is whole: a sign-in cut short by a full disk would
+    otherwise count as the newest one.
+    """
+    if path.is_dir() and not path.is_symlink():
+        raise HostError(f"{path} is a folder")
+    atomicfile.write(path, data, mode=mode)
 
 
 def _keep_mtime(source: Path, target: Path) -> None:
@@ -287,7 +287,7 @@ def _keep_mtime(source: Path, target: Path) -> None:
 
 def _read_plain(path: Path) -> bytes:
     """The bytes of a regular file at ``path``; a link raises ``OSError`` (ELOOP)."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # a pipe never blocks
     with os.fdopen(fd, "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise OSError(f"{path} is not a regular file")
@@ -367,9 +367,7 @@ def save_cache(source: str | Path, cache_dir: str | Path) -> None:
     auth = src / "intl_auth.txt"
     if auth.is_symlink() or not auth.is_file():
         raise HostError(f"no intl_auth.txt in {src}")
-    dst = Path(cache_dir)
-    dst.mkdir(parents=True, exist_ok=True)
-    os.chmod(dst, 0o700)
+    found: list[tuple[str, bytes]] = []
     for rel in CACHE_FILES:
         source_file = src / rel
         required = rel in _REQUIRED_CACHE_FILES
@@ -388,10 +386,17 @@ def save_cache(source: str | Path, cache_dir: str | Path) -> None:
             if required:
                 raise HostError(f"cannot read {source_file}: {exc}") from exc
             continue
+        found.append((rel, data))
+    dst = Path(cache_dir)
+    dst.mkdir(parents=True, exist_ok=True)
+    os.chmod(dst, 0o700)
+    # The sign-in itself goes last: its time says which copy is newer, so a save cut off before
+    # it is done again.
+    for rel, data in sorted(found, key=lambda item: item[0] in _REQUIRED_CACHE_FILES):
         target = dst / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         _write_plain(target, data, 0o600)
-        _keep_mtime(source_file, target)
+        _keep_mtime(src / rel, target)
 
 
 def restore_cache(
@@ -448,7 +453,7 @@ def _expiry(auth: dict[str, Any]) -> int | None:
     value = auth.get("token_expire_time")
     if isinstance(value, bool):
         return None
-    if isinstance(value, str) and value.strip().isdigit():
+    if isinstance(value, str) and value.strip().isdecimal():
         value = int(value.strip())
     return value if isinstance(value, int) and value > 0 else None
 

@@ -82,39 +82,6 @@ def test_looks_like_token():
         assert not nm.looks_like_token(bad)
 
 
-@pytest.mark.parametrize(
-    "wrap",
-    [
-        lambda t: f"http://127.0.0.1:55000/redirectLauncher?accessToken={t}",
-        lambda t: f"http://127.0.0.1:55000/redirectLauncher?netmarbleId=1&accessToken={t}&refreshToken=zz",
-        lambda t: f"nmmonster2://x?access_token={t}#frag",
-        lambda t: f"accessToken={t}",
-        lambda t: json.dumps({"accessToken": t, "refreshToken": "r"}),
-        lambda t: json.dumps({"launcher_token": t}),
-        lambda t: f"  {t}\n",
-        lambda t: t,
-    ],
-)
-def test_extract_token_accepts_the_usual_forms(wrap):
-    t = make_jwt()
-    assert nm.extract_token(wrap(t)) == t
-
-
-@pytest.mark.parametrize(
-    "junk",
-    [
-        "",
-        "hello",
-        "/redirectLauncher",
-        "http://x/y?accessToken=short",
-        '{"accessToken": 5}',
-        "a b c" * 10,
-    ],
-)
-def test_extract_token_rejects_junk(junk):
-    assert nm.extract_token(junk) is None
-
-
 def test_session_from_token_and_expiry():
     now = 1_800_000_000
     t = make_jwt("P1", now + 3600)

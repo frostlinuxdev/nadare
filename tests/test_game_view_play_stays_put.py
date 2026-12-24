@@ -50,7 +50,8 @@ def _news(count: int) -> NewsResult:
     return NewsResult(items=items)
 
 
-def _primary_y(qapp, size, news) -> int:
+def _places(qapp, size, news) -> tuple[int, int, int]:
+    """Top of the title, and the corner of the main button."""
     view = GameView()
     try:
         view.resize(*size)
@@ -63,7 +64,8 @@ def _primary_y(qapp, size, news) -> int:
         for _ in range(5):
             qapp.processEvents()
         assert view.news_frame.isHidden() is (news is None)
-        return view.primary.mapTo(view, QPoint(0, 0)).y()
+        button = view.primary.mapTo(view, QPoint(0, 0))
+        return view.title.mapTo(view, QPoint(0, 0)).y(), button.x(), button.y()
     finally:
         view.close()
         view.deleteLater()
@@ -72,7 +74,7 @@ def _primary_y(qapp, size, news) -> int:
 
 @pytest.mark.parametrize("size", [(1280, 720), (1400, 900), (1920, 1080), (2560, 1440)])
 def test_play_button_does_not_move_when_news_is_missing(qapp, size):
-    with_news = _primary_y(qapp, size, _news(6))
-    without = _primary_y(qapp, size, None)
-    empty = _primary_y(qapp, size, _news(0))
+    with_news = _places(qapp, size, _news(6))
+    without = _places(qapp, size, None)
+    empty = _places(qapp, size, _news(0))
     assert without == with_news == empty

@@ -205,6 +205,7 @@ def test_game_view_set_media_shows_hero_and_banners(tmp_path, qapp, monkeypatch)
         banners.append({"image_path": str(banner), "url": f"https://example.invalid/e/{index}"})
 
     view = GameView()
+    view.resize(1280, 800)  # the smallest window has no room for the poster
     view.set_profile("sample", {"backend": "arknights-yostar"})
     try:
         assert view.hero._source is None
@@ -260,50 +261,6 @@ def test_media_fetch_is_chained_after_news_not_started_alongside(tmp_path, qapp,
         qapp.processEvents()
 
 
-def test_game_view_shows_backend_page_notice_with_link(tmp_path, qapp):
-    """A backend's ``page_notice`` (e.g. Stella Sora coming to Steam) is shown with its link."""
-    from nadare.gui.game_view import GameView
-
-    view = GameView()
-    try:
-        view.set_profile("ss", {"backend": "stellasora-yostar", "title": "Stella Sora"})
-        assert not view.notice_label.isHidden()
-        assert "Steam" in view.notice_label.text()
-        assert "store.steampowered.com/app/4813850" in view.notice_label.text()
-        view.set_profile("w", {"backend": "wine", "title": "Other"})
-        assert view.notice_label.isHidden()
-    finally:
-        view.deleteLater()
-        qapp.processEvents()
-
-
-def test_page_notice_link_label_matches_the_backend(tmp_path, qapp):
-    from nadare.gui.game_view import GameView
-
-    view = GameView()
-    try:
-        view.set_profile("ss", {"backend": "stellasora-yostar", "title": "Stella Sora"})
-        assert ">Steam store page</a>" in view.notice_label.text()
-    finally:
-        view.deleteLater()
-        qapp.processEvents()
-
-
-def test_nikke_page_notice_explains_the_manual_install_clicks(tmp_path, qapp):
-    from nadare.gui.game_view import GameView
-
-    view = GameView()
-    try:
-        view.set_profile("nikke", {"backend": "launcher-nikke", "title": "NIKKE"})
-        text = view.notice_label.text()
-        assert "INSTALL" in text
-        assert "miniloader" in text.lower()
-        assert "installer window" in text.lower()
-    finally:
-        view.deleteLater()
-        qapp.processEvents()
-
-
 def test_sidebar_shows_beta_pill(tmp_path, qapp):
     window = MainWindow(_empty_config(tmp_path))
     try:
@@ -330,12 +287,13 @@ def test_sidebar_shows_the_version(tmp_path, qapp):
         qapp.processEvents()
 
 
-def test_branding_is_the_snowflake_and_cjk_mark(tmp_path, qapp):
-    """The mark renders from the SVG and 雪崩 sits on the BETA row."""
+def test_branding_is_the_snowflake_and_the_name(tmp_path, qapp):
+    """The mark renders from the SVG, with the name and BETA under it."""
     from nadare.gui.theme import app_icon, brand_pixmap
 
     window = MainWindow(_empty_config(tmp_path))
     try:
+        assert (window.wordmark.text(), window.beta_pill.text()) == ("NADARE", "BETA")
         assert window.brand_cjk.text() == "雪崩"
         assert not window.brand_mark_icon.pixmap().isNull()
         assert not window.windowIcon().isNull()
@@ -446,14 +404,16 @@ def test_add_game_dialog_default_name_is_always_valid(tmp_path, qapp):
 def test_hero_decode_controls_poster_visibility(qapp, monkeypatch):
     from PyQt6.QtGui import QPixmap
 
-    from nadare.gui.game_view import GameView
+    from nadare.gui.game_view import HERO_ART_SIZE, GameView
 
     view = GameView()
+    view.resize(1280, 800)
+    view.set_profile("sample", {})
     pending = []
 
     def request(paths, width, height, apply, **kwargs):
         pending.append(apply)
-        assert (width, height) == (1600, 640)
+        assert (width, height) == HERO_ART_SIZE
 
     monkeypatch.setattr(view.images, "request", request)
     try:
@@ -490,10 +450,9 @@ def test_hero_scrims_shade_header_and_actions_without_flattening_the_art(qapp):
     card.set_source(source)
     try:
         image = card.grab().toImage()
-        # At the art side, the centre stays bright while header and action bands are shaded.
+        # The art side stays bright; the copy on the left and the actions below are shaded.
         middle = image.pixelColor(900, 180).lightness()
         assert middle > 220
-        assert image.pixelColor(900, 20).lightness() < middle - 50
         assert image.pixelColor(900, 380).lightness() < middle - 100
         assert image.pixelColor(20, 180).lightness() < middle - 70
     finally:

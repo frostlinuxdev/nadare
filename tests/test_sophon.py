@@ -861,7 +861,7 @@ def test_verify_remote_reads_a_file_once_for_md5_and_crc32(tmp_path, monkeypatch
     crc = f"{zlib.crc32(data) & 0xFFFFFFFF:08X}"
     rf = dd.RemoteFile("f.bin", "https://x/f", len(data), md5=md5(data), crc32=crc)
 
-    def boom(_path):
+    def boom(*_args):
         raise AssertionError("a second read pass for crc32")
 
     monkeypatch.setattr(dd, "_crc32_file", boom)

@@ -13,9 +13,11 @@ stylesheet with ``setObjectName``.
 
 from __future__ import annotations
 
+import contextlib
+import gc
 import hashlib
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from PyQt6.QtCore import QRectF, Qt
@@ -32,30 +34,29 @@ from PyQt6.QtGui import (
 )
 
 # ---- palette -----------------------------------------------------------------
-BG = "#07090d"
-PANEL = "#0c0f15"
-PANEL_2 = "#10141c"
-PANEL_3 = "#151a24"
-ELEV = "#1a2030"
-LINE = "#1c2433"
-LINE_SOFT = "#141a25"
+BG = "#080c13"
+PANEL = "#0b111b"
+PANEL_2 = "#0e1521"
+PANEL_3 = "#151d2a"
+ELEV = "#182231"
+LINE = "#22365a"
+LINE_SOFT = "#182741"
 
-TEXT = "#e6eaf2"
-TEXT_SOFT = "#c3cbd9"
-MUTED = "#8b93a6"
-DIM = "#7d879f"
+TEXT = "#ececf0"
+TEXT_SOFT = "#cfcfd6"
+MUTED = "#a0a0a9"
+DIM = "#8a8a94"
 
-#: Cool-tinted neutrals. Every grey in the stylesheet is one of these so the
-#: whole surface keeps the same faint blue cast instead of drifting warm.
-BORDER = "#2a3446"
-BORDER_HI = "#3a4761"
-BUTTON_TEXT = "#cfd6e2"
-DISABLED_TEXT = "#4d566b"
-DISABLED_BG = "#0e121a"
-FIELD_BG = "#0e1219"
-CONSOLE_BG = "#080b11"
-SCROLL = "#232c3d"
-SCROLL_HI = "#323d52"
+#: Navy surfaces with thin blue lines. The bright accent is kept for what can be pressed.
+BORDER = "#2d4570"
+BORDER_HI = "#45659c"
+BUTTON_TEXT = "#dcdce2"
+DISABLED_TEXT = "#64728e"
+DISABLED_BG = "#0d131f"
+FIELD_BG = "#0f1725"
+CONSOLE_BG = "#06090e"
+SCROLL = "#202d42"
+SCROLL_HI = "#2c3d5a"
 
 ACCENT = "#3d8bfd"
 ACCENT_HI = "#6ea8ff"
@@ -106,6 +107,11 @@ def scaled(value: float) -> int:
     return max(1, round(value * UI_SCALE)) if value else 0
 
 
+def text_scaled(value: float) -> int:
+    """``scaled()`` for a box that holds text: it grows with the desktop's text size too."""
+    return scaled(value * _font_scale())
+
+
 _FONT_SIZE_RE = re.compile(r"font-size:\s*(\d+)px")
 
 
@@ -120,22 +126,44 @@ def stylesheet() -> str:
 
 
 FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+ICONS_DIR = FONTS_DIR.with_name("icons")
 
 
 def register_fonts() -> None:
-    """Load the bundled Inter font so metrics are identical on every distro.
+    """Load the bundled Inter fonts so metrics are identical on every distro.
 
     The theme asks for Inter first; without it a wider fallback face made
     dialogs clip on distros that do not ship Inter. Needs a Qt application.
     Idempotent per application (a new QApplication starts with an empty
     font database, so this checks the database, not a module flag).
+
+    ``Inter.ttf`` is a variable font, of which Qt offers only the regular weight and fakes a
+    bold. The other files are fixed cuts of it (wght 500/600/700 at opsz 14, and the bold at
+    opsz 32 as "Inter Display" for large titles), so those weights are the real ones.
     """
     from PyQt6.QtGui import QFontDatabase, QGuiApplication
 
-    if QGuiApplication.instance() is None or "Inter" in QFontDatabase.families():
+    if QGuiApplication.instance() is None or "Inter Display" in QFontDatabase.families():
         return
     for path in sorted(FONTS_DIR.glob("*.ttf")):
         QFontDatabase.addApplicationFont(str(path))
+
+
+@contextlib.contextmanager
+def gc_paused() -> Iterator[None]:
+    """Keep Python's garbage collector from running while Qt walks its list of widgets.
+
+    A restyle of the whole app calls every widget's ``changeEvent``, some of them in Python.
+    The collector could start in there and free a page dropped earlier; Qt then stepped onto
+    the deleted widget and crashed (#1024).
+    """
+    was_on = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_on:
+            gc.enable()
 
 
 def _set_sheet(app, sheet: str) -> None:
@@ -150,7 +178,8 @@ def _set_sheet(app, sheet: str) -> None:
             return
     except RuntimeError:  # a deleted Qt object: let setStyleSheet report it as before
         pass
-    app.setStyleSheet(sheet)
+    with gc_paused():
+        app.setStyleSheet(sheet)
 
 
 def apply_theme(app) -> None:
@@ -178,13 +207,15 @@ def apply_theme(app) -> None:
             def refresh() -> None:
                 app._nadare_font_pending = False
                 old, new = app.styleSheet(), stylesheet()
-                app.setStyleSheet(new)
+                with gc_paused():
+                    app.setStyleSheet(new)
                 # Windows themed with their own copy (the main window) would keep the old size
                 # and win over the application's sheet (#1207 b246).
                 for widget in app.topLevelWidgets():
                     try:
                         if old and widget.styleSheet() == old:
-                            widget.setStyleSheet(new)
+                            with gc_paused():
+                                widget.setStyleSheet(new)
                     except RuntimeError:
                         pass  # a widget deleted meanwhile
 
@@ -229,7 +260,7 @@ def set_state_property(widget, value: str) -> None:
 
 # ---- artwork helpers ---------------------------------------------------------
 def _seed_colors(seed: str) -> tuple[QColor, QColor, QColor]:
-    digest = hashlib.sha1(str(seed).encode("utf-8")).digest()
+    digest = hashlib.sha1(str(seed).encode("utf-8", "backslashreplace")).digest()
 
     # Placeholder art is blue by contract, so constrain every band to ~200-236°
     # and vary hue/saturation/value between seeds to keep cards distinguishable.
@@ -339,58 +370,6 @@ def rounded_pixmap(source: QPixmap, width: int, height: int, radius: int = 10) -
     return out
 
 
-#: How far down a wide cover's spare height the banner window starts: key art keeps its logo and
-#: faces in the upper part, so a centre crop would cut them off.
-_BANNER_TOP_BIAS = 0.15
-#: A cover at least this much wider than tall is cropped for the banner; anything squarer or
-#: taller is shown whole over a dim, blurred copy of itself.
-_BANNER_WIDE_RATIO = 1.2
-
-
-def banner_from_cover(source: QPixmap, width: int, height: int, radius: int = 10) -> QPixmap:
-    """A ``width``x``height`` hero banner made from a cover, for games with no hero art."""
-    width = max(1, int(width))
-    height = max(1, int(height))
-    if source.width() >= source.height() * _BANNER_WIDE_RATIO:
-        scaled = source.scaled(
-            width,
-            height,
-            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        x = (scaled.width() - width) // 2
-        y = int((scaled.height() - height) * _BANNER_TOP_BIAS)
-        return rounded_pixmap(scaled.copy(x, y, width, height), width, height, radius)
-    backdrop = source.scaled(
-        width,
-        height,
-        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-        Qt.TransformationMode.SmoothTransformation,
-    )
-    backdrop = backdrop.copy(
-        (backdrop.width() - width) // 2, (backdrop.height() - height) // 2, width, height
-    )
-    # Shrinking and re-growing is a cheap blur.
-    small = backdrop.scaled(
-        max(1, width // 24),
-        max(1, height // 24),
-        Qt.AspectRatioMode.IgnoreAspectRatio,
-        Qt.TransformationMode.SmoothTransformation,
-    )
-    canvas = small.scaled(
-        width,
-        height,
-        Qt.AspectRatioMode.IgnoreAspectRatio,
-        Qt.TransformationMode.SmoothTransformation,
-    )
-    painter = QPainter(canvas)
-    painter.fillRect(canvas.rect(), QColor(8, 10, 18, 150))
-    whole = source.scaledToHeight(height, Qt.TransformationMode.SmoothTransformation)
-    painter.drawPixmap((width - whole.width()) // 2, 0, whole)
-    painter.end()
-    return rounded_pixmap(canvas, width, height, radius)
-
-
 def cover_pixmap(
     source: QPixmap, width: int, height: int, fallback_seed: str, radius: int = 10
 ) -> QPixmap:
@@ -446,6 +425,26 @@ def brand_pixmap(size: int) -> QPixmap:
     renderer.render(painter)
     painter.end()
     return pixmap
+
+
+def svg_icon(name: str, size: int) -> QIcon:
+    """An icon from ``assets/icons``, drawn at one and two times ``size`` for sharp displays."""
+    from PyQt6.QtSvg import QSvgRenderer
+
+    icon = QIcon()
+    renderer = QSvgRenderer(str(ICONS_DIR / f"{name}.svg"))
+    if not renderer.isValid():
+        return icon
+    for ratio in (1, 2):
+        pixmap = QPixmap(size * ratio, size * ratio)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        renderer.render(painter)
+        painter.end()
+        pixmap.setDevicePixelRatio(ratio)
+        icon.addPixmap(pixmap)
+    return icon
 
 
 def app_icon() -> QIcon:

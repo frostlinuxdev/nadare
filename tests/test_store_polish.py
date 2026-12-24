@@ -61,7 +61,7 @@ def test_cards_line_up_whether_or_not_they_have_a_size_line(qapp):
         card.show()
     qapp.processEvents()
     try:
-        for part in ("title_label", "tier_badge", "delivery_label"):
+        for part in ("title_label", "meta_label"):
             tops = {
                 kind: _top(card, getattr(card, part))
                 for kind, card in zip(kinds, cards, strict=True)

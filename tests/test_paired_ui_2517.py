@@ -6,6 +6,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from _gui_settle import settle
+from PyQt6.QtWidgets import QLabel
 
 from nadare.core import (
     diskspace,
@@ -197,7 +199,7 @@ def test_libraries_panel_and_picker_labels_and_split_move_choice(tmp_path, monke
             assert not bool(item.flags() & item.flags().ItemIsEnabled)
 
 
-def test_settings_and_game_view_show_both_locations_for_paired_game(tmp_path, monkeypatch, qtbot):
+def test_a_split_games_folders_are_in_settings_not_on_its_page(tmp_path, monkeypatch, qtbot):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg_data"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg_state"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg_cache"))
@@ -236,20 +238,16 @@ def test_settings_and_game_view_show_both_locations_for_paired_game(tmp_path, mo
         **{pairedstorage.LAYOUT_KEY: layout},
     )
 
-    # Game page shows both locations for a paired game.
+    # The game page is for playing: it names no folder (#2901).
     view = GameView()
     qtbot.addWidget(view)
     view.set_profile("silverpalace", cfg.profiles["silverpalace"])
-    assert view.location_label.isHidden() is False
-    assert "Game files:" in view.location_label.text()
-    assert "Wine prefix:" in view.location_label.text()
-    assert libraries.display_path(install_home) in view.location_label.text()
-    assert libraries.display_path(prefix_home) in view.location_label.text()
-
-    # Single-folder game keeps location_label hidden.
-    cfg.add_profile("plain", backend="direct-bd2", title="Brown Dust 2")
-    view.set_profile("plain", cfg.profiles["plain"])
-    assert view.location_label.isHidden() is True
+    folders = [str(install_home), str(prefix_home)]
+    folders += [libraries.display_path(install_home), libraries.display_path(prefix_home)]
+    for label in view.findChildren(QLabel):
+        shown = label.text() + label.toolTip()
+        assert "Wine prefix:" not in shown
+        assert not [folder for folder in folders if folder in shown]
 
     # Settings page shows both locations in place_label.
     page = SettingsPage()
@@ -563,6 +561,7 @@ def test_settings_change_location_guards_partial_paired_download_and_pops_layout
     monkeypatch.setattr(page, "_move_prefix", lambda: moved_called.append(True))
     monkeypatch.setattr(page, "_choose_library", lambda _c, _t, _s: None)
     page._change_location()
+    settle()
     assert moved_called == [True]
 
     # 2. Empty paired profile (no files/subfolders yet) -> Change location switches to a
@@ -574,6 +573,7 @@ def test_settings_change_location_guards_partial_paired_download_and_pops_layout
     monkeypatch.setattr(page, "_choose_library", lambda _c, _t, _s: str(linux_lib))
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: QMessageBox.StandardButton.Ok)
     page._change_location()
+    settle()
     assert pairedstorage.LAYOUT_KEY not in cfg.profiles["silverpalace"]
     assert Path(cfg.profiles["silverpalace"]["install_dir"]).is_relative_to(linux_lib.resolve())
 
@@ -850,6 +850,8 @@ def test_gui_removal_dialog_does_not_allow_missing_storage_for_replaced_folder(
     calls: list[bool] = []
 
     class _FakeWin(QWidget):
+        _removal_waits = MainWindow._removal_waits
+
         def __init__(self, reason: str) -> None:
             super().__init__()
             self.config = cfg

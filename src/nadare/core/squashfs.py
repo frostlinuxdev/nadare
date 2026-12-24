@@ -108,6 +108,10 @@ class _Image:
     def __init__(self, handle: BinaryIO, start: int) -> None:
         self.handle = handle
         self.start = start
+        # Offsets come from the file itself: one past its end is refused before any seek.
+        self.file_size = handle.seek(0, os.SEEK_END)
+        if not 0 <= start <= self.file_size:
+            raise SquashfsError("no SquashFS image in the file")
         handle.seek(start)
         raw = handle.read(_SUPERBLOCK.size)
         if len(raw) < _SUPERBLOCK.size:
@@ -145,6 +149,8 @@ class _Image:
     def _raw(self, position: int, length: int) -> bytes:
         if position < 0 or length < 0 or position + length > self.size:
             raise SquashfsError("read outside the image")
+        if self.start + position + length > self.file_size:
+            raise SquashfsError("image is cut short")
         self.handle.seek(self.start + position)
         data = self.handle.read(length)
         if len(data) != length:
@@ -164,7 +170,12 @@ class _Image:
                 return out
             import zstandard
 
-            return zstandard.ZstdDecompressor().decompress(data, max_output_size=limit)
+            # Read as a stream: ``decompress()`` trusts the size the frame names, not a limit.
+            with zstandard.ZstdDecompressor().stream_reader(data) as reader:
+                out = reader.read(limit + 1)
+            if len(out) > limit:
+                raise SquashfsError("block larger than expected")
+            return out
         except SquashfsError:
             raise
         except Exception as exc:  # noqa: BLE001 - every codec raises its own types

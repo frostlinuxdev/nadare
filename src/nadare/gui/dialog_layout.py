@@ -13,6 +13,8 @@ keeping action buttons outside the scroll area.
 
 from __future__ import annotations
 
+import re
+
 from PyQt6.QtCore import QRect, QSize, Qt
 from PyQt6.QtWidgets import (
     QApplication,
@@ -250,6 +252,23 @@ class _CheckLabel(QLabel):
             return
         self._pressed = False
         super().mouseReleaseEvent(event)
+
+
+_LIST_ITEM = re.compile(r"\s*(?:[-*\u2022]|\d+[.)])\s")
+
+
+def reflow(text: str) -> str:
+    """Join hard-wrapped lines into paragraphs; blank lines and list items stay."""
+    paragraphs = []
+    for block in re.split(r"\n\s*\n", text.strip()):
+        lines: list[str] = []
+        for line in block.splitlines():
+            if lines and not _LIST_ITEM.match(line):
+                lines[-1] = f"{lines[-1].rstrip()} {line.strip()}"
+            else:
+                lines.append(line.rstrip())
+        paragraphs.append("\n".join(lines))
+    return "\n\n".join(paragraphs)
 
 
 class WrappedCheckBox(QWidget):

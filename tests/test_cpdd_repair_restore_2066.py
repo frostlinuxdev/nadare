@@ -506,6 +506,34 @@ def test_standalone_restore_of_cpdd_restores_without_window_when_all_files_resto
     assert ep.load_record(backend.root, CPDD.id) is None
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_second_undo_deletes_the_added_file_the_first_could_not(tmp_path, monkeypatch, changed):
+    """#2669: the marker is the original again after the first try, but the undo is not done."""
+    backend = _setup_game(tmp_path, monkeypatch)
+    _apply_cpdd(backend, create_files={CREATED: b"cpdd-extra"})
+    added = backend.root / CREATED
+    real = Path.unlink
+
+    def refuse(self, missing_ok=False):
+        if self == added:
+            raise PermissionError(13, "Permission denied")
+        return real(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", refuse)
+        for _try in range(2):
+            with pytest.raises(BackendError, match="Could not remove"):
+                externalops.restore(backend, CPDD.id)
+            assert ep.load_record(backend.root, CPDD.id) is not None
+
+    if changed:
+        added.write_bytes(b"the player's own file")
+    externalops.restore(backend, CPDD.id)
+
+    assert added.exists() is changed
+    assert ep.load_record(backend.root, CPDD.id) is None
+
+
 # ------------------------------------------------------------ real AzurPromiliaBackend.repair_files
 
 

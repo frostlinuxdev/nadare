@@ -56,6 +56,68 @@ def test_log_out_needs_a_sign_in_when_the_backend_knows(qapp):
         view.deleteLater()
 
 
+def _shown(view):
+    return [n for n in ("login", "logout") if not getattr(view, n).isHidden()]
+
+
+@pytest.mark.parametrize(
+    ("state", "data", "shown"),
+    [
+        ("installed", {"logged_in": True}, ["logout"]),
+        # The main button logs in already.
+        ("installed", {"logged_in": False, "login_required": True}, []),
+        # The main button installs, updates or launches: Log in needs a button of its own.
+        ("not_installed", {"logged_in": False}, ["login"]),
+        ("installed", {"logged_in": False}, ["login"]),
+        (
+            "installed",
+            {"logged_in": False, "login_required": True, "update_available": True},
+            ["login"],
+        ),
+        # An expired sign-in is still saved: the main button renews it, Log out clears it.
+        (
+            "installed",
+            {"logged_in": False, "login_expired": True, "login_required": True},
+            ["logout"],
+        ),
+        # The backend cannot tell: neither may be out of reach.
+        ("installed", {}, ["login", "logout"]),
+    ],
+)
+def test_only_the_account_button_that_applies_is_shown(qapp, state, data, shown):
+    view = _view()
+    try:
+        assert _shown(view) == [], "nothing is known before the first status"
+        view.set_status(Status(state, data=data))
+        assert _shown(view) == shown
+        view.set_busy("verify")
+        assert _shown(view) == shown, "the row does not jump while something runs"
+    finally:
+        view.deleteLater()
+
+
+def test_log_in_returns_while_a_paused_download_holds_the_main_button(qapp):
+    view = _view()
+    try:
+        view.set_status(Status("installed", data={"logged_in": False, "login_required": True}))
+        view.set_paused("update")
+        assert _shown(view) == ["login"]
+        assert not view.login.isEnabled() and "paused" in view.login.toolTip()
+    finally:
+        view.deleteLater()
+
+
+def test_another_game_without_a_sign_in_shows_neither(qapp):
+    view = _view()
+    try:
+        view.set_status(Status("installed", data={"logged_in": True}))
+        view.set_account_controls(False)
+        view.set_status(Status("installed", data={"logged_in": True}))
+        assert _shown(view) == []
+    finally:
+        view.deleteLater()
+
+
 def test_nikke_status_says_log_in_needs_the_install(tmp_path):
     from _backend_helpers import make_context
 

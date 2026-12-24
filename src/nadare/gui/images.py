@@ -22,6 +22,8 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal
 from PyQt6.QtGui import QImage, QPixmap
 
+from . import pooltasks
+
 #: Per-load scale modes: cover (centre-crop) vs contain (keep whole).
 _EXPAND = Qt.AspectRatioMode.KeepAspectRatioByExpanding
 _KEEP = Qt.AspectRatioMode.KeepAspectRatio
@@ -122,6 +124,8 @@ class _DecodeTask(QRunnable):
         self._trim = trim_bottom
 
     def run(self) -> None:  # noqa: D102 - QRunnable entry point
+        if pooltasks.exiting():
+            return
         try:
             extra: dict[str, object] = {}
             if self._trim:
@@ -135,8 +139,21 @@ class _DecodeTask(QRunnable):
             pass
 
 
+# What one loader keeps. A background of a large window takes 13 to 30 MB, so a number of
+# pictures alone does not bound the memory; this holds the last few game pages.
+MAX_CACHE_BYTES = 64 * 1024 * 1024
+
+
+def _pixmap_bytes(pixmap: QPixmap) -> int:
+    return pixmap.width() * pixmap.height() * max(8, pixmap.depth()) // 8
+
+
 class ImageLoader(QObject):
-    """Decode-and-scale images off the GUI thread with a scaled-pixmap LRU."""
+    """Decode-and-scale images off the GUI thread with a scaled-pixmap LRU.
+
+    The LRU holds at most ``capacity`` pictures and ``max_bytes`` of them, and always the
+    newest one.
+    """
 
     def __init__(
         self,
@@ -145,9 +162,11 @@ class ImageLoader(QObject):
         *,
         decode: Callable[..., QImage | None] | None = None,
         pool: QThreadPool | None = None,
+        max_bytes: int = MAX_CACHE_BYTES,
     ) -> None:
         super().__init__(parent)
         self._capacity = max(1, int(capacity))
+        self._max_bytes = max(1, int(max_bytes))
         self._cache: OrderedDict[tuple, QPixmap] = OrderedDict()
         self._pending: dict[tuple, _DecodeTask] = {}
         self._waiters: dict[tuple, list[Callable]] = {}
@@ -226,10 +245,18 @@ class ImageLoader(QObject):
         if pixmap is not None:
             self._cache[key] = pixmap
             self._cache.move_to_end(key)
-            while len(self._cache) > self._capacity:
-                self._cache.popitem(last=False)
+            self._trim()
         for callback in self._waiters.pop(key, []):
             callback(pixmap)
+
+    def _trim(self) -> None:
+        """Drop the pictures used longest ago until the rest fits."""
+        held = sum(_pixmap_bytes(pixmap) for pixmap in self._cache.values())
+        while len(self._cache) > 1 and (
+            len(self._cache) > self._capacity or held > self._max_bytes
+        ):
+            _key, dropped = self._cache.popitem(last=False)
+            held -= _pixmap_bytes(dropped)
 
     def cached(self, path: str, width: int, height: int, *, crop: bool = True) -> QPixmap | None:
         """Return a cached pixmap without scheduling a decode."""

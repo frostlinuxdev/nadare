@@ -3,7 +3,7 @@ import io
 
 import pytest
 
-from nadare.core import download, notices
+from nadare.core import download, feedcache, notices
 
 URL = "https://index.example/notices.json"
 
@@ -30,7 +30,7 @@ def test_validators_across_timeout_and_restart(monkeypatch):
         == sent[2]
         == {"If-None-Match": '"a"', "If-Modified-Since": "Wed, 21 Oct 2015 07:28:00 GMT"}
     )
-    assert notices._read_cache(URL)["ok_at"] == 3601
+    assert feedcache.read(notices.CACHE_NAME, URL)["ok_at"] == 3601
 
 
 def test_old_cache_plain_then_spurious_304(monkeypatch):

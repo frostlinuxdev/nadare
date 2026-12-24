@@ -251,6 +251,7 @@ def plan_setup(
     wayland_session: bool = False,
     runner_has_wayland: bool = False,
     launch_options: str | None = None,
+    runner_gone: bool = False,
 ) -> SetupPlan:
     """The checklist for ``app_id``. Raises :class:`BackendError` for an unknown game."""
     game = game_for(app_id)
@@ -338,6 +339,21 @@ def plan_setup(
     label = f"{name} runner"
     if not installed:
         items.append(blocked("runner", label))
+    elif runner_gone:
+        items.append(
+            SetupItem(
+                "runner",
+                label,
+                STATE_RECOMMENDED,
+                f"The runner this game uses ({using}) is no longer on this computer.",
+                "set_runner",
+                needs_steam_closed=True,
+                warning=_GE_WARNING
+                if family == "ge"
+                else (_RUNNER_WARNING if old_vulkan else _RUNNER_OPTIONAL_WARNING),
+                action_label=f"Use {name}",
+            )
+        )
     elif using.startswith(tool_prefix):
         items.append(SetupItem("runner", label, STATE_DONE, f"Using {using}."))
     elif family == "ge":

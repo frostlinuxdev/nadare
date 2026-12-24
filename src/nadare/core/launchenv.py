@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Nadare contributors
 """Host variables games may inherit. Backend and user settings are added afterwards.
 
+Outside the game Sandbox unknown names pass. Inside it only known groups pass.
 Profiles can opt in to individual host names with ``pass_env: ["http_proxy"]``;
 ``extra_env`` sets explicit values. Neither accepts patterns. The same keys work
 inside a profile's ``extra`` mapping. Loader variables are deliberately absent:
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -41,7 +43,8 @@ container WAYLANDDRV_PRIMARY_MONITOR NADARE_WINEBUS_SDL
 ENABLE_GAMESCOPE_WSI EGL_PLATFORM OBS_VKCAPTURE GAMEMODERUNEXEC GDK_SCALE GDK_DPI_SCALE
 QT_SCALE_FACTOR QT_AUTO_SCREEN_SCALE_FACTOR QT_SCREEN_SCALE_FACTORS QT_ENABLE_HIGHDPI_SCALING
 TERM TMPDIR XDG_SESSION_DESKTOP XDG_SESSION_CLASS XDG_SESSION_ID XDG_SEAT XDG_VTNR SteamDeck SteamOS
-APPIMAGE_EXTRACT_AND_RUN
+APPIMAGE_EXTRACT_AND_RUN SteamGamepadUI ENABLE_HDR_WSI DISABLE_GAMESCOPE_WSI
+INTEL_DEBUG vk_xwayland_wait_ready SRT_URLOPEN_PREFER_STEAM
 """.split()
 )
 PREFIXES = (
@@ -71,7 +74,7 @@ PREFIXES = (
     "VKD3D_",
     "PROTON_",
     "WINE",
-    "STEAM_",
+    "STEAM_",  # Includes STEAM_MULTIPLE_XWAYLANDS for umu in gamescope sessions.
     "UMU_",
     "PRESSURE_VESSEL_",
     "MANGOHUD",
@@ -88,6 +91,94 @@ SteamDisableOverlayDPIScaling
 )
 #: Remote Play's variables (``SteamStreaming``, ``SteamStreamingInput``, ...).
 STEAM_GAME_PREFIXES = ("SteamStreaming",)
+
+# PulseAudio and X11 clients use these paths to find their authentication files.
+AUTH_FILE_PATHS = frozenset({"PULSE_COOKIE", "XAUTHORITY"})
+
+# Check credentials before broad families like STEAM_ and WINE. A bare KEY would
+# also match input settings. Keep TOKENIZER_CACHE and similar ordinary words.
+_SECRET = re.compile(
+    r"(?:TOKEN|SECRET|PASSW(?:OR)?D|CREDENTIALS?|(?:API|ACCESS|PRIVATE|SESSION|AUTH|LOGIN)"
+    r"[-_.]?KEY|COOKIE|PASSPHRASE|AUTHORIZATION|(?:^|[^A-Z])(?:AUTH|PAT|BEARER))"
+    r"(?:[^A-Z]|$)"
+)
+_SECRET_PREFIXES = (
+    "AWS_",
+    "AZURE_",
+    "GCP_",
+    "GOOGLE_CLOUD_",
+    "CLOUDSDK_",
+    "SSH_",
+    "GPG_",
+    "CZN_",
+    "GIT_CONFIG_",
+    "GITHUB_",
+    "GITLAB_",
+    "BITBUCKET_",
+    "CI_JOB_",
+    "DOCKER_AUTH_",
+)
+_SECRET_NAMES = frozenset(
+    """
+GIT_ASKPASS GIT_SSH_COMMAND GH_PAT KUBECONFIG KRB5CCNAME KRB5_KTNAME GNUPGHOME
+DATABASE_URL REDIS_URL PIP_INDEX_URL PIP_EXTRA_INDEX_URL NPM_CONFIG_REGISTRY
+""".split()
+)
+
+# Packaging and helper state belongs to the launcher. The small set of deliberate
+# exceptions (e.g. APPIMAGE_EXTRACT_AND_RUN and NADARE_FLATPAK) lives in NAMES.
+_PROXIES = frozenset("HTTP_PROXY HTTPS_PROXY FTP_PROXY ALL_PROXY NO_PROXY SOCKS_PROXY".split())
+_INTERNAL_PREFIXES = (
+    "NADARE_",
+    "LD_",
+    "APPIMAGE",
+    "_PYI_",
+    "PYINSTALLER_",
+    "PYTHON",
+    "VIRTUAL_ENV",
+    "BASH_FUNC_",
+    "QT_",
+    "QTWEBENGINE_",
+    "QML",
+    "FLATPAK_",
+)
+_INTERNAL_NAMES = frozenset(
+    """
+APPDIR ARGV0 OWD _MEIPASS _MEIPASS2 PIP_REQUIRE_VIRTUALENV PASSWORD_STORE_DIR
+FONTCONFIG_FILE FONTCONFIG_PATH SSL_CERT_FILE
+GI_TYPELIB_PATH GTK_PATH GTK_EXE_PREFIX GTK_DATA_PREFIX GDK_PIXBUF_MODULE_FILE
+GSETTINGS_SCHEMA_DIR GIO_MODULE_DIR BASH_ENV ENV ORIG_LD_LIBRARY_PATH SYSTEM_LD_LIBRARY_PATH
+SteamUser SteamAppUser Steam3Master
+""".split()
+)
+
+
+def is_secret_name(name: str) -> bool:
+    """Case-insensitive host credential indicators, including numbered variants."""
+    upper = name.upper()
+    return (
+        upper in _SECRET_NAMES
+        or upper.startswith(_SECRET_PREFIXES)
+        or (upper.startswith("NADARE_") and upper.endswith("KEY"))
+        or (upper != "PASSWORD_STORE_DIR" and bool(_SECRET.search(upper)))
+    )
+
+
+def _inherit_name(name: str, *, steam: bool, sandboxed: bool) -> bool:
+    if name in AUTH_FILE_PATHS:
+        return True
+    if is_secret_name(name) or name.upper() in _PROXIES:
+        return False
+    if name in STEAM_GAME_NAMES or name.startswith(STEAM_GAME_PREFIXES):
+        return steam
+    if name in NAMES:
+        return True
+    if sandboxed:
+        return name.startswith(PREFIXES) or (
+            name.startswith("XDG_") and name.endswith(("_HOME", "_DIRS"))
+        )
+    return name not in _INTERNAL_NAMES and not name.startswith(_INTERNAL_PREFIXES)
+
 
 _OVERLAY = "gameoverlayrenderer.so"
 _GAMEMODE = ("libgamemodeauto.so", "libgamemodeauto.so.0")
@@ -155,23 +246,25 @@ def explicit_names(profile: Mapping[str, Any], extra: Mapping[str, str] | None =
     )
 
 
-def inherit(base: Mapping[str, str], profile: Mapping[str, Any] | None = None) -> dict[str, str]:
+def inherit(
+    base: Mapping[str, str],
+    profile: Mapping[str, Any] | None = None,
+    *,
+    sandboxed: bool = False,
+) -> dict[str, str]:
     """Copy allowed host variables and log dropped names, never their values."""
     passed = pass_names(profile)
     steam = steam_started(base)
     env = {
         key: value
         for key, value in base.items()
-        if key in NAMES
-        or key in passed
-        or key.startswith(PREFIXES)
-        or (key.startswith("XDG_") and key.endswith(("_HOME", "_DIRS")))
-        or (steam and (key in STEAM_GAME_NAMES or key.startswith(STEAM_GAME_PREFIXES)))
+        if key in passed or _inherit_name(key, steam=steam, sandboxed=sandboxed)
     }
     if "LD_PRELOAD" not in env and base.get("LD_PRELOAD"):
         kept = preload(base["LD_PRELOAD"], steam=steam)
         if kept:
             env["LD_PRELOAD"] = kept
+    log.debug("Launch environment policy: %s", "Sandbox allow-list" if sandboxed else "denylist")
     dropped = tuple(sorted(base.keys() - env.keys()))
     log.debug(
         "Launch environment dropped names: %s",

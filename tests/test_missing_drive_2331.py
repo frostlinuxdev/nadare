@@ -381,7 +381,6 @@ def test_direct_status_returns_error_when_only_prefix_missing(tmp_path, monkeypa
 def test_other_backends_status_returns_error_on_missing_drive(tmp_path, monkeypatch):
     from nadare.backends.czn.backend import CznBackend
     from nadare.backends.native import OsuBackend
-    from nadare.backends.script import ScriptBackend
     from nadare.backends.wine import WineBackend
 
     cfg = _make_config(tmp_path, monkeypatch)
@@ -403,17 +402,6 @@ def test_other_backends_status_returns_error_on_missing_drive(tmp_path, monkeypa
     )
     st_wine = WineBackend(_ctx("w", cfg)).status()
     assert st_wine.state == "error" and st_wine.data.get("storage_missing") is True
-
-    # Script backend
-    cfg.add_profile(
-        "s",
-        backend="script",
-        install_dir=str(mount / "ScriptGame"),
-        installed_paths={"install_dir": str(mount / "ScriptGame")},
-        launch_exe="run.sh",
-    )
-    st_script = ScriptBackend(_ctx("s", cfg)).status()
-    assert st_script.state == "error" and st_script.data.get("storage_missing") is True
 
     # CZN backend
     cfg.add_profile("czn", backend="stove-czn", prefix=str(mount / "CZN" / "prefix"))
@@ -767,8 +755,7 @@ def test_gui_game_view_storage_missing_blocks_install_and_offers_refresh(tmp_pat
     # Sidebar row stays undimmed (game is installed, just on an unmounted drive)
     item = GameRow("wuwa", "Wuthering Waves")
     item.set_state(status)
-    assert item.title_label.property("dim") == "false"
-    assert item.icon.graphicsEffect() is None
+    assert item.icon.opacity == GameRow("other", "Other").icon.opacity
 
 
 def test_patchops_and_update_and_remake_prefix_refuse_missing_drive(tmp_path, monkeypatch):

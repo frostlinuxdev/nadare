@@ -10,8 +10,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QKeyEvent, QMouseEvent, QPixmap
+from PyQt6.QtCore import QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import (
+    QColor,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPen,
+    QPixmap,
+    QResizeEvent,
+)
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -23,10 +31,27 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .controls import tinted_pixmap
 from .game_view_parts.shared import OneLineLabel
 from .i18n import tr, tr_n
+from .icon_tiles import fit_wide, letter_tile
 from .images import ImageLoader
-from .theme import badge_style, cover_pixmap, scaled, set_state_property
+from .theme import (
+    ACCENT,
+    badge_style,
+    rounded_pixmap,
+    scaled,
+    set_state_property,
+)
+
+#: A game's row: its picture, then the text. Every game row is this high in every state, so
+#: a press on Update never moves the rows under the pointer.
+ROW_HEIGHT = 132
+ICON_SIZE, ICON_SIZE_NARROW, ICON_RADIUS = 84, 64, 18
+#: Below this page width the icon gives its room to the text and the buttons.
+NARROW = 940
+#: A line of text and its buttons must stay one glance apart, also on a wide screen.
+MAX_WIDTH = 1240
 
 #: The operation a running row names in its one badge; any other state names itself (#b29).
 _BADGE_OPERATIONS = {
@@ -118,7 +143,8 @@ class DownloadRow:
     parent_profile: str = ""  # runner rows: the game it belongs under, if any
     cancel_tip: str = ""  # a row that needs its own words for what Cancel stops
     blocked: str = ""  # reason an available update must wait
-    art: tuple[str, ...] = ()  # cover candidates, best first, as the library tries them (#1623)
+    art: tuple[str, ...] = ()  # icon files, best first, as the rail tries them (#1623)
+    game: str = ""  # the game's own name, when the title says more than that
 
 
 _CANCEL_TIP = "Stop this download and take it off this list."
@@ -129,12 +155,35 @@ _CANCEL_KEEPS_TIP = (
 )
 
 
-def _button(text: str, tip: str) -> QPushButton:
+def _button(text: str, tip: str, *, main: bool = False) -> QPushButton:
     button = QPushButton(text)
-    button.setObjectName("GhostButton")
+    button.setObjectName("RowPrimary" if main else "GhostButton")
     button.setToolTip(tip)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     return button
+
+
+class _EmptyMark(QWidget):
+    """The Downloads sign in a soft ring, for a page with nothing on it."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(scaled(88), scaled(88))
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        fill, edge = QColor(ACCENT), QColor(ACCENT)
+        fill.setAlpha(28)
+        edge.setAlpha(70)
+        painter.setBrush(fill)
+        painter.setPen(QPen(edge, 1))
+        painter.drawEllipse(QRectF(self.rect()).adjusted(1, 1, -1, -1))
+        size = scaled(34)
+        sign = tinted_pixmap("download", size, ACCENT)
+        at = (self.width() - size) // 2
+        painter.drawPixmap(at, at, size, size, sign)
+        painter.end()
 
 
 class DownloadRowWidget(QFrame):
@@ -145,29 +194,31 @@ class DownloadRowWidget(QFrame):
     def __init__(self, profile: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.profile = profile
-        self.setObjectName("Card")
+        self._narrow = self._runner = False
+        self.setObjectName("DownloadRow")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # Enter or Space opens the game page
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(16, 12, 16, 12)
-        outer.setSpacing(12)
+        outer.setContentsMargins(16, 16, 20, 16)
+        outer.setSpacing(scaled(18))
 
-        # The game's cover, so a row is found at a glance (#1623): a placeholder until it decodes.
+        # The game's icon, so a row is found at a glance (#1623): two letters until it is decoded.
         self.thumb = QLabel()
-        self.thumb.setFixedSize(scaled(48), scaled(64))
-        self.thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.thumb.setAccessibleName("Game cover")
+        self.thumb.setFixedSize(scaled(ICON_SIZE), scaled(ICON_SIZE))
+        self.thumb.setAccessibleName("Game icon")
         self.art: tuple[str, ...] | None = None  # what the thumb was last asked to show
         self._seed = profile
+        self._picture: QPixmap | None = None
         self.set_art(None)
-        outer.addWidget(self.thumb, 0, Qt.AlignmentFlag.AlignVCenter)
+        outer.addWidget(self.thumb)
 
         left = QVBoxLayout()
-        left.setSpacing(4)
+        left.setSpacing(scaled(6))
+        left.addStretch(1)
         head = QHBoxLayout()
         head.setSpacing(10)
         self.title_label = OneLineLabel()
         self.title_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.title_label.setStyleSheet("font-weight: 700; font-size: 14px;")
+        self.title_label.setObjectName("RowTitle")
         # A long custom title is elided with the full text in the tooltip, never the reason
         # the row grows past the window and pushes its buttons out of sight (#855, #b29).
         # Stretch 0 keeps a short title's width, so the badge sits right beside it; the
@@ -189,6 +240,7 @@ class DownloadRowWidget(QFrame):
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
         self.bar.setTextVisible(False)
+        self.bar.setObjectName("RowBar")
         left.addWidget(self.bar)
         # The transfer text gets its own line: its changing width must not resize the bar
         # from tick to tick (it jiggled). It elides like the others.
@@ -196,14 +248,23 @@ class DownloadRowWidget(QFrame):
         self.eta_label.setObjectName("Muted")
         self.eta_label.setTextFormat(Qt.TextFormat.PlainText)
         left.addWidget(self.eta_label)
+        left.addStretch(1)
         outer.addLayout(left, 1)
+
+        # The one number people look for, large enough to read from across the room.
+        self.percent = QLabel()
+        self.percent.setObjectName("RowPercent")
+        self.percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.percent.setFixedWidth(scaled(88))
+        self.percent.hide()
+        outer.addWidget(self.percent)
 
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         self.pause_btn = _button(
             "Pause", "Stop for now. Everything downloaded so far is kept, and Resume carries on."
         )
-        self.resume_btn = _button("Resume", "Carry on from what is already downloaded.")
+        self.resume_btn = _button("Resume", "Carry on from what is already downloaded.", main=True)
         self.next_btn = _button("Download next", "Move this game to the front of the line.")
         self.now_btn = _button(
             "Download now",
@@ -211,7 +272,7 @@ class DownloadRowWidget(QFrame):
             "afterwards. Nothing already downloaded is lost.",
         )
         self.cancel_btn = _button("Cancel", _CANCEL_TIP)
-        self.update_btn = _button(tr("Update"), tr("Update this game"))
+        self.update_btn = _button(tr("Update"), tr("Update this game"), main=True)
         for button in (
             self.update_btn,
             self.pause_btn,
@@ -224,28 +285,47 @@ class DownloadRowWidget(QFrame):
         outer.addLayout(buttons)
 
     def set_art(self, pixmap: QPixmap | None) -> None:
-        """Show ``pixmap`` rounded in the thumb, or the game's placeholder when it is ``None``."""
-        size = self.thumb.size()
-        self.thumb.setPixmap(
-            cover_pixmap(pixmap, size.width(), size.height(), self._seed, radius=scaled(6))
-        )
+        """Show the icon, or the game's two letters when it is ``None``."""
+        self._picture = pixmap
+        size = self.thumb.width()
+        radius = round(size * ICON_RADIUS / ICON_SIZE)
+        if pixmap is None or pixmap.isNull():
+            self.thumb.setPixmap(letter_tile(self._seed, size, radius))
+        else:
+            self.thumb.setPixmap(rounded_pixmap(fit_wide(pixmap, size), size, size, radius))
+
+    def set_narrow(self, narrow: bool) -> None:
+        # Four buttons and the game's name do not fit side by side in a small window.
+        self.next_btn.setText("Next" if narrow else "Download next")
+        self.now_btn.setText("Now" if narrow else "Download now")
+        # The name needs the room more than the state, which the line below it tells too.
+        self._narrow = narrow
+        self._show_badge()
+        size = scaled(ICON_SIZE_NARROW if narrow else ICON_SIZE)
+        if size != self.thumb.width():
+            self.thumb.setFixedSize(size, size)
+            self.set_art(self._picture)
+
+    def _show_badge(self) -> None:
+        self.badge.setVisible(not self._narrow or self._runner)
 
     def apply(self, row: DownloadRow) -> None:
-        runner = row.operation == "runner"
-        # A runner a game needs is indented under that game's row and drawn a little smaller.
-        left = scaled(44) if row.parent_profile else 16
-        vertical = 8 if runner else 12
-        self.layout().setContentsMargins(left, vertical, 16, vertical)
+        runner = self._runner = row.operation == "runner"
+        self._show_badge()
+        # A runner has no picture. One that a game needs is indented under that game's row.
+        left = scaled(44) if row.parent_profile else 18
+        self.layout().setContentsMargins(*((left, 14, 20, 14) if runner else (16, 16, 20, 16)))
+        self.setMinimumHeight(0 if runner else scaled(ROW_HEIGHT))
+        self.setMaximumHeight(16777215 if runner else scaled(ROW_HEIGHT))
         self.thumb.setVisible(not runner)
-        self.title_label.setStyleSheet(
-            f"font-weight: 700; font-size: {12 if runner else 14}px;"
-        )
-        self._seed = row.title or row.profile
+        set_state_property(self.title_label, "runner" if runner else "")
+        seed = row.game or row.title or row.profile
+        if seed != self._seed:
+            self._seed = seed
+            self.set_art(self._picture)
         self.title_label.setText(row.title)  # OneLineLabel owns its elided-only tooltip
         self.setAccessibleName(
-            f"{row.title}: runner download"
-            if runner
-            else f"{row.title}: open the game page"
+            f"{row.title}: runner download" if runner else f"{row.title}: open the game page"
         )
         pill_state, badge_text = row_badge(row.state, row.operation)
         self.badge.setText(badge_text)
@@ -288,16 +368,11 @@ class DownloadRowWidget(QFrame):
             )
         else:
             self._set_status(
-                f"{_operation_word(row.operation)} · "
-                "Paused. Everything downloaded so far is kept."
+                f"{_operation_word(row.operation)} · Paused. Everything downloaded so far is kept."
             )
-        # Reserve progress space so a click does not move the rows below this one.
-        for label in (self.bar, self.eta_label):
-            policy = label.sizePolicy()
-            policy.setRetainSizeWhenHidden(row.operation == "update")
-            label.setSizePolicy(policy)
         self.bar.setVisible(running)
         self.eta_label.setVisible(running)
+        self.percent.setVisible(running and not runner)
         if running:
             self.set_progress(row.fraction, row.detail, row.eta)
         self.pause_btn.setVisible((running or waiting) and row.can_pause)
@@ -307,8 +382,7 @@ class DownloadRowWidget(QFrame):
         # Nothing here can stop or resume another process's job; the lock would refuse it.
         self.cancel_btn.setVisible(not available and row.state not in ("finished", "elsewhere"))
         self.cancel_btn.setToolTip(
-            row.cancel_tip
-            or (_CANCEL_KEEPS_TIP if (row.can_pause or paused) else _CANCEL_TIP)
+            row.cancel_tip or (_CANCEL_KEEPS_TIP if (row.can_pause or paused) else _CANCEL_TIP)
         )
 
     def _set_status(self, text: str) -> None:
@@ -317,9 +391,11 @@ class DownloadRowWidget(QFrame):
     def set_progress(self, fraction: float | None, detail: str, eta: str) -> None:
         if fraction is None:
             self.bar.setRange(0, 0)  # busy: nothing measurable yet
+            self.percent.setText("")
         else:
             self.bar.setRange(0, 100)
             self.bar.setValue(max(0, min(100, int(round(fraction * 100)))))
+            self.percent.setText(f"{self.bar.value()}%")
         self.eta_label.setText(eta)
         if detail:
             self._set_status(detail)
@@ -349,6 +425,7 @@ class DownloadsPage(QWidget):
     next_requested = pyqtSignal(str)
     now_requested = pyqtSignal(str)
     open_requested = pyqtSignal(str)
+    store_requested = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -356,56 +433,69 @@ class DownloadsPage(QWidget):
         self._last_rows: dict[str, DownloadRow] = {}
         self._images = ImageLoader(capacity=32, parent=self)
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 24, 28, 18)
-        root.setSpacing(6)
-        kicker = QLabel("DOWNLOADS")
-        kicker.setObjectName("Section")
-        root.addWidget(kicker)
-        title = QLabel("Downloads")
-        title.setObjectName("Title")
+        root.setContentsMargins(scaled(32), scaled(22), scaled(32), 0)
+        root.setSpacing(scaled(18))
+        self.title = QLabel(tr("Downloads"))
+        self.title.setObjectName("PageTitle")
         heading = QHBoxLayout()
-        heading.addWidget(title, 1)
-        self.update_all_btn = _button(tr("Update all"), tr("Queue all available updates"))
+        heading.addWidget(self.title, 1)
+        self.update_all_btn = _button(
+            tr("Update all"), tr("Queue all available updates"), main=True
+        )
         policy = self.update_all_btn.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
         self.update_all_btn.setSizePolicy(policy)
         self.update_all_btn.hide()
         heading.addWidget(self.update_all_btn)
-        root.addLayout(heading)
-        subtitle = QLabel(
-            "Game downloads and Proton runners. Installs, updates and repairs run one "
-            "at a time."
-        )
-        subtitle.setObjectName("Subtitle")
-        subtitle.setWordWrap(True)
-        root.addWidget(subtitle)
-        root.addSpacing(10)
+        self._head = QWidget()
+        self._head.setLayout(heading)
+        heading.setContentsMargins(0, 0, 0, 0)
+        self._head.setMaximumWidth(scaled(MAX_WIDTH))
+        root.addWidget(self._head)
 
-        self.empty_title = QLabel("Nothing downloading")
-        self.empty_title.setStyleSheet("font-weight: 700; font-size: 15px;")
+        self.empty = QWidget()
+        nothing = QVBoxLayout(self.empty)
+        nothing.setSpacing(scaled(10))
+        nothing.addStretch(4)
+        nothing.addWidget(_EmptyMark(), 0, Qt.AlignmentFlag.AlignHCenter)
+        nothing.addSpacing(scaled(10))
+        self.empty_title = QLabel(tr("Nothing downloading"))
+        self.empty_title.setObjectName("EmptyTitle")
         self.empty_title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        self.empty_label = QLabel(
-            "No downloads right now. Install a game from the Store or the Library; installs, "
-            "updates and repairs show up here while they run."
-        )
-        self.empty_label.setObjectName("Muted")
+        nothing.addWidget(self.empty_title)
+        self.empty_label = QLabel(tr("Installs, updates and repairs show up here while they run."))
+        self.empty_label.setObjectName("EmptyText")
         self.empty_label.setWordWrap(True)
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        root.addSpacing(scaled(40))
-        root.addWidget(self.empty_title)
-        root.addWidget(self.empty_label)
-        self._empty_gap = root.itemAt(root.count() - 3)
+        nothing.addWidget(self.empty_label)
+        nothing.addSpacing(scaled(10))
+        self.store_btn = _button(tr("Open the Store"), tr("Find a game to install"), main=True)
+        self.store_btn.clicked.connect(lambda: self.store_requested.emit())
+        nothing.addWidget(self.store_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        nothing.addStretch(5)
+        root.addWidget(self.empty, 1)
 
-        scroll = QScrollArea()
+        self._scroll = scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         content = QWidget()
+        content.setMaximumWidth(scaled(MAX_WIDTH))
         self._list = QVBoxLayout(content)
-        self._list.setContentsMargins(0, 0, 0, 0)
-        self._list.setSpacing(10)
+        self._list.setContentsMargins(0, 0, 0, scaled(24))
+        self._list.setSpacing(scaled(12))
         self._list.addStretch(1)
         scroll.setWidget(content)
+        scroll.hide()
         root.addWidget(scroll, 1)
+
+    def resizeEvent(self, event: QResizeEvent | None) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        for widget in self._rows.values():
+            widget.set_narrow(self._narrow())
+
+    def _narrow(self) -> bool:
+        return self.width() < scaled(NARROW)
 
     def row_profiles(self) -> list[str]:
         return [self._list.itemAt(i).widget().profile for i in range(self._list.count() - 1)]
@@ -436,6 +526,7 @@ class DownloadsPage(QWidget):
             widget = self._rows.get(row.profile)
             if widget is None:
                 widget = DownloadRowWidget(row.profile)
+                widget.set_narrow(self._narrow())
                 self._wire(widget, row.profile)
                 self._rows[row.profile] = widget
             if self._last_rows.get(row.profile) != row:
@@ -445,28 +536,24 @@ class DownloadsPage(QWidget):
                 self._list.insertWidget(index, widget)
                 widget.show()
         self._last_rows = current
-        self.empty_title.setVisible(not rows)
-        self.empty_label.setVisible(not rows)
-        gap = self._empty_gap.spacerItem() if self._empty_gap is not None else None
-        if gap is not None:
-            gap.changeSize(0, scaled(40) if not rows else 0)
-            self.layout().invalidate()
+        self.empty.setVisible(not rows)
+        self._scroll.setVisible(bool(rows))
 
     def _request_art(self, widget: DownloadRowWidget, art: tuple[str, ...]) -> None:
-        """Decode the row's cover in the background, once per change of its candidates."""
+        """Decode the row's icon in the background, once per change of its candidates."""
         if widget.art == art:
-            return  # progress ticks re-apply rows; the cover has not changed
+            return  # progress ticks re-apply rows; the icon has not changed
         widget.art = art
         if not art:
             widget.set_art(None)
             return
-        size = widget.thumb.size()
+        size = scaled(ICON_SIZE)  # a narrower window scales it down
 
         def apply(pixmap: QPixmap | None) -> None:
             if self._rows.get(widget.profile) is widget and widget.art == art:
                 widget.set_art(pixmap)
 
-        self._images.request(list(art), size.width(), size.height(), apply, cover=True)
+        self._images.request(art, size, size, apply, crop=False)
 
     def wait_for_art(self, timeout_ms: int = 5000) -> None:
         """Wait for pending cover decodes (tests)."""
@@ -477,8 +564,10 @@ class DownloadsPage(QWidget):
             name = profile.removeprefix("predownload:")
             widget.clicked.connect(lambda: self.open_requested.emit(name))
             for button, action in (
-                (widget.update_btn, "start"), (widget.pause_btn, "pause"),
-                (widget.resume_btn, "resume"), (widget.cancel_btn, "cancel"),
+                (widget.update_btn, "start"),
+                (widget.pause_btn, "pause"),
+                (widget.resume_btn, "resume"),
+                (widget.cancel_btn, "cancel"),
             ):
                 button.clicked.connect(
                     lambda _checked=False, op=action: self.predownload_requested.emit(name, op)

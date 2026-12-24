@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import importlib
 import logging
-import re
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -191,7 +190,8 @@ LAUNCH_PREFIX = Option(
     "launch_prefix",
     "Launch command prefix",
     "text",
-    "For example, gamemoderun or game-performance %command%. "
+    "For example, gamemoderun or game-performance. "
+    "Type %command% only when something must come after the game's own command. "
     "Runs outside the game's Sandbox. In Flatpak the command must be available inside Flatpak.",
     advanced=True,
 )
@@ -231,17 +231,14 @@ CONFIG_ONLY_KEYS = frozenset(
     }
 )
 
-#: Backends where Process match is the only way to find the game, so it is shown.
-PROCESS_MATCH_SHOWN = frozenset({"script"})
-
 #: Backends where the user picks the executable (nothing else knows it), so it is shown.
-EXE_NAME_SHOWN = frozenset({"wine", "script"})
+EXE_NAME_SHOWN = frozenset({"wine"})
 
 
 def config_only(kind: str, key: str) -> bool:
     """True when option ``key`` of backend ``kind`` is honoured but not shown in Settings."""
     if key == "process_match":
-        return kind not in PROCESS_MATCH_SHOWN
+        return True
     if key == "exe_name":
         return kind not in EXE_NAME_SHOWN
     return key in CONFIG_ONLY_KEYS
@@ -336,9 +333,10 @@ class GameBackend(ABC):
     #: acknowledge it (per profile) before ``install``/``launch`` are allowed.
     account_notice: ClassVar[str | None] = None
 
-    #: Optional informational note for the game page as ``(text, url)`` or
-    #: ``(text, url, link_label)``, e.g. "also coming to Steam". The label
-    #: defaults to "Learn more". Purely informational; never blocks anything.
+    #: ``(text, url)`` or ``(text, url, link_label)`` for a game that is not installed yet.
+    #: The text is one short line on what the player has to do or know, never on how Nadare
+    #: installs or starts the game, and "" when there is nothing. The link shows in the
+    #: Install window; its label defaults to "Learn more".
     page_notice: ClassVar[tuple[str, str] | tuple[str, str, str] | None] = None
 
     #: One line the removal dialog adds, for data the game keeps outside its folders
@@ -350,10 +348,6 @@ class GameBackend(ABC):
     #: download size so the confirm can say how much it fetches.
     install_choice: ClassVar[str | None] = None
     install_choice_sizes: ClassVar[dict[str, int]] = {}
-
-    #: One short line for the game page once the game is installed (#992); the whole
-    #: ``page_notice`` stays one click away. ``None`` uses the notice's first sentence.
-    page_summary: ClassVar[str | None] = None
 
     #: True for games Nadare runs without the publisher's blessing: the user is
     #: told once (per game type) before the first install, login or launch.
@@ -397,6 +391,12 @@ class GameBackend(ABC):
     @abstractmethod
     def status(self) -> Status:
         """Cheap, read-only. Never mutates anything."""
+
+    def program_file(self) -> Path | None:
+        """The file whose presence makes this game count as installed; None when there is none."""
+        data = self.status().data
+        found = data.get("exe") or data.get("path")
+        return Path(found) if isinstance(found, str) and found else None
 
     @abstractmethod
     def install(self) -> None:
@@ -567,9 +567,17 @@ OLD_FGO = "fgo-lepton"
 FGO_UNAVAILABLE = "Fate/Grand Order is not available yet. Removing it keeps your files."
 
 
+#: A profile from an old version that ran the user's own script (see ``core/owngames.py``).
+OWN_SCRIPT_GONE = (
+    "Nadare now only runs the games it installs itself. Remove this entry; its files stay."
+)
+
+
 def get(kind: str) -> type[GameBackend]:
     if kind == OLD_FGO:
         raise BackendError(FGO_UNAVAILABLE)
+    if kind == "script":
+        raise BackendError(OWN_SCRIPT_GONE)
     if isinstance(kind, str) and kind in RETIRED_KINDS:
         title, _direct = RETIRED_KINDS[kind]
         raise BackendError(
@@ -822,23 +830,6 @@ def removal_note(kind: str) -> str | None:
         return None
 
 
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
-
-
-def page_summary(kind: str) -> str:
-    """The short line for ``kind``'s page notice: its ``page_summary``, else the first sentence."""
-    notice = page_notice(kind)
-    if not notice:
-        return ""
-    try:
-        explicit = getattr(get(kind), "page_summary", None)
-    except BackendError:
-        explicit = None
-    if isinstance(explicit, str) and explicit:
-        return explicit
-    return _SENTENCE_END.split(notice[0].strip(), maxsplit=1)[0]
-
-
 def create(
     profile_name: str, config: Config, emit: Emitter | None = None, cancel: Cancel | None = None
 ) -> GameBackend:
@@ -909,7 +900,6 @@ __all__ = [
     "page_notice",
     "page_options",
     "PREFIX_HELP",
-    "page_summary",
     "removal_note",
     "supports_news",
     "supports_media",

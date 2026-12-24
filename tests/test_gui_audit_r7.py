@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from _gui_settle import settle
 from _gui_smoke_helpers import (  # noqa: F401 - helpers and pytest fixtures, found by name
     _collect_garbage_between_tests,
     _empty_config,
@@ -170,6 +171,7 @@ def test_remember_notice_reaches_the_user_after_settings_save(tmp_path, qapp, mo
         window._on_settings_saved("czn")
         window._on_event("czn", Event("status", REMEMBER_NOTICE))
         window._on_succeeded("czn", "set_remember", 0)
+        settle(qapp)
         assert shown, "the no-keyring notice must reach the user"
         assert shown[0][2].startswith(REMEMBER_NOTICE)
         # With no keyring nothing can be saved, so Remember me is switched back off.

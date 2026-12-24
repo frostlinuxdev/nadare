@@ -25,6 +25,8 @@ from . import (
     sandbox,
     sandboxpaths,
     steamrtbox,
+    umucheck,
+    umuplatform,
 )
 from .backends import BackendError, Option
 from .config import as_bool, profile_value
@@ -129,6 +131,8 @@ class SandboxMixin:
 
     _link_relay: linkrelay.LinkRelay | None = None
     _sandbox_scratch: gamesandbox.SandboxScratch | None = None
+    #: Tells the Steam Runtime check that this run may still change the runtime (#2719).
+    _runtime_run: umuplatform.SandboxedRun | None = None
 
     #: Whether the last :meth:`_secure_wrap` really put its command in the Sandbox;
     #: ``None`` before the first call. The Sandbox can be on and still be skipped (no
@@ -329,8 +333,9 @@ class SandboxMixin:
                 except OSError:
                     pass
                 pipe = self._start_link_relay(cache)
-            tree = self._steam_runtime_tree(argv, thing)
+            tree = None
             try:
+                tree = self._steam_runtime_tree(argv, thing)
                 if subject == "game":
                     env, overlays = self._overlay_files(env)
                     read_only = (*read_only, *overlays)
@@ -398,16 +403,17 @@ class SandboxMixin:
             return argv, env
         self._cleanup_sandbox()
         pipe = self._start_link_relay() if links else None
-        prefix = self._sandbox_prefix()
-        install_dir = self._sandbox_game_dir()
-        runner_dir = Path(env["PROTONPATH"]) if env.get("PROTONPATH") else None
-        scratch = gamesandbox.SandboxScratch.create(
-            prefix=prefix,
-            install_dir=install_dir,
-            bound_paths=(runner_dir, *read_only),
-        )
-        self._sandbox_scratch = scratch
         try:
+            prefix = self._sandbox_prefix()
+            install_dir = self._sandbox_game_dir()
+            runner_dir = Path(env["PROTONPATH"]) if env.get("PROTONPATH") else None
+            scratch = gamesandbox.SandboxScratch.create(
+                prefix=prefix,
+                install_dir=install_dir,
+                bound_paths=(runner_dir, *read_only),
+            )
+            self._sandbox_scratch = scratch
+            self._runtime_run = umucheck.sandboxed_run(env)
             if subject == "game":
                 env, overlays = self._overlay_files(env)
                 read_only = (*read_only, *overlays)
@@ -518,6 +524,9 @@ class SandboxMixin:
         if self._overlay_temp is not None:
             self._overlay_temp.cleanup()
             self._overlay_temp = None
+        run, self._runtime_run = self._runtime_run, None
+        if run is not None:
+            run.end()
         scratch, self._sandbox_scratch = self._sandbox_scratch, None
         if scratch is not None:
             scratch.cleanup()

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from _backend_helpers import make_context
+from _gui_settle import settle
 from test_1293_settings_location import (  # noqa: F401 - fixture reuse
     _catalog,
     _load,
@@ -50,12 +51,14 @@ def test_change_location_waits_for_another_windows_install(rig, qapp):  # noqa: 
     lock.acquire()
     try:
         rig.page.change_location_button.click()
+        settle()
         _settle(qapp)
         assert _saved(rig) == before
     finally:
         lock.release()
     rig.picks.append(rig.tmp / "Big")
     rig.page.change_location_button.click()
+    settle()
     _settle(qapp)
     assert _saved(rig) != before
     assert not process.operation_in_progress("bd2")

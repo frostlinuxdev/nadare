@@ -15,6 +15,8 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from . import atomicfile
+
 #: Files an install leaves in its install folder. Core cannot import a backend's constants
 #: (tests/test_layering.py), so they live here and the backends import them.
 VERSION_FILE = ".nadare-version.json"
@@ -31,6 +33,11 @@ CZN_SERVICE = "STOVE_CHAOSZERO"
 def marker_present(marker: Path) -> bool:
     """Any entry at the marker path blocks discovery, including a dangling link."""
     return os.path.lexists(marker)
+
+
+def read_upf(path: Path) -> Any:
+    """Chaos Zero Nightmare's version file; a link, a pipe or a huge file raises ``OSError``."""
+    return json.loads(atomicfile.read_regular_text(path, max_bytes=UPF_MAX_BYTES, whole=True))
 
 
 def _read_small(path: Path, limit: int) -> bytes | None:

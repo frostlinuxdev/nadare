@@ -18,6 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from _backend_helpers import make_context, write_exe
+from _gui_settle import settle
 
 from nadare import launchnotice
 from nadare.backends import direct, nmlogin
@@ -83,6 +84,7 @@ def test_remember_me_stays_on_where_only_sealing_works(tmp_path, monkeypatch):
     window.game.remember.click()
     window._remember_notice["czn"] = REMEMBER_NOTICE
     window._show_remember_notice("czn")
+    settle(_app)
     try:
         assert window.game.remember.isChecked()
         assert Config.load(tmp_path / "config.json").profile("czn").get("remember_me") is True

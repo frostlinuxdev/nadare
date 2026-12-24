@@ -22,7 +22,6 @@ from nadare.backends import wine
 from nadare.backends.arknights import ArknightsBackend
 from nadare.backends.direct import DirectBackend
 from nadare.backends.launcher import NikkeBackend
-from nadare.backends.script import ScriptBackend
 from nadare.backends.steam import SteamBackend
 from nadare.backends.wine import ProcessQuery, WineBackend
 from nadare.core import launch_window
@@ -258,8 +257,7 @@ def test_every_wine_family_backend_with_process_match_finds_its_game(kind, tmp_p
     assert wine.game_processes(backend)() is True
 
 
-def test_steam_and_script_process_match_still_find_their_game(tmp_path):
-    write_exe(tmp_path / "run.sh")
+def test_steam_process_match_still_finds_its_game(tmp_path):
     steam = SteamBackend(
         make_context(
             tmp_path,
@@ -267,22 +265,10 @@ def test_steam_and_script_process_match_still_find_their_game(tmp_path):
             {"steam_app_id": "42", "process_match": "RealGame.exe"},
         )
     )
-    script = ScriptBackend(
-        make_context(
-            tmp_path,
-            "script",
-            {
-                "launch_exe": "run.sh",
-                "install_dir": str(tmp_path),
-                "process_match": "RealGame.exe",
-            },
-        )
-    )
     root = tmp_path / "proc"
     root.mkdir()
     _proc_entry(root, 810, ["/usr/bin/wine", r"Z:\games\RealGame.exe"])
     assert wine.scan_pids(steam._patterns("42"), proc_root=root) == [810]
-    assert wine.scan_pids(script._patterns(), proc_root=root) == [810]
 
 
 def test_the_nikke_stop_rule_still_follows_process_match(tmp_path):

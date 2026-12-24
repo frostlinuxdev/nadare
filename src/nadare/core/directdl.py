@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import gzip
 import hashlib
 import http.client
@@ -41,6 +42,7 @@ import threading
 import time
 import zipfile
 import zlib
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, as_completed
 from concurrent.futures import CancelledError as FutureCancelled
@@ -71,6 +73,7 @@ from .direct_plan import (  # noqa: F401 - keep the directdl imports available
     _SLICE_RANGE_MAX_PERCENT,
     FULL_UPDATE_KEY,
     Archive,
+    DirDelta,
     FileChunk,
     Member,
     Packed,
@@ -86,6 +89,7 @@ from .direct_plan import (  # noqa: F401 - keep the directdl imports available
     _slices_use_range,
     _SliceSpan,
     _transfer_size,
+    delta_space,
     plan_install_is_floor,
     plan_size,
 )
@@ -96,7 +100,16 @@ from .direct_progress import (
     _SophonProgress,
 )
 from .download import DownloadError, download, remote_size
-from .events import Cancel, Cancelled, Emitter, Event, emitter, patch_finished, patch_step
+from .events import (
+    Cancel,
+    Cancelled,
+    CombinedCancel,
+    Emitter,
+    Event,
+    emitter,
+    patch_finished,
+    patch_step,
+)
 from .gameversion import versions_equal
 from .rangefile import BlockMismatch, RangeError, RangePart, RangeReader, RangeUnavailable
 from .runlog import ContextThreadPoolExecutor as ThreadPoolExecutor
@@ -133,6 +146,7 @@ _STREAM_READAHEAD = 4 << 20
 _MAX_7Z_WORKERS = 8
 #: Size of the chunks copied out of a zip member (and counted for progress).
 _STREAM_CHUNK = 1 << 20
+_FICLONE = 0x40049409  # Linux copy-on-write clone between open files
 #: Most parallel Range connections for one streamed slices pack (#2120).
 _MAX_SLICE_WORKERS = 4
 #: Retries per ranged slice span on transient HTTP or transport errors.
@@ -171,22 +185,6 @@ class InstallPathError(DirectError):
 
 class InstallBusy(DirectError):
     """Another install or update already syncs this folder; nothing was touched."""
-
-
-class _CombinedCancel:
-    """A cancellation token set by either the caller or a sync-local stop."""
-
-    def __init__(self, user: Cancel | None, local: Cancel) -> None:
-        self._user = user
-        self._local = local
-
-    @property
-    def cancelled(self) -> bool:
-        return self._local.cancelled or (self._user is not None and self._user.cancelled)
-
-    def raise_if_cancelled(self) -> None:
-        if self.cancelled:
-            raise Cancelled("sync cancelled")
 
 
 def _remove_file(path: Path) -> None:
@@ -547,10 +545,12 @@ def _md5_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _crc32_file(path: Path) -> str:
+def _crc32_file(path: Path, cancel: Cancel | None = None) -> str:
     value = 0
     with open(path, "rb") as fh:
         while block := fh.read(1 << 20):
+            if cancel is not None:
+                cancel.raise_if_cancelled()
             value = zlib.crc32(block, value)
     return f"{value & 0xFFFFFFFF:08X}"
 
@@ -1150,7 +1150,8 @@ def _download_packed(
         raise
     except (OSError, EOFError, zlib.error) as exc:
         _remove_cache_file(output)
-        _remove_cache_file(staged)
+        if not _out_of_space(exc):
+            _remove_cache_file(staged)  # a full disk says nothing about the download (#1854)
         raise DirectError(f"cannot unpack {rf.path}: {exc}") from exc
     except BaseException:
         _remove_cache_file(output)
@@ -1341,14 +1342,20 @@ def _same_version(recorded: object, current: str) -> bool:
     return versions_equal(recorded, current)
 
 
-def _archive_done(plan: Plan, archive: Archive, dest: Path, *, hashes: bool = False) -> bool:
+def _archive_done(
+    plan: Plan,
+    archive: Archive,
+    dest: Path,
+    *,
+    hashes: bool = False,
+    cancel: Cancel | None = None,
+) -> bool:
+    """Whether ``archive`` is installed as recorded. ``hashes`` reads every member again (tens
+    of GB for some games), which ``cancel`` can end; a member that cannot be read is not done."""
     name = safe_relative_path(archive.name)
     record_path = dest / STATE_DIR / f"{name}.done"
-    try:
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    if not isinstance(record, dict):
+    record = _read_done(record_path)
+    if record is None:
         return False
     if record.get("url") != archive.source.url:
         return False
@@ -1404,7 +1411,7 @@ def _archive_done(plan: Plan, archive: Archive, dest: Path, *, hashes: bool = Fa
             except OSError:
                 return False
     if not _same_version(record.get("version"), plan.version):
-        if directslices.matches(archive, record, dest, hashes=hashes):
+        if directslices.matches(archive, record, dest, hashes=hashes, cancel=cancel):
             if hashes:
                 # The manifest moved but this pack is unchanged, and its members were just
                 # verified: record the new version so the next check takes the cheap path.
@@ -1436,10 +1443,13 @@ def _archive_done(plan: Plan, archive: Archive, dest: Path, *, hashes: bool = Fa
     if hashes and member_crcs is not None and members is not None:
         for member in members:
             expected_crc = member_crcs.get(member)
-            if (
-                not isinstance(expected_crc, str)
-                or _crc32_file(dest / safe_relative_path(member)) != expected_crc.upper()
-            ):
+            if not isinstance(expected_crc, str):
+                return False
+            try:
+                actual_crc = _crc32_file(dest / safe_relative_path(member), cancel)
+            except OSError:
+                return False  # unreadable, as damaged as a wrong checksum
+            if actual_crc != expected_crc.upper():
                 return False
     return True
 
@@ -1608,26 +1618,33 @@ def _safe_destination_path(
     return target
 
 
-def _installed_copy_matches(path: Path, expected: tuple[int, str]) -> bool:
+def _installed_copy_matches(
+    path: Path, expected: tuple[int, str], cancel: Cancel | None = None
+) -> bool:
     """Whether ``path`` still is the regular file a finished pack recorded (size and CRC-32)."""
     size, crc = expected
     try:
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_size != size:
             return False
-        return _crc32_file(path) == crc.upper()
+        return _crc32_file(path, cancel) == crc.upper()
     except OSError:
         return False
 
 
 def _keep_installed(
-    target: Path, relative: str, keep: Mapping[str, tuple[int, str]] | None
+    target: Path,
+    relative: str,
+    keep: Mapping[str, tuple[int, str]] | None,
+    cancel: Cancel | None = None,
 ) -> bool:
-    """Whether ``target`` already belongs to a later installed pack and must stay untouched."""
+    """Whether ``target`` already belongs to a later installed pack and must stay untouched.
+
+    No ``cancel`` from a caller that is moving files in: a stop there would leave half a pack."""
     return (
         keep is not None
         and relative in keep
-        and _installed_copy_matches(target, keep[relative])
+        and _installed_copy_matches(target, keep[relative], cancel)
     )
 
 
@@ -1652,6 +1669,12 @@ def _merge_tree(
     for _path, relative, is_dir in items:
         _safe_destination_path(dest, relative, directory=is_dir)
     dest.mkdir(parents=True, exist_ok=True)
+    # On disk before the first rename: a crash must not leave an installed name pointing at
+    # unwritten data (#2015).
+    try:
+        atomicfile.sync_files(source, [path for path, _, is_dir in items if not is_dir])
+    except OSError as exc:
+        raise DirectError(f"cannot write the unpacked files to disk: {exc}") from exc
     if changed is not None and items:
         changed.set()  # the first file of the install is about to be replaced (#1826)
     for path, relative, is_dir in items:
@@ -1773,12 +1796,12 @@ def _extract_7z_into_dest(
                 entries = sevenz.list_entries(fh)
                 _refuse_case_pairs((e.path for e in entries if not e.is_dir), dest)  # (#2322)
                 fh.seek(0)
-                sevenz.extract(fh, staging, cancel=cancel)
+                sevenz.extract(fh, staging, cancel=cancel, sync=False)
         else:
             entries = sevenz.list_entries(source)
             _refuse_case_pairs((e.path for e in entries if not e.is_dir), dest)
             source.seek(0)
-            sevenz.extract(source, staging, cancel=cancel)
+            sevenz.extract(source, staging, cancel=cancel, sync=False)
         _merge_tree(staging, dest, changed, keep=keep)
         return [entry.path for entry in entries if not entry.is_dir]
     except (sevenz.SevenZipError, OSError) as exc:
@@ -1813,7 +1836,7 @@ def _extract_hdiff_into_dest(
 
 
 def _refuse_changed_old_files(source: Path, dest: Path, cancel: Cancel | None) -> None:
-    """Raise when a file the patch builds on is not the one Nadare installed.
+    """Raise when a file the patch builds on, or leaves in place, is not the one installed.
 
     The publisher's patches carry a checksum type :mod:`hdiffsf` cannot compute (fadler64), so a
     changed old file of the right size would be patched into a broken new one and recorded as
@@ -1827,7 +1850,7 @@ def _refuse_changed_old_files(source: Path, dest: Path, cancel: Cancel | None) -
             continue
         if cancel is not None:
             cancel.raise_if_cancelled()
-        if _crc32_file(dest / safe_relative_path(rel)) != expected:
+        if _crc32_file(dest / safe_relative_path(rel), cancel) != expected:
             raise DirectError(f"{rel} was changed after it was installed")
 
 
@@ -1851,6 +1874,7 @@ def _recorded_crcs(root: Path) -> dict[str, str]:
 
 
 def _extract_hdiff_delta_into_dest(
+    archive: Archive,
     source: Path | _JoinedFile,
     dest: Path,
     dl_dir: Path,
@@ -1859,13 +1883,20 @@ def _extract_hdiff_delta_into_dest(
     *,
     keep: Mapping[str, tuple[int, str]] | None = None,
 ) -> list[str]:
-    """An incremental HDiffPatch directory diff (Duet Night Abyss), staged then swapped."""
+    """An incremental HDiffPatch directory diff (Duet Night Abyss), staged then swapped.
+
+    Files the patch lists as unchanged stay in the install and are not copied (#2888)."""
     if not isinstance(source, Path):
         raise DirectError("an incremental diff in parts is not supported")
     staging = Path(tempfile.mkdtemp(prefix="extract-", dir=dl_dir))
     try:
+        # The patch itself is on disk now, and its file list says exactly what it writes (#2888).
+        found = replace(archive, delta=hdiffsf.dir_delta(source))
+        diskspace.check_space(dest, delta_space(found, dest))
         _refuse_changed_old_files(source, dest, cancel)
-        members = hdiffsf.apply_dir(source, dest, staging, cancel=cancel)
+        members = hdiffsf.apply_dir(source, dest, staging, cancel=cancel, in_place=True)
+        for rel in members:  # a file left in place is not part of the merge's own check
+            _safe_destination_path(dest, rel, directory=False)
         _merge_tree(staging, dest, changed, keep=keep)
         return members
     except (hdiffsf.HDiffError, OSError) as exc:
@@ -1887,7 +1918,9 @@ def _unwrap(
     if archive.unwrap == ("hdiff",):
         return _extract_hdiff_into_dest(source, dest, dl_dir, cancel, changed, keep=keep)
     if archive.unwrap == ("hdiff-delta",):
-        return _extract_hdiff_delta_into_dest(source, dest, dl_dir, cancel, changed, keep=keep)
+        return _extract_hdiff_delta_into_dest(
+            archive, source, dest, dl_dir, cancel, changed, keep=keep
+        )
     if archive.unwrap == ("7z",):
         return _extract_7z_into_dest(source, dest, dl_dir, cancel, changed, keep=keep)
     if archive.unwrap == ("slices",):
@@ -1918,7 +1951,7 @@ def _unwrap(
                 f"found {len(regular)}"
             )
         inner = regular[0]
-        if archive.inner_crc32 and _crc32_file(inner) != archive.inner_crc32.upper():
+        if archive.inner_crc32 and _crc32_file(inner, cancel) != archive.inner_crc32.upper():
             raise DirectError(f"inner crc32 mismatch for {archive.name}")
         members = _extract_zip_into_dest(
             inner,
@@ -1977,12 +2010,14 @@ def _write_done(
     verified_hashes: bool = True,
     pin: ArchivePin | None = None,
     member_crcs: Mapping[str, str] | None = None,
+    contents_synced: bool = False,
 ) -> None:
     """Record ``archive`` as installed in ``dest``.
 
     ``member_crcs`` holds CRC-32s already checked against the files on disk (a streamed zip
     member checked while it was written); every other member is read to get its CRC-32
-    (#2015 P02 F8).
+    (#2015 P02 F8). ``contents_synced``: :func:`_merge_tree` put the members' contents on disk,
+    so only their names are still to be flushed (#2806).
     """
     name = safe_relative_path(archive.name)
     _check_work_dirs(dest)
@@ -2009,6 +2044,18 @@ def _write_done(
             member: _known_crc(known.get(member)) or _crc32_file(dest / safe_relative_path(member))
             for member in record["members"]
         }
+    # The record speaks for files that must survive a crash as well (#2806).
+    try:
+        if members is None:  # which files it wrote is not known
+            atomicfile.sync_filesystem(dest)
+        else:
+            atomicfile.sync_installed(
+                dest,
+                [dest / safe_relative_path(m) for m in members],
+                contents=not contents_synced,
+            )
+    except OSError as exc:
+        log.warning("could not flush %s before recording %s: %s", dest, archive.name, exc)
     _write_record(record_path, record)
     _write_member_list(record_path, members if record.get("members_truncated") else None)
 
@@ -2039,7 +2086,7 @@ def _write_member_list(record_path: Path, members: Sequence[str] | None) -> None
 
 def _all_members_present(record_path: Path, dest: Path) -> bool:
     try:
-        names = _member_list_path(record_path).read_text(encoding="utf-8").splitlines()
+        names = _read_ledger_text(_member_list_path(record_path)).splitlines()
     except (OSError, UnicodeError):
         return False
     if not names:
@@ -2053,13 +2100,15 @@ def _all_members_present(record_path: Path, dest: Path) -> bool:
     return True
 
 
-def _stream_member_current(path: Path, info: zipfile.ZipInfo) -> bool:
+def _stream_member_current(
+    path: Path, info: zipfile.ZipInfo, cancel: Cancel | None = None
+) -> bool:
     """True when ``path`` is the regular file described by ``info``."""
     try:
         metadata = path.lstat()
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != info.file_size:
             return False
-        return int(_crc32_file(path), 16) == (info.CRC & 0xFFFFFFFF)
+        return int(_crc32_file(path, cancel), 16) == (info.CRC & 0xFFFFFFFF)
     except OSError:
         return False
 
@@ -2074,11 +2123,15 @@ def _pin_for(archive: Archive) -> ArchivePin | None:
 
 
 def _verify_pinned_file(
-    archive: Archive, part: PinPart, path: Path, pin: ArchivePin
+    archive: Archive,
+    part: PinPart,
+    path: Path,
+    pin: ArchivePin,
+    cancel: Cancel | None = None,
 ) -> None:
     """Check a whole downloaded part against its pin, before it is unpacked."""
     try:
-        archivepins.verify_file(path, part, pin.block_size)
+        archivepins.verify_file(path, part, pin.block_size, cancel=cancel)
     except archivepins.PinError as exc:
         raise DirectError(
             f"{archive.name}: the download does not match the published checksum list "
@@ -2284,11 +2337,11 @@ def _install_streamed_zip(
         if relative in crcs:
             twice.add(relative)
         target = _safe_destination_path(dest, relative, directory=False)
-        if keep is not None and _keep_installed(target, relative, keep):
+        if keep is not None and _keep_installed(target, relative, keep, cancel):
             crcs[relative] = keep[relative][1]
             continue
         crcs[relative] = f"{info.CRC & 0xFFFFFFFF:08X}"
-        if not _stream_member_current(target, info):
+        if not _stream_member_current(target, info, cancel):
             todo.append((info, relative))
     for relative in twice:
         del crcs[relative]
@@ -2317,7 +2370,7 @@ def _install_streamed_zip(
         relative: str,
         local_zf: zipfile.ZipFile,
         stream_dir: Path,
-        combined: _CombinedCancel,
+        combined: CombinedCancel,
     ) -> None:
         fd, name = tempfile.mkstemp(prefix="member-", suffix=".part", dir=stream_dir)
         os.close(fd)
@@ -2357,7 +2410,7 @@ def _install_streamed_zip(
         stream_dir = dest / DL_DIR / "stream"
         stream_dir.mkdir(parents=True, exist_ok=True)
         stop = Cancel()
-        combined = _CombinedCancel(cancel, stop)
+        combined = CombinedCancel(cancel, stop)
 
         def work(
             run: list[tuple[zipfile.ZipInfo, str]], own: bool
@@ -2575,12 +2628,12 @@ def _stream_7z_archive(
                 )
                 continue
             target = dest / relative
-            if _keep_installed(target, relative, keep):
+            if _keep_installed(target, relative, keep, cancel):
                 continue
             if entry.size == 0 and not target.is_file():
                 wanted.add(entry.path)
                 continue
-            if not _7z_entry_current(target, entry):
+            if not _7z_entry_current(target, entry, cancel):
                 wanted.add(entry.path)
                 total += entry.size
         diskspace.check_space(dest, total)
@@ -2620,7 +2673,9 @@ def _stream_7z_archive(
             reader.close()
 
 
-def _7z_entry_current(path: Path, entry: sevenz.Entry) -> bool:
+def _7z_entry_current(
+    path: Path, entry: sevenz.Entry, cancel: Cancel | None = None
+) -> bool:
     """True when ``path`` is the regular file ``entry`` describes (size and CRC-32)."""
     try:
         metadata = path.lstat()
@@ -2628,7 +2683,7 @@ def _7z_entry_current(path: Path, entry: sevenz.Entry) -> bool:
             return False
         if entry.crc is None:
             return True
-        return int(_crc32_file(path), 16) == (entry.crc & 0xFFFFFFFF)
+        return int(_crc32_file(path, cancel), 16) == (entry.crc & 0xFFFFFFFF)
     except OSError:
         return False
 
@@ -2695,7 +2750,7 @@ def _fetch_slice_span(
     connections: download_module.HttpClientPool,
     redirect_allowed: Callable[[str], bool] | None,
     emit: Emitter | None,
-    combined: _CombinedCancel,
+    combined: CombinedCancel,
     add_progress: Callable[[int], None],
     allow_hash_refetch: bool = True,
 ) -> None:
@@ -2917,7 +2972,7 @@ def _stream_slices_archive(
     todo: list[tuple[Member, str]] = []
     skipped: list[Member] = []
     for member, relative, target in normalised:
-        if _keep_installed(target, relative, keep):
+        if _keep_installed(target, relative, keep, cancel):
             skipped.append(member)
             continue
         if _slice_member_current(target, member, cancel=cancel):
@@ -2973,7 +3028,7 @@ def _stream_slices_archive(
 
         if spans:
             stop = Cancel()
-            combined = _CombinedCancel(cancel, stop)
+            combined = CombinedCancel(cancel, stop)
             own_pool = pool is None
             connections = pool if pool is not None else download_module.HttpClientPool()
             release_thread = None if own_pool else getattr(connections, "release_thread", None)
@@ -3075,6 +3130,16 @@ def _archive_remaining_bytes(archive: Archive, dl_dir: Path) -> int:
                 break
         need += max(0, size - have)
     return need
+
+
+def _files_on_disk(archive: Archive) -> list[RemoteFile | Member]:
+    """The files ``archive`` is known to put on the disk: its download and its listed members.
+
+    A streamed pack, and one whose members can be fetched as ranges, is not always stored whole.
+    """
+    if _is_streamed_archive(archive) or archive.unwrap[0] == "slices":
+        return list(archive.members)
+    return [*(archive.parts or (archive.source,)), *archive.members]
 
 
 def _pack_space_needed(archives: Sequence[Archive], dl_dir: Path) -> int:
@@ -3244,7 +3309,7 @@ def _apply_xdelta_chain(
         base_size = base.stat().st_size
     except OSError as exc:
         raise DirectError(f"the archive this update patches is missing ({chain.base})") from exc
-    if _crc32_file(base) != chain.base_crc32.upper():
+    if _crc32_file(base, cancel) != chain.base_crc32.upper():
         raise DirectError(f"the archive this update patches is damaged ({chain.base})")
     # The kept archive is the size the result should be; the publisher's ``file_size``
     # describes the outer ``.tied.dat``, which is smaller than the ``.tied`` inside it.
@@ -3265,7 +3330,7 @@ def _apply_xdelta_chain(
                 # A patch the decoder refuses is a reason to download the whole archive, not
                 # to fail the update: sync() runs the plan's fallback for a DirectError.
                 raise DirectError(f"{archive.name}: {exc}") from exc
-            if _crc32_file(step) != expected.upper():
+            if _crc32_file(step, cancel) != expected.upper():
                 raise DirectError(f"the patched archive does not match ({hop.name})")
             patch_finished(say, number, len(part_paths))
             if source is not base:
@@ -3357,9 +3422,10 @@ def _unpack_downloaded_archive(
             members = _unpack_with_keep(
                 archive, source_path, dest, dl_dir, cancel, changed, keep
             )
+        # The archives go last: until the record is on disk, a crash needs them again (#2806).
+        _write_done(plan, archive, dest, members, pin=pin, contents_synced=True)
         for path in cache_paths + part_paths:
             _remove_cache_file(path)
-        _write_done(plan, archive, dest, members, pin=pin)
         if local_raw is not None:
             with contextlib.suppress(OSError):
                 if not local_raw.is_symlink():
@@ -3466,7 +3532,7 @@ def _sync_archive(
                 diskspace.check_space(dest, 2 * result_size + _archive_size(archive))
         if archive.parts:
             stop = Cancel()
-            combined = _CombinedCancel(cancel, stop)
+            combined = CombinedCancel(cancel, stop)
             overall = _OverallProgress(archive.parts, emit)
             own_pool = pool is None
             connections = pool if pool is not None else download_module.HttpClientPool()
@@ -3486,7 +3552,7 @@ def _sync_archive(
                         redirect_allowed=plan.redirect_allowed,
                     )
                     if pin is not None:
-                        _verify_pinned_file(archive, pin.parts[index], part_path, pin)
+                        _verify_pinned_file(archive, pin.parts[index], part_path, pin, combined)
                     overall.finished(part)
                     ok = True
                 finally:
@@ -3539,14 +3605,14 @@ def _sync_archive(
                 source_path = local_raw
                 cache_paths = []
                 if pin is not None:
-                    _verify_pinned_file(archive, pin.parts[0], source_path, pin)
+                    _verify_pinned_file(archive, pin.parts[0], source_path, pin, cancel)
             else:
                 if archive.unwrap == ("hdiff-delta",) and archive.installed_size > 0:
-                    # Disk peak is old + new + patch; old is already on disk, so free space
-                    # must cover the staged new tree plus any remaining patch bytes.
+                    # The old install is already on disk, so free space must cover what the
+                    # patch writes beside it plus any remaining patch bytes.
                     have = source_path.stat().st_size if source_path.is_file() else 0
                     patch_need = max(0, (archive.source.size or 0) - have)
-                    diskspace.check_space(dest, archive.installed_size + patch_need)
+                    diskspace.check_space(dest, delta_space(archive, dest) + patch_need)
                 release_thread = None if pool is None else getattr(pool, "release_thread", None)
                 ok = False
                 try:
@@ -3559,7 +3625,7 @@ def _sync_archive(
                         redirect_allowed=plan.redirect_allowed,
                     )
                     if pin is not None:
-                        _verify_pinned_file(archive, pin.parts[0], source_path, pin)
+                        _verify_pinned_file(archive, pin.parts[0], source_path, pin, cancel)
                     ok = True
                 finally:
                     if release_thread is not None:
@@ -3650,7 +3716,7 @@ def _sync_archives(
 
     pack_progress = _PackProgress(missing_archives, emit)
     stop = Cancel()
-    combined = _CombinedCancel(cancel, stop)
+    combined = CombinedCancel(cancel, stop)
     slots = [_PackSlot(index, archive) for index, archive in enumerate(missing_archives)]
     state_cond = threading.Condition()
     in_flight = 0
@@ -3689,7 +3755,9 @@ def _sync_archives(
                     redirect_allowed=plan.redirect_allowed,
                 )
             if slot.pin is not None:
-                _verify_pinned_file(slot.archive, slot.pin.parts[0], slot.source_path, slot.pin)
+                _verify_pinned_file(
+                    slot.archive, slot.pin.parts[0], slot.source_path, slot.pin, combined
+                )
             combined.raise_if_cancelled()
             pack_progress.finished(slot.index)
             with state_cond:
@@ -3724,7 +3792,9 @@ def _sync_archives(
             )
             if slot.pin is not None:
                 try:
-                    _verify_pinned_file(slot.archive, slot.pin.parts[part_idx], part_path, slot.pin)
+                    _verify_pinned_file(
+                        slot.archive, slot.pin.parts[part_idx], part_path, slot.pin, combined
+                    )
                 except DirectError:
                     _remove_cache_file(part_path)
                     raise
@@ -4281,11 +4351,12 @@ def plan_missing(
                 results = pool.map(needs_download, batch)
                 files.extend(rf for rf, missing in zip(batch, results, strict=False) if missing)
                 report(offset + len(batch), batch)
-    archives = [
-        archive
-        for archive in plan.archives
-        if not _archive_done(plan, archive, root, hashes=verify)
-    ]
+    archives = []
+    for archive in plan.archives:
+        if cancel is not None:
+            cancel.raise_if_cancelled()
+        if not _archive_done(plan, archive, root, hashes=verify, cancel=cancel):
+            archives.append(archive)
     return files, archives
 
 
@@ -4385,6 +4456,13 @@ def _cached_regular(cache: Path | str, rf: RemoteFile) -> Path | None:
     return path if stat.S_ISREG(info.st_mode) else None
 
 
+def _shared_cache_keys(files: Iterable[RemoteFile]) -> set[str]:
+    """Hashes that several of ``files`` have: they share one predownloaded copy, which each
+    then copies. Moving it into the first one would take it from the others."""
+    counts = Counter(rf.md5.lower() for rf in files if rf.md5)
+    return {md5 for md5, count in counts.items() if count > 1}
+
+
 def _loose_space_needed(
     missing: Sequence[RemoteFile], root: Path, chunk_cache: Path | None, *, workers: int
 ) -> int:
@@ -4394,14 +4472,21 @@ def _loose_space_needed(
     growth, but keeps the old copy until the new one is in place, so the largest ``workers``
     replacements are counted whole as well, and so is the largest ``workers`` ranged joins'
     extra span (:func:`download.join_room`). A predownloaded file moves out of the cache and
-    needs nothing.
+    needs nothing, unless several files share it.
     """
     needed = 0
     replaced: list[int] = []
     joins: list[int] = []
+    shared = _shared_cache_keys(missing) if chunk_cache is not None else set()
     for rf in missing:
         size = max(0, rf.size or 0)
-        if not size or (chunk_cache is not None and _cached_regular(chunk_cache, rf) is not None):
+        if not size:
+            continue
+        if (
+            chunk_cache is not None
+            and str(rf.md5 or "").lower() not in shared
+            and _cached_regular(chunk_cache, rf) is not None
+        ):
             continue
         joins.append(download_module.join_room(rf.url, size))
         target = root / safe_relative_path(rf.path)
@@ -4424,7 +4509,7 @@ def _loose_space_needed(
 
 
 def _reuse_moved(
-    root: Path, old_path: str, rf: RemoteFile, cancel: _CombinedCancel
+    root: Path, old_path: str, rf: RemoteFile, cancel: CombinedCancel
 ) -> bool:
     """Copy a ledger match privately. Only the normal post-sync prune may remove the old file."""
     try:
@@ -4440,7 +4525,17 @@ def _reuse_moved(
             with tempfile.TemporaryDirectory(dir=staging, prefix="reuse-") as folder:
                 copy = Path(folder) / "copy"
                 with copy.open("xb") as out:
-                    remaining = info.st_size
+                    cancel.raise_if_cancelled()
+                    try:
+                        fcntl.ioctl(out.fileno(), _FICLONE, fd)
+                    except OSError:
+                        # Unsupported filesystem or cross-device source. Reuse the
+                        # already checked source descriptor for the ordinary copy.
+                        out.seek(0)
+                        out.truncate()
+                        remaining = info.st_size
+                    else:
+                        remaining = 0
                     while remaining:
                         cancel.raise_if_cancelled()
                         block = src.read(min(remaining, _STREAM_CHUNK))
@@ -4459,27 +4554,31 @@ def _reuse_moved(
         return False  # stale ledger, link, damaged candidate or failed copy: fetch normally
 
 
-def _take_cached_file(cached: Path, target: Path) -> None:
-    """Move a verified cached file into place, copying when the cache is on another filesystem."""
+def _take_cached_file(cached: Path, target: Path, *, shared: bool = False) -> None:
+    """Move a verified cached file into place, copying when the cache is on another filesystem
+    or when other files of the update need the same copy (``shared``)."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.replace(cached, target)
-    except OSError:
-        # A private new file: a fixed name could already be the player's file, or a link (#2594).
-        fd, name = tempfile.mkstemp(dir=target.parent, prefix=".nadare-cache-")
-        temporary = Path(name)
+    if not shared:
         try:
-            with os.fdopen(fd, "wb") as out, open(cached, "rb") as source:
-                shutil.copyfileobj(source, out, _STREAM_CHUNK)
-                out.flush()
-                os.fsync(out.fileno())
-            os.chmod(temporary, stat.S_IMODE(cached.stat().st_mode))
-            os.replace(temporary, target)
-        finally:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+            os.replace(cached, target)
+            return
+        except OSError:
+            pass  # another filesystem: copy
+    # A private new file: a fixed name could already be the player's file, or a link (#2594).
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".nadare-cache-")
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as out, open(cached, "rb") as source:
+            shutil.copyfileobj(source, out, _STREAM_CHUNK)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(temporary, stat.S_IMODE(cached.stat().st_mode))
+        os.replace(temporary, target)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def predownload(
@@ -4513,12 +4612,21 @@ def predownload(
 
     if files is None and not plan.files and not plan.archives:
         raise DirectError("this game's download cannot be fetched ahead")
-    selected = list(files) if files is not None else plan_missing(plan, dest)[0]
-    for rf in selected:  # refuse the whole plan before writing anything
-        cached_file(cache_dir, rf)
-    (cache_dir / "files").mkdir(parents=True, exist_ok=True)
+    if files is None:
+        # Only loose files are fetched ahead, so the installed packs need no check.
+        files = plan_missing(replace(plan, archives=()), dest, cancel=cancel)[0]
+    # Refuse the whole plan before writing anything. Files with the same content share one
+    # cache name: two workers writing its ``.part`` at once would spoil each other's download.
+    by_target: dict[Path, RemoteFile] = {}
+    for rf in files:
+        by_target.setdefault(cached_file(cache_dir, rf), rf)
+    selected = list(by_target.values())
+    files_dir = cache_dir / "files"
+    if files_dir.is_symlink():
+        raise DirectError(f"{files_dir} is a symlink; remove it and retry")
+    files_dir.mkdir(parents=True, exist_ok=True)
     stop = Cancel()
-    combined = _CombinedCancel(cancel, stop)
+    combined = CombinedCancel(cancel, stop)
     overall = _OverallProgress(selected, emit)
 
     def fetch(rf: RemoteFile) -> int:
@@ -4627,10 +4735,22 @@ def install_lock(install_dir: Path | str) -> Iterator[None]:
     return _install_lock(Path(install_dir).expanduser())
 
 
+#: A record lists every file of its archive, so a big pack's record runs to many megabytes.
+_MAX_DONE_BYTES = 256 * 1024 * 1024
+
+
+def _read_ledger_text(path: Path) -> str:
+    """A file list in the game folder, whole; a link or a pipe there raises ``OSError``."""
+    return atomicfile.read_regular_text(path, max_bytes=_FILE_LEDGER_LIMIT, whole=True)
+
+
 def _read_done(record_path: Path) -> dict[str, Any] | None:
     try:
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        # The game can write here: a link is not followed, and a pipe must not hang the check.
+        record = json.loads(atomicfile.read_regular_text(
+            record_path, max_bytes=_MAX_DONE_BYTES, whole=True
+        ))
+    except (OSError, ValueError, RecursionError):
         return None
     return record if isinstance(record, dict) else None
 
@@ -5001,7 +5121,7 @@ def _prune_dropped_members(
             owned.update(m for m in members if isinstance(m, str))
     for ledger in state.glob("sophon-*.files"):
         try:
-            owned.update(line for line in ledger.read_text(encoding="utf-8").splitlines() if line)
+            owned.update(line for line in _read_ledger_text(ledger).splitlines() if line)
         except (OSError, UnicodeError):
             return 0
     try:
@@ -5012,7 +5132,7 @@ def _prune_dropped_members(
         if ledger == own_ledger:
             continue  # this plan's previous ledger is what ``before`` came from
         try:
-            payload = json.loads(ledger.read_bytes())
+            payload = json.loads(_read_ledger_text(ledger))
             listed = payload["files"]
         except (OSError, ValueError, TypeError, KeyError):
             return 0  # cannot tell what another install owns: remove nothing
@@ -5020,6 +5140,9 @@ def _prune_dropped_members(
             return 0
         owned.update(path for path in listed if isinstance(path, str))
         owned_lower.update(path.lower() for path in listed if isinstance(path, str))
+    spellings: dict[str, list[str]] = {}
+    for path in owned:
+        spellings.setdefault(path.lower(), []).append(path)
     removed = 0
     for member, old in before.items():
         if member in owned or ("md5" in old and member.lower() in owned_lower):
@@ -5029,6 +5152,8 @@ def _prune_dropped_members(
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_size != old["size"]:
                 continue
+            if paths.same_file_as_any(root, info, spellings.get(member.lower(), ())):
+                continue  # the new version's file: only the case of its name changed (#2805)
             if "md5" in old:  # a loose file's ledger entry (#1825)
                 if _md5_file(path) != old["md5"]:
                     continue
@@ -5251,10 +5376,12 @@ def _sync(
         progress=checking,
         trusted=trusted,
     )
+    written = [*missing_files, *(f for a in missing_archives for f in _files_on_disk(a))]
+    diskspace.check_file_sizes(root, ((item.path, item.size) for item in written))
     downloaded = 0
     fetched_bytes = 0
     stop = Cancel()
-    combined = _CombinedCancel(cancel, stop)
+    combined = CombinedCancel(cancel, stop)
 
     if missing_files:
         max_workers = max(1, min(workers, MAX_WORKERS))
@@ -5305,13 +5432,17 @@ def _sync(
             ):
                 resume.update(partials)
 
+        shared = _shared_cache_keys(missing_files) if chunk_cache is not None else set()
+
         def fetch(rf: RemoteFile) -> int:
             combined.raise_if_cancelled()
             target = _safe_destination_path(root, rf.path, directory=False)
             if chunk_cache is not None:
                 cached = _cached_regular(chunk_cache, rf)
                 if cached is not None and _verify_remote(cached, rf, cancel=combined):
-                    _take_cached_file(cached, target)
+                    _take_cached_file(
+                        cached, target, shared=str(rf.md5 or "").lower() in shared
+                    )
                     if changed is not None:
                         changed.set()
                     overall.from_cache(rf)

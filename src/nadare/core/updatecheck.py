@@ -11,7 +11,6 @@ by injecting ``fetch``, so the whole check is testable without a network.
 from __future__ import annotations
 
 import inspect
-import json
 import logging
 import os
 import re
@@ -22,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-from . import atomicfile, download, hosting, paths, sandbox, tls
+from . import download, feedcache, hosting, sandbox, tls
 
 logger = logging.getLogger(__name__)
 
@@ -270,28 +269,6 @@ def _payload_from_redirect(url: str, redirect: Callable[[str], str | None]) -> d
     return {"tag_name": tag, "html_url": location, "name": tag}
 
 
-def _read_cache(url: str) -> dict[str, Any] | None:
-    try:
-        entry = json.loads((paths.cache_dir() / CACHE_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(entry, dict) or entry.get("url") != url:
-        return None
-    return entry
-
-
-def _write_cache(entry: dict[str, Any]) -> None:
-    path = paths.cache_dir() / CACHE_NAME
-    try:
-        atomicfile.write(path, json.dumps(entry), make_parent=True)
-    except OSError:
-        logger.debug("could not write the update-check cache", exc_info=True)
-
-
-def _within(stamp: Any, now: float, seconds: float) -> bool:
-    return isinstance(stamp, (int, float)) and 0 <= now - stamp < seconds
-
-
 def _cached_payload(
     url: str,
     timeout: int,
@@ -300,11 +277,11 @@ def _cached_payload(
     now: float,
 ) -> Any:
     """The release payload, from the disk cache while fresh and during a failure backoff."""
-    entry = _read_cache(url) or {}
+    entry = feedcache.read(CACHE_NAME, url)
     last_good = entry.get("payload") if isinstance(entry.get("payload"), dict) else None
-    if last_good is not None and _within(entry.get("ok_at"), now, FRESH_SECONDS):
+    if last_good is not None and feedcache.within(entry.get("ok_at"), now, FRESH_SECONDS):
         return last_good
-    if _within(entry.get("failed_at"), now, BACKOFF_SECONDS):
+    if feedcache.within(entry.get("failed_at"), now, BACKOFF_SECONDS):
         return last_good
     try:
         payload = fetch(url, timeout)
@@ -314,16 +291,20 @@ def _cached_payload(
     if not isinstance(payload, dict):
         payload = _payload_from_redirect(url, redirect)
     if isinstance(payload, dict):
-        _write_cache(
+        feedcache.write(
+            CACHE_NAME,
             {
                 "url": url,
                 "ok_at": now,
                 "failed_at": None,
                 "payload": {k: payload[k] for k in _PAYLOAD_KEYS if k in payload},
-            }
+            },
         )
         return payload
-    _write_cache({"url": url, "ok_at": entry.get("ok_at"), "failed_at": now, "payload": last_good})
+    feedcache.write(
+        CACHE_NAME,
+        {"url": url, "ok_at": entry.get("ok_at"), "failed_at": now, "payload": last_good},
+    )
     return last_good
 
 

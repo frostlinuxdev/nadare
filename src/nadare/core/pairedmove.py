@@ -362,6 +362,10 @@ def _check_space(steps: tuple[MoveStep, ...]) -> None:
         except OSError as exc:
             raise relink.RelinkError(f"Could not inspect {step.destination.parent}: {exc}") from exc
         if not same:
+            try:
+                relocate.check_file_sizes(step.source, step.destination.parent)
+            except relocate.RelocateError as exc:
+                raise relink.RelinkError(str(exc)) from exc
             need = diskspace.tree_bytes(step.source) + relocate.SPACE_MARGIN
             dev = diskspace._device(step.destination.parent)
             prev_path, prev_need = per_device_need.get(dev, (step.destination.parent, 0))
@@ -570,19 +574,6 @@ def _verify_step_destination(entry: Mapping[str, Any]) -> bool:
     return False
 
 
-def _discard_copy(path: Path, proof: Mapping[str, Any]) -> bool:
-    """Recheck the opened copy so a path swap cannot redirect rollback (#2517)."""
-    try:
-        with removal.pinned_tree(path) as tree:
-            # The final component must be a directory for O_NOFOLLOW, not the fd link.
-            if not folderproof.matches(f"{tree.handle}/.", "move", proof):
-                return False
-            outcome = tree.delete(keep_move_marker=True)
-            return not (outcome.mounts or outcome.leftovers or os.path.lexists(path))
-    except OSError:
-        return False
-
-
 def _rollback_step_status(entry: Mapping[str, Any]) -> tuple[bool, bool]:
     """Undo one step safely using disk state + folderproof. Returns ``(clean, touched)`` (#2517).
 
@@ -606,13 +597,18 @@ def _rollback_step_status(entry: Mapping[str, Any]) -> tuple[bool, bool]:
 
     # #2517 Don't discard a partial or its journal while either drive is unavailable.
     partial_proof = entry.get("partial_proof")
+    if partial_proof is None and _matches_step_source(entry, src):
+        # Stopped between making the partial and saving its proof: no game file is in it yet.
+        touched = relocate.discard_unstarted_partial(
+            partial, "move", entry["source_proof"]["token"]
+        )
     if os.path.lexists(partial):
         if not (
             folderproof.matches(partial, "move", partial_proof)
             and folderproof.matches(src, "move", entry.get("source_proof"))
         ):
             return False, False
-        if not _discard_copy(partial, partial_proof):
+        if not relocate.discard_copy(partial, "move", partial_proof):
             return False, True
         touched = True
     elif partial_proof and not dst.parent.parent.is_dir():
@@ -647,7 +643,7 @@ def _rollback_step_status(entry: Mapping[str, Any]) -> tuple[bool, bool]:
                 and folderproof.matches(dst, "move", copy_proof)
             ):
                 return False, touched
-            if not _discard_copy(dst, copy_proof):
+            if not relocate.discard_copy(dst, "move", copy_proof):
                 return False, True
             touched = True
         else:
@@ -1031,12 +1027,14 @@ def execute(
                 result.kept_originals.append(step.source)
                 continue
             outcome = relocate.remove_paired_original(profile, step.source, step.destination)
-            with config.locked():
-                relocate.forget_pending_original(profile, step.source)
-                try:
-                    config.save()
-                except OSError:
-                    pass
+            # A drive that went away meanwhile leaves the record for a later start.
+            if outcome.removed or not relocate.drive_away(step.source, step.destination):
+                with config.locked():
+                    relocate.forget_pending_original(profile, step.source)
+                    try:
+                        config.save()
+                    except OSError:
+                        pass
             if outcome.removed:
                 result.removed_originals.append(step.source)
                 _tidy_empty_old_wrapper(step.source.parent)

@@ -47,12 +47,25 @@ def _path(state_dir: Path | None) -> Path:
     return (Path(state_dir) if state_dir is not None else paths.state_dir()) / FILE
 
 
-def _read(state_dir: Path | None) -> dict[str, Any]:
+def _read(state_dir: Path | None, *, to_change: bool = False) -> dict[str, Any]:
+    """The saved undos. ``to_change``: the caller saves them back, so a damaged file is renamed
+    aside and a read error is raised instead of losing every game's undo."""
+    path = _path(state_dir)
     try:
-        data = json.loads(_path(state_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except OSError:
+        if to_change:
+            raise
+        return {}
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        return data
+    if to_change:
+        log.warning("%s is damaged; kept as %s", path, atomicfile.keep_aside(path).name)
+    return {}
 
 
 @contextlib.contextmanager
@@ -142,7 +155,7 @@ def save(
     if encoded is None:
         return
     with _transaction(state_dir):
-        data = _read(state_dir)
+        data = _read(state_dir, to_change=True)
         stack = _stack(data, app_id)
         stack.append({"action": action, "payload": encoded, "where": str(where or "")})
         data[str(app_id)] = stack[-KEEP:]

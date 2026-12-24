@@ -119,7 +119,7 @@ def view():
 def _launched(view, seconds: float, **facts) -> None:
     view.set_busy("launch")
     view.append_event(Event("log", "runner: x", data=facts))
-    view._last_step_at = time.time() - seconds
+    view._last_step_at = time.monotonic() - seconds
 
 
 def test_a_quick_failure_on_another_runner_names_it_and_points_to_the_pin(view):
@@ -156,7 +156,7 @@ def test_a_crash_after_a_long_session_names_the_runner_too(view):
 
 def test_a_launch_that_reported_no_runner_keeps_the_old_box(view):
     view.set_busy("launch")
-    view._last_step_at = time.time() - 3
+    view._last_step_at = time.monotonic() - 3
     view.finish("launch", 5)
     (box,) = view.shown
     assert "did not finish" in box["message"] and "ran on" not in box["message"]
@@ -167,7 +167,7 @@ def test_the_runner_of_an_earlier_launch_is_forgotten(view):
     _launched(view, 3, runner="GE-Proton10-3", runner_recommended=False, runner_default=PIN)
     view.finish("launch", 0)
     view.set_busy("launch")
-    view._last_step_at = time.time() - 3
+    view._last_step_at = time.monotonic() - 3
     view.finish("launch", 5)
     assert "GE-Proton10-3" not in view.shown[-1]["message"]
 

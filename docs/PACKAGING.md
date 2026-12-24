@@ -60,8 +60,9 @@ Nadare's release check and self-update.
 
 The Flatpak sets it too and never updates itself, but it does say when a new version is ready:
 the release check found one, and the repository's newest build is not the one that runs
-(`core/flatpakupdate.py`). The button then points to the software store, with the `flatpak update` command to copy. A copy from
-another repository (any branch other than `master`) shows nothing.
+(`core/flatpakupdate.py`). The button then points to the software store, and can copy the
+`flatpak update` command. A copy from another repository (any branch other than `master`)
+shows nothing.
 
 The local Arch wrapper sets `NADARE_MANAGED_UPDATES=pkgbuild`. Nadare checks for
 new versions and links to the recipe so the user can rebuild. It leaves installed

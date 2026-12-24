@@ -64,22 +64,22 @@ def test_the_switch_is_hidden_for_a_game_without_sandbox(view):
     assert view.sandbox.isHidden() and view.sandbox_pill.isHidden()
 
 
-def test_the_switch_and_pill_show_the_saved_state(view):
+def test_the_switch_alone_shows_the_saved_state(view):
     view.set_sandbox(True, True)
     assert not view.sandbox.isHidden() and view.sandbox.isChecked()
-    assert not view.sandbox_pill.isHidden() and view.sandbox_pill.text() == "SANDBOX"
+    assert view.sandbox_pill.isHidden()  # the switch says it already
     view.set_sandbox(True, False)
     assert not view.sandbox.isChecked() and view.sandbox_pill.isHidden()
 
 
-def test_clicking_the_switch_tells_the_window_and_moves_the_pill(view):
+def test_clicking_the_switch_tells_the_window(view):
     seen: list[bool] = []
     view.sandbox_toggled.connect(seen.append)
     view.set_sandbox(True, False)
     view.sandbox.click()
-    assert seen == [True] and view.sandbox.isChecked() and not view.sandbox_pill.isHidden()
+    assert seen == [True] and view.sandbox.isChecked()
     view.sandbox.click()
-    assert seen == [True, False] and view.sandbox_pill.isHidden()
+    assert seen == [True, False] and not view.sandbox.isChecked()
 
 
 def test_setting_the_state_from_code_does_not_fire_the_signal(view):
@@ -148,7 +148,7 @@ def test_a_failed_save_puts_the_switch_back_and_says_so(qapp, tmp_path, monkeypa
 def test_opening_a_game_shows_its_saved_sandbox_state(qapp, tmp_path, monkeypatch):
     from nadare.core import gamesandbox
 
-    # The pill needs a bubblewrap that really starts.
+    # Protection needs a bubblewrap that really starts.
     monkeypatch.setattr(gamesandbox, "ready", lambda: True)
     window = _window(tmp_path, secure_mode=True)
     try:
@@ -160,7 +160,7 @@ def test_opening_a_game_shows_its_saved_sandbox_state(qapp, tmp_path, monkeypatc
             qapp.processEvents()
             time.sleep(0.01)
         qapp.processEvents()
-        assert not window.game.sandbox_pill.isHidden()
+        assert window.game._sandbox_facts().protected_now()
     finally:
         _close(window, qapp)
 

@@ -210,13 +210,6 @@ def test_remember_me_help_avoids_keyring_jargon():
         assert "doctor" not in lowered
 
 
-# ---- #336 F-09 the script backend's Wine prefix is editable -------------------
-def test_script_backend_offers_an_editable_prefix():
-    from nadare.backends.script import ScriptBackend
-
-    assert any(option.key == "prefix" for option in ScriptBackend.options)
-
-
 # ---- #204 CZN X11 limitation is documented --------------------------------
 def test_czn_x11_limitation_is_documented():
     root = Path(__file__).resolve().parents[1]

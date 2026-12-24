@@ -160,7 +160,7 @@ def test_a_partly_deleted_tree_is_not_a_refusal(home_env, monkeypatch):
     cfg.add_profile("bd2", backend="wine", install_dir=str(install), owned_trees=["install_dir"])
     monkeypatch.setattr(removal, "_running_problem", lambda config, name: None)
 
-    def partly(root, keep=()):
+    def partly(root, keep=(), **_kwargs):
         return removal._RmTreeResult(mounts=[root / "mnt"], leftovers=[])
 
     monkeypatch.setattr(removal, "_rmtree_safely", partly)

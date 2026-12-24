@@ -22,7 +22,7 @@ from ..core import (
     psoguard,
 )
 from ..core.backends import BackendError, Option
-from ..core.diskspace import free_needed, human_size
+from ..core.diskspace import human_size
 from ..core.events import Cancelled, Event
 from ..core.sources import (
     Fetch,
@@ -41,9 +41,11 @@ from ..core.sources import (
 from . import (
     aethergazer_assets,
     bd2_news,
+    endfield_art,
     endfield_news,
     hoyo_art,
     hoyo_news,
+    kuro_art,
     kuro_news,
     mongil_news,
     nte_news,
@@ -197,11 +199,7 @@ class DnaBackend(DirectBackend):
     game_drive_letter = "d"
     account_notice = DNA_ACCOUNT_NOTICE
     page_notice = (
-        "Installs straight from Pan Studio's servers: one "
-        f"{human_size(DNA_DOWNLOAD_BYTES)} download that unpacks to about "
-        f"{human_size(DNA_INSTALLED_BYTES)} (both are on disk for a while, so keep about "
-        f"{human_size(free_needed(DNA_PEAK_BYTES))} free). The publisher's launcher "
-        "never runs, and the game always runs in the Sandbox.",
+        "",
         "https://duetnightabyss.dna-panstudio.com/",
         "Official site",
     )
@@ -297,8 +295,7 @@ class SnowbreakBackend(ObjectPatchMixin, DirectBackend):
     #: when the player adds Launch arguments, unless they give the same switch (#2041).
     snowbreak_args: tuple[str, ...] = ("-FeatureLevelES31", "-ChannelID=seasun")
     page_notice = (
-        f"Installs straight from Seasun's servers (about {human_size(SNOWBREAK_BYTES)}), file "
-        "by file, with every file checked against Seasun's list. You sign in inside the game.",
+        "",
         "https://snowbreak.amazingseasun.com/",
         "Official site",
     )
@@ -323,15 +320,8 @@ class MongilBackend(NetmarbleLoginMixin, DirectBackend):
     install_size_hint = 20 * GB
     install_space_hint = 20 * GB
     plan_factory = staticmethod(mongil.resolve)
-    page_summary = (
-        "Log in opens Netmarble's sign-in page in your browser (no password goes through "
-        "Nadare); Play then hands the game its token. The game downloads most of its data "
-        "itself at first start (20 GB in all)."
-    )
     page_notice = (
-        "Mongil: Star Dive takes its login from Netmarble's launcher. Nadare does that step "
-        "itself: Log in opens Netmarble's own sign-in page in your browser (no password "
-        "goes through Nadare), then launch hands the game its token.",
+        "The game downloads most of its data at its first start.",
         "https://stardive.netmarble.com/",
         "Official site",
     )
@@ -392,6 +382,8 @@ class EndfieldBackend(GraphicsApiMixin, DirectBackend):
     kind = "direct-endfield"
     news_source = staticmethod(endfield_news.fetch_endfield_news)
     official_image_hosts = endfield_news.IMAGE_HOSTS
+    art_source = staticmethod(endfield_art.fetch_endfield_art)
+    art_image_hosts = endfield_art.IMAGE_HOSTS
     game_tag = "endfield"
     display_name = "Arknights: Endfield"
     install_subdir = game_subdir("ArknightsEndfield")
@@ -404,13 +396,7 @@ class EndfieldBackend(GraphicsApiMixin, DirectBackend):
     #: exe-name match misses the shim (#1954). A profile ``extra_env`` wins.
     umu_id = "umu-endfield"
     page_notice = (
-        "Nadare downloads Arknights: Endfield "
-        f"({human_size(ENDFIELD_DOWNLOAD_BYTES)} download, "
-        f"{human_size(ENDFIELD_INSTALLED_BYTES)} installed) straight from the "
-        "server. The game only starts when Hypergryph's launcher is its parent process, so "
-        "Nadare starts it through a small bundled helper (source in the repository, built with "
-        "mingw-w64) that sets the launcher's Games.exe as the parent; the launcher itself "
-        "never runs. Steam installs start directly.",
+        "",
         "https://endfield.gryphline.com/",
         "Official site",
     )
@@ -485,6 +471,7 @@ class EndfieldBackend(GraphicsApiMixin, DirectBackend):
             backup,
             self.info,
             home=psoguard.wine_user_dir(prefix),
+            prefix=prefix,
         )
         guard.before()
         before = None
@@ -508,7 +495,9 @@ class EndfieldBackend(GraphicsApiMixin, DirectBackend):
             return argv
         prefix = self.prefix()
         try:
-            files = endfield_shim.ensure_files(prefix, data_dir=self._data_dir())
+            files = endfield_shim.ensure_files(
+                prefix, data_dir=self._data_dir(), emit=self.ctx.emit, cancel=self.ctx.cancel
+            )
         except endfield_shim.ShimError as exc:
             raise BackendError(f"cannot prepare the Endfield launch helper: {exc}") from exc
         self.info("Endfield: starting through the launcher helper (Games.exe as parent)")
@@ -551,13 +540,8 @@ class NteDirectBackend(
     #: The launcher's embedded Chromium (login, news) and the game's login window draw blank
     #: under native Wayland on KDE; XWayland renders them. ``display: wayland`` still wins.
     default_display = "x11"
-    page_summary = (
-        "Perfect World's launcher opens first: press its Play once it has checked the files."
-    )
     page_notice = (
-        f"Installs from Perfect World's servers (about {human_size(install_size_hint)}), and Play "
-        "opens their launcher: press its Play once it has checked the files (and Update first "
-        'if it says "New launcher available!": the HD edition needs that).',
+        "Play opens Perfect World's launcher: press Update if it asks (HD needs it), then Play.",
         "https://nte.perfectworld.com/",
         "Official site",
     )
@@ -609,6 +593,8 @@ PGR_BYTES = int(73.04 * GB)
 class PgrBackend(GraphicsApiMixin, DirectBackend):
     kind = "direct-pgr"
     news_source = staticmethod(kuro_news.fetch_pgr_news)
+    art_source = staticmethod(kuro_art.fetch_pgr_art)
+    art_image_hosts = kuro_art.IMAGE_HOSTS
     official_image_hosts = kuro_news.IMAGE_HOSTS
     game_tag = "pgr"
     display_name = "Punishing: Gray Raven"
@@ -633,9 +619,7 @@ class PgrBackend(GraphicsApiMixin, DirectBackend):
         ),
     )
     page_notice = (
-        f"Nadare downloads Punishing: Gray Raven ({human_size(PGR_BYTES)}) from Kuro's servers. "
-        "Pointing Game folder at an existing install (Steam, Heroic) checks every file and "
-        "downloads only what differs.",
+        "",
         "https://pgr.kurogame.net/",
         "Official site",
     )
@@ -725,16 +709,9 @@ class ZenlessBackend(ContentPacksMixin, HoyoVoicesMixin, GraphicsApiMixin, Direc
     predownload_factory = voice_predownload("nap_global")
     #: The game's own first-run download (#2197): Nadare installs its content packages.
     page_notice = (
-        "Nadare installs the game's story and video packages with it. If the game asks for a "
-        "resource package after the first sign-in, choose Full Version: it then fetches only "
-        "its newest patch data. With Story and video packages off, the game "
-        "downloads them itself at that step; Nadare's install is not unfinished.",
+        "If the game asks for a resource package, choose Full Version.",
         "https://zenless.hoyoverse.com/",
         "Official site",
-    )
-    page_summary = (
-        "Nadare installs the story and video packages too; after the first sign-in the "
-        "game fetches only its newest patch data (choose Full Version if it asks)."
     )
     options = DirectBackend.options + (VOICE_OPTION, CONTENT_PACKS_OPTION)
 

@@ -21,20 +21,3 @@ def test_the_check_names_free_needed(monkeypatch, tmp_path):
     with pytest.raises(BackendError) as err:
         diskspace.check_space(tmp_path, 80 << 30)
     assert f"need {diskspace.human_size(diskspace.free_needed(80 << 30))}," in err.value.message
-
-
-@pytest.mark.parametrize(
-    ("module", "cls", "peak"),
-    [
-        ("nadare.backends.direct_bpsr", "BpsrBackend", "PEAK_BYTES"),
-        ("nadare.backends.direct_games", "DnaBackend", "DNA_PEAK_BYTES"),
-    ],
-)
-def test_page_notices_say_the_figure_the_check_needs(module, cls, peak):
-    import importlib
-
-    mod = importlib.import_module(module)
-    backend = getattr(mod, cls)
-    text = backend.page_notice[0]
-    figure = diskspace.human_size(diskspace.free_needed(getattr(mod, peak)))
-    assert f"keep about {figure} free" in text

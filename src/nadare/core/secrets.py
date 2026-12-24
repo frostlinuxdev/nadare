@@ -23,6 +23,7 @@ import json
 import os
 import stat
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from . import atomicfile, paths, sealed
@@ -209,10 +210,13 @@ class SecretStore:
 
     # ---- keyring path ------------------------------------------------------
     def _kget(self, account: str) -> str | None:
+        global _unlock_refused
         try:
             value = self._keyring.get_password(service_name(), account)  # type: ignore[attr-defined]
         except Exception as exc:  # noqa: BLE001
+            _unlock_refused = default_collection_locked() is True
             raise SecretStoreError(f"keyring read failed: {exc}") from exc
+        _unlock_refused = False
         return value or None
 
     def _kset(self, account: str, token: str) -> None:
@@ -273,7 +277,12 @@ class SecretStore:
         atomicfile.write(self._path, text, mode=0o600, make_parent=True)
 
     # ---- public API --------------------------------------------------------
-    def get(self, profile: str) -> str | None:
+    def get(self, profile: str, *, background: bool = False) -> str | None:
+        """The saved secret, or None. A locked keyring asks the user to unlock it.
+
+        ``background`` is for checks that repeat on their own: once an unlock was refused they
+        raise instead of asking again, until the keyring is unlocked some other way.
+        """
         if self.sealed:
             account = self._account(profile)
             value = sealed.unseal(account)
@@ -281,11 +290,11 @@ class SecretStore:
                 return value
             if self._keyring is None:
                 return None
-            value = self._get(profile)
+            value = self._get(profile, background)
             if value is not None:
                 sealed.seal(account, value)  # saved before #2279: Gaming Mode can read it next
             return value
-        return self._get(profile)
+        return self._get(profile, background)
 
     def has_sealed_copy(self, profile: str) -> bool:
         """Whether a sealed copy is kept for ``profile``, whether or not it opens here (#2364)."""
@@ -296,7 +305,7 @@ class SecretStore:
         except OSError:
             return False
 
-    def _get(self, profile: str) -> str | None:
+    def _get(self, profile: str, background: bool = False) -> str | None:
         accounts = self._accounts(profile)
         if self._keyring is not None:
             # With no default collection nothing was ever saved, and get_password would create
@@ -304,6 +313,8 @@ class SecretStore:
             # until it is answered (#1419). Only a proven absence skips the read.
             if default_collection_exists() is False:
                 return None
+            if background and _unlock_refused and default_collection_locked() is True:
+                raise SecretStoreError("the keyring is locked and unlocking it was refused")
             for account in accounts:
                 value = self._kget(account)
                 if value is not None:
@@ -335,7 +346,7 @@ class SecretStore:
         if not self._allow_fallback:
             raise SecretStoreError("no keyring available and plaintext fallback disabled")
         self._warn_fallback()
-        with self._lock:
+        with self._lock, atomicfile.locked(self._path):
             data = self._load_file()
             data[account] = token
             self._save_file(data)
@@ -382,7 +393,7 @@ class SecretStore:
             if _keyring_unreachable():
                 raise SecretStoreError("the keyring cannot be reached; a saved login stays")
             return
-        with self._lock:
+        with self._lock, atomicfile.locked(self._path):
             data = self._load_file()
             removed = False
             for account in accounts:
@@ -449,12 +460,14 @@ def _secret_service_state(backend: object, name: str) -> tuple[bool, str] | None
     return True, name
 
 
-def _secret_service_collection(backend: object) -> bool | None:
-    """Exactly whether the Secret Service default collection exists, no prompting.
+def _ask_default_collection(
+    backend: object, question: Callable[[object], bool], missing: bool | None
+) -> bool | None:
+    """``question`` asked of the Secret Service default collection, never prompting.
 
-    ``True``/``False`` only when the service answered; ``None`` for anything else
-    (not the Secret Service backend, no ``secretstorage``, bus unreachable, or an
-    unexpected error), because those do not prove that nothing is stored.
+    ``missing`` when the service has no default collection. ``None`` for anything that does not
+    answer it: not the Secret Service backend, no ``secretstorage``, bus unreachable, an
+    unexpected error.
     """
     members = getattr(backend, "backends", None) or [backend]
     if not any(
@@ -472,10 +485,10 @@ def _secret_service_collection(backend: object) -> bool | None:
         return None
     try:
         try:
-            secretstorage.Collection(bus)
+            collection = secretstorage.Collection(bus)
         except ItemNotFoundException:
-            return False
-        return True
+            return missing
+        return question(collection)
     except Exception:  # noqa: BLE001
         return None
     finally:
@@ -483,6 +496,29 @@ def _secret_service_collection(backend: object) -> bool | None:
             bus.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+def _secret_service_collection(backend: object) -> bool | None:
+    """Exactly whether the Secret Service default collection exists, no prompting."""
+    return _ask_default_collection(backend, lambda _collection: True, missing=False)
+
+
+#: The user (or the desktop) refused to unlock the keyring the last time it was asked.
+_unlock_refused = False
+
+
+def default_collection_locked() -> bool | None:
+    """Whether the default collection is locked, without prompting; ``None`` when unknown."""
+    module = _keyring_module()
+    if module is None:
+        return None
+    try:
+        backend = module.get_keyring()  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001 - unknown
+        return None
+    return _ask_default_collection(
+        backend, lambda collection: bool(collection.is_locked()), missing=None
+    )
 
 
 def default_collection_exists() -> bool | None:

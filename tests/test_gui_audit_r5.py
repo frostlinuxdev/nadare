@@ -213,9 +213,9 @@ def test_fetch_art_runs_off_the_gui_thread(tmp_path, qapp, monkeypatch):
     monkeypatch.setattr(artwork, "fetch_all", fake_fetch)
     try:
         page._fetch_art()
-        assert _wait_for(qapp, lambda: page.background.text() != "")
+        assert _wait_for(qapp, lambda: page.cover.text() != "")
         assert threads == [False], "the fetch must run off the GUI thread"
-        assert page.background.text() == str(cover)
+        assert page.cover.text() == str(cover)
     finally:
         page.deleteLater()
         qapp.processEvents()

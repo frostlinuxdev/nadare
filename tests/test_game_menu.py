@@ -37,16 +37,22 @@ def test_the_game_page_has_a_more_menu_with_move_and_remove(qapp):
     assert view.more_button.menu() is view.more_menu
     assert _texts(view.more_menu) == [
         "Update",
+        "Check and repair",
+        "Report a problem",
+        "Move game…",
+        "Uninstall or remove…",
+        "Shortcuts",
+    ]
+    assert view.check_menu.menuAction() in view.more_menu.actions()
+    assert _texts(view.check_menu) == [
         "Check game files",
         "Quick check",
         "Repair files",
         "Safety check",
-        "Move game…",
-        "Uninstall or remove…",
-        "Add to app menu",
-        "Add to desktop",
-        "Add to Steam",
     ]
+    assert view.shortcut_menu.menuAction() in view.more_menu.actions()
+    assert view.shortcut_menu.toolTipsVisible()  # Steam's entry explains itself there
+    assert _texts(view.shortcut_menu) == ["Add to app menu", "Add to desktop", "Add to Steam"]
     view.deleteLater()
 
 
@@ -125,10 +131,10 @@ def test_maintenance_actions_in_more_keep_their_signals(qapp):
     view.action_requested.connect(operations.append)
     view.safety_check_requested.connect(operations.append)
     for action in (view.verify, view.repair_btn, view.safety):
-        assert action in view.more_menu.actions()
+        assert action in view.check_menu.actions()
         action.trigger()
     assert operations == ["verify", "repair", "wuwa"]
     view.set_paused("update")
     assert not view.repair_btn.isEnabled() and view.repair_btn.toolTip()
-    assert view.more_menu.toolTipsVisible()
+    assert view.more_menu.toolTipsVisible() and view.check_menu.toolTipsVisible()
     view.deleteLater()

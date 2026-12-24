@@ -16,7 +16,11 @@ from nadare.core.events import Cancel, Cancelled
 
 FIX = Path(__file__).parent / "fixtures" / "sevenz"
 EXPECTED = FIX / "expected"
-LAYOUTS = ["lzma2", "lzma1", "copy", "bcj", "plainhdr", "nonsolid"]
+LAYOUTS = [
+    "lzma2", "lzma1", "copy", "bcj", "plainhdr", "nonsolid",
+    # A filter over a coder without an end mark: the decoder kept the last bytes back.
+    "bcjlzma1", "bcjlzma1nonsolid", "bcjonly",
+]
 
 
 def tree(root: Path) -> dict[str, bytes]:

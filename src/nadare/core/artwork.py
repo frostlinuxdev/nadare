@@ -35,7 +35,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -61,6 +61,10 @@ SOURCE_TIER = {SOURCE_USER: 0, SOURCE_OFFICIAL: 1, SOURCE_THIRDPARTY: 2}
 
 #: Files the old fetcher dropped in the cover cache (``*-cover.*`` etc.).
 _FETCHED_SUFFIX = re.compile(r".+-(?:cover|hero|logo|icon|thumb)\.[A-Za-z0-9]+$")
+#: A news article's picture (``core.news.load``): each article adds one under its own name.
+_NEWS_THUMB = re.compile(r".+-news-[0-9a-f]{16}-thumb\.[a-z]+(?:\.src)?$")
+#: How long such a picture is kept; one still shown after that is downloaded again.
+_NEWS_THUMB_KEEP_SECONDS = 90 * 24 * 60 * 60
 #: Temporary files :func:`_part_path` makes: ``<name>.<pid>.<32 hex>.part``.
 _CACHE_PART = re.compile(r".+\.[0-9]+\.[0-9a-f]{32}\.part$")
 
@@ -134,16 +138,22 @@ _PUBLISHER_OGP: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
 
 
 #: Games whose page has no usable og:image but whose publisher hosts one stable share image.
+_OSU_LOGO = (
+    "https://raw.githubusercontent.com/ppy/osu-resources/2026.1112.1/"
+    "osu.Game.Resources/Textures/Menu/logo.png"
+)
+#: See-through logos stored as an upright card: the card's top and bottom colour.
+_LOGO_CARDS: dict[str, tuple[str, str]] = {_OSU_LOGO: ("#ff66ab", "#b8407a")}
+#: Covers of older versions that the fixed one replaces. This one is square, so cards passed it
+#: over for the wide background, and an upright card cuts the ring of the logo.
+_FIXED_REPLACES = {"native-osu": "https://assets.ppy.sh/logo-with-background.png"}
 _PUBLISHER_FIXED: dict[str, tuple[str, tuple[str, ...]]] = {
     "stove-czn": (
         "https://static-pubcomm.onstove.com/live/czn/brand/images/en/ogtag_1200_default.jpg",
         ("static-pubcomm.onstove.com",),
     ),
-    # osu.ppy.sh names no og:image; this is the image its own structured data names (#2292).
-    "native-osu": (
-        "https://assets.ppy.sh/logo-with-background.png",
-        ("assets.ppy.sh",),
-    ),
+    # osu! has no key art: its see-through logo is set on a card (``_LOGO_CARDS``).
+    "native-osu": (_OSU_LOGO, ("raw.githubusercontent.com",)),
 }
 
 #: Games with no stable cover URL: the newest image of their official news feed stands in
@@ -160,6 +170,24 @@ _PUBLISHER_NEWS: frozenset[str] = frozenset(
 _PUBLISHER_HOYO: frozenset[str] = frozenset(
     {"direct-genshin", "direct-hsr", "direct-zzz", "direct-hi3", "direct-petit-planet"}
 )
+
+#: Games whose launcher names the background of the current version: the ones above, and
+#: Kuro's and Endfield, whose feeds have no cover.
+_LAUNCHER_WIDE: frozenset[str] = _PUBLISHER_HOYO | {
+    "direct-wuwa",
+    "direct-pgr",
+    "direct-endfield",
+}
+
+#: Games with one fixed background. osu! has no versions; this is a menu background of the game
+#: itself (ppy/osu-resources, CC BY-NC 4.0), fetched from its repository and never shipped.
+_FIXED_WIDE: dict[str, tuple[str, tuple[str, ...]]] = {
+    "native-osu": (
+        "https://raw.githubusercontent.com/ppy/osu-resources/2026.1112.1/"
+        "osu.Game.Resources/Textures/Menu/menu-background-5.jpg",
+        ("raw.githubusercontent.com",),
+    ),
+}
 
 
 def publisher_art_kinds() -> frozenset[str]:
@@ -272,7 +300,7 @@ def source_of(profile: dict, key: str, value: Any) -> str:
     if key == "custom_background":
         return SOURCE_USER
     try:
-        path = Path(str(value)).expanduser()
+        path = Path(os.path.expanduser(str(value)))
     except (TypeError, ValueError):
         return SOURCE_THIRDPARTY
     if path.parent == cache_dir() and _FETCHED_SUFFIX.match(path.name):
@@ -293,7 +321,7 @@ def _entries(profile: dict, keys: tuple[str, ...]) -> list[tuple[int, int, int, 
             if not value:
                 continue
             try:
-                path = Path(str(value)).expanduser()
+                path = Path(os.path.expanduser(str(value)))
             except (TypeError, ValueError):
                 continue
             path = _migrated_cache_path(path)
@@ -329,7 +357,7 @@ def resolve_kind(profile: dict, kind: str) -> Path | None:
         if not value:
             continue
         try:
-            path = Path(str(value)).expanduser()
+            path = Path(os.path.expanduser(str(value)))
         except (TypeError, ValueError):
             continue
         path = _migrated_cache_path(path)
@@ -564,12 +592,16 @@ def host_allowed(url: str, allowed_hosts: tuple[str, ...]) -> bool:
         return False
     if url.startswith("//"):
         url = "https:" + url
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError:  # a malformed address or port
+        return False
     if parsed.scheme != "https":
         return False
     if parsed.username or parsed.password:
         return False
-    if parsed.port is not None:
+    if port is not None:
         return False
     host = (parsed.hostname or "").lower()
     if not host:
@@ -787,6 +819,10 @@ def _profile_art_identity(profile: dict) -> str:
     return ""
 
 
+#: Longest part of a title used in a cached file's name; a longer one ends in a short hash.
+_SLUG_MAX_CHARS = 100
+
+
 def slug(profile: dict, title: str | None = None) -> str:
     """A stable filename slug for a profile's cached art."""
     source = (
@@ -806,7 +842,12 @@ def slug(profile: dict, title: str | None = None) -> str:
     # vanish and make different titles share one cache file, so it adds a short hash (#622).
     folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
     slug = re.sub(r"[^a-z0-9]+", "-", folded.lower()).strip("-")
-    if any(not ch.isascii() and ch.isalnum() for ch in unicodedata.normalize("NFKD", text)):
+    # A file name holds 255 bytes, and the kind, the news id and a temporary suffix follow.
+    too_long = len(slug) > _SLUG_MAX_CHARS
+    slug = slug[:_SLUG_MAX_CHARS].rstrip("-")
+    if too_long or any(
+        not ch.isascii() and ch.isalnum() for ch in unicodedata.normalize("NFKD", text)
+    ):
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
         return f"{slug or 'artwork'}-{digest}"
     return slug or "artwork"
@@ -924,12 +965,14 @@ def steam_library_assets(appid: object) -> dict[str, str]:
     return assets
 
 
+def _any_steam_appid(profile: dict) -> object:
+    return (
+        profile.get("steam_appid") or _catalog_appid(profile) or _steam_profile_appid(profile)
+    )
+
+
 def _steam_candidates(profile: dict, kind: str = "cover") -> Iterator[str]:
-    appid = profile.get("steam_appid")
-    if not appid:
-        appid = _catalog_appid(profile)
-    if not appid:
-        appid = _steam_profile_appid(profile)
+    appid = _any_steam_appid(profile)
     if not appid:
         return
     # The current hashed assets first: they are what Steam's own library shows today.
@@ -988,7 +1031,7 @@ class _OgImageParser(HTMLParser):
 
 
 def _hoyo_covers(backend: str, kind: str) -> list[tuple[str, tuple[str, ...]]]:
-    """The launcher-feed image of ``kind`` ("cover" or "hero") for a HoYoverse game."""
+    """The ``kind`` ("cover" or "hero") image a game's launcher feed names, if any."""
     from . import backends
 
     cls = backends.get(backend)
@@ -999,7 +1042,7 @@ def _hoyo_covers(backend: str, kind: str) -> list[tuple[str, tuple[str, ...]]]:
     try:
         url = source().get(kind)
     except Exception as exc:  # noqa: BLE001 - the launcher feed is an optional source
-        log.debug("HoYoverse art lookup failed (%s): %s", backend, exc)
+        log.debug("launcher art lookup failed (%s): %s", backend, exc)
         return []
     return [(url, hosts)] if url else []
 
@@ -1187,6 +1230,33 @@ def cached_art(profile: dict, title: str | None = None, kind: str = "hero") -> P
     return _cached(slug(profile, title), kind)
 
 
+#: Narrower pictures are thumbnails: stretched over a whole page they are a blur.
+_PAGE_ART_MIN_WIDTH = 640
+
+
+def page_art(profile: dict, title: str | None = None) -> Path | None:
+    """The background the game page can show right now, from disk only.
+
+    The same order as the lookup that follows it: the player's own picture, the publisher's
+    launcher background, the wide key art, the older hero. ``None`` when nothing is there.
+    """
+    from . import backends
+
+    own = ordered_paths(profile, ("custom_background",))
+    if own:
+        return Path(own[0])
+    kind = str(profile.get("backend") or "")
+    if not backends.supports_hero(kind):
+        return None
+    base = slug(profile, title or profile.get("title"))
+    if backends.supports_media(kind):
+        official = _cached(base, "official-hero")
+        size = imagecodec.size(official) if official is not None else None
+        if official is not None and (size is None or size[0] >= _PAGE_ART_MIN_WIDTH):
+            return official
+    return _cached(base, "cover-wide") or _cached(base, "hero")
+
+
 #: A single, safe filename component: no separators, control chars or ``..``.
 _SAFE_NAME_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
 
@@ -1367,13 +1437,19 @@ def _part_owner_is_alive(path: Path) -> bool:
 
 
 def _cleanup_stale_cache_parts(root: Path) -> None:
-    """Remove old regular ``.part`` files in the flat covers cache only."""
+    """Remove old ``.part`` files and old news pictures, in the flat covers cache only."""
     cutoff = time.time() - 24 * 60 * 60
+    news_cutoff = time.time() - _NEWS_THUMB_KEEP_SECONDS
     try:
         entries = list(root.iterdir())
     except OSError:
         return
     for path in entries:
+        if _NEWS_THUMB.match(path.name):
+            with contextlib.suppress(OSError):
+                if path.lstat().st_mtime < news_cutoff:
+                    path.unlink()
+            continue
         if not _CACHE_PART.match(path.name) or path.is_symlink() or not path.is_file():
             continue
         try:
@@ -1409,6 +1485,11 @@ def _store(
         if cached_official is not None:
             return cached_official
     content, ext = _download(url, timeout=timeout, cancel=cancel)
+    if url in _LOGO_CARDS:
+        card = imagecodec.logo_card(content, *_LOGO_CARDS[url])
+        if card is None:
+            raise ValueError(f"no card for the logo {url}")
+        content, ext = card, "png"
     content, ext = _recode_webp(content, ext)
     dest = cache_dir() / f"{safe_slug}-{safe_kind}.{ext}"
     try:
@@ -1456,6 +1537,15 @@ def _cached_official(slug: str, kind: str, url: str) -> Path | None:
     return None
 
 
+def is_first_index_cover(backend: str, path: Path | str) -> bool:
+    """Whether ``path`` is the cover the curated index puts first for ``backend``."""
+    try:
+        source = src_sidecar(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    return any(url == source for url, _hosts in artindex.lookup(backend)[:1])
+
+
 def news_marker(path: Path | str) -> Path:
     """Sidecar that says a cover came from a news feed, so it carries a baked-in banner."""
     return Path(f"{path}.news")
@@ -1476,6 +1566,102 @@ def _mark_news_cover(path: Path, backend: str, kind: str) -> None:
         marker.touch()
     except OSError as exc:
         log.debug("could not mark the news cover %s: %s", path, exc)
+
+
+#: Covers already looked up again in this run, so a game without upright art asks Steam once.
+_upright_tried: set[Path] = set()
+
+
+def _upright_steam_cover(profile: dict, slug: str, cached: Path) -> Path:
+    """``cached``, or Steam's upright cover in its place when ``cached`` is a wide picture.
+
+    A cover fetched while Steam's library art could not be read is the wide store header, and a
+    cached cover is otherwise kept for good. The old file goes only once the new one is there.
+    """
+    if not cached.is_file():  # the move to WebP replaced it since it was looked up
+        cached = _cached(slug, "cover") or cached
+    size = imagecodec.size(cached)
+    if size is None or size[0] <= size[1] or cached in _upright_tried:
+        return cached
+    appid = _any_steam_appid(profile)
+    if not appid:
+        return cached
+    _upright_tried.add(cached)
+    assets = steam_library_assets(appid)
+    url = assets.get("library_capsule_2x") or assets.get("library_capsule")
+    if not url:
+        return cached
+    try:
+        fresh = _store(url, slug, "cover-upright")
+        found = imagecodec.size(fresh)
+        if found is None or found[0] >= found[1]:
+            fresh.unlink(missing_ok=True)
+            return cached
+        dest = cached.with_name(f"{slug}-cover{fresh.suffix}")
+        with _pair_lock:
+            os.replace(fresh, dest)
+            for old in (src_sidecar(cached), news_marker(cached)):
+                old.unlink(missing_ok=True)
+            if dest != cached:
+                cached.unlink(missing_ok=True)
+        return dest
+    except Exception as exc:  # noqa: BLE001 - the wide cover still serves
+        log.debug("no upright cover for %s: %s", slug, exc)
+        return cached
+
+
+def _fixed_cover(slug_: str, backend: str, cached: Path) -> Path:
+    """``cached``, or the publisher's fixed cover when ``cached`` is the one it replaces."""
+    try:
+        source = src_sidecar(cached).read_text(encoding="utf-8").strip()
+    except OSError:
+        return cached
+    if source != _FIXED_REPLACES.get(backend):
+        return cached
+    url, hosts = _PUBLISHER_FIXED[backend]
+    failed_at = _index_failures.get(url)
+    if failed_at is not None and time.monotonic() - failed_at < _INDEX_RETRY_AFTER:
+        return cached
+    path = download(url, slug_, "cover", hosts, official=True)
+    if path is None:
+        _index_failures[url] = time.monotonic()
+        return cached
+    _drop_superseded(slug_, "cover", path)
+    return path
+
+
+def renew_covers(
+    profiles: Iterable[dict], *, stopped: Callable[[], bool] = lambda: False
+) -> bool:
+    """Bring the covers of ``profiles`` to the current list (blocking); ``True`` if one changed.
+
+    A cover on disk is otherwise kept for good unless its game is seen in the Store. Only games
+    with a cover chosen by the project are asked about, and a cover the player chose is left
+    alone. A cover that cannot be fetched keeps the one on disk.
+    """
+    changed = False
+    for profile in profiles:
+        backend = str(profile.get("backend") or "")
+        if stopped():
+            break
+        if art_source(profile).get("cover") == SOURCE_USER:
+            continue
+        if backend not in _FIXED_REPLACES and not artindex.lookup(backend, wait=True):
+            continue
+        title = profile.get("title")
+        name = slug(profile, title)
+        before = _cover_stamp(name)
+        fetch(profile, title, "cover", wait_for_index=True)
+        changed = _cover_stamp(name) != before or changed
+    return changed
+
+
+def _cover_stamp(slug_: str) -> tuple[str, int] | None:
+    path = _cached(slug_, "cover")
+    try:
+        return (path.name, path.stat().st_mtime_ns) if path is not None else None
+    except OSError:
+        return None
 
 
 #: Index art URLs that failed to download, with when (monotonic), so a dead URL is not retried
@@ -1513,6 +1699,51 @@ def _index_art(
         _drop_superseded(slug_, cache_kind, path)
         return path
     return None
+
+
+#: What the launcher feed named last, per backend: (when, candidates). An empty answer counts.
+_launcher_art: dict[str, tuple[float, list[tuple[str, tuple[str, ...]]]]] = {}
+
+
+def _launcher_wide(slug_: str, backend: str) -> Path | None:
+    """The background the publisher's own launcher shows now, or ``None``.
+
+    A link pinned in the index ages with every patch of the game; the feed does not. It is
+    asked at most once an hour. While it (or its image) cannot be had, the launcher image
+    already on disk stays: the pinned one behind it is older.
+    """
+    fixed = _FIXED_WIDE.get(backend)
+    if fixed is None and backend not in _LAUNCHER_WIDE:
+        return None
+    kind = "cover-wide"
+    now = time.monotonic()
+    asked = _launcher_art.get(backend)
+    if asked is None or now - asked[0] >= _INDEX_RETRY_AFTER:
+        asked = (now, [fixed] if fixed else _hoyo_covers(backend, "hero"))
+        _launcher_art[backend] = asked
+    for url, hosts in asked[1]:
+        hit = _cached_official(slug_, kind, url)
+        if hit is not None:
+            return hit
+        failed_at = _index_failures.get(url)
+        if failed_at is not None and now - failed_at < _INDEX_RETRY_AFTER:
+            continue
+        path = download(url, slug_, kind, hosts, official=True)
+        if path is not None:
+            _drop_superseded(slug_, kind, path)
+            return path
+        _index_failures[url] = now
+    kept = _cached(slug_, kind)
+    if kept is None:
+        return None
+    from . import backends
+
+    hosts = tuple(getattr(backends.get(backend), "art_image_hosts", ()) or ())
+    try:
+        source = src_sidecar(kept).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return kept if hosts and host_allowed(source, hosts) else None
 
 
 def _drop_superseded(slug_: str, kind: str, new: Path) -> None:
@@ -1557,10 +1788,15 @@ def fetch(
         slug_ = slug(profile, title)
         cache_kind = kind if art == "cover" else f"{kind}-{art}"
         cached = _cached(slug_, cache_kind)
+        backend = str(profile.get("backend") or "")
+        if art == "wide" and kind == "cover":
+            current = _launcher_wide(slug_, backend)
+            if current is not None:
+                return current
         pinned = _index_art(
             slug_,
             kind,
-            str(profile.get("backend") or ""),
+            backend,
             wait=wait_for_index or cached is None,
             art=art,
         )
@@ -1570,11 +1806,14 @@ def fetch(
             return cached
         if cached is not None:
             log.debug("artwork cache hit: %s", cached)
-            backend = str(profile.get("backend") or "")
             # These games have no cover but a news image, which is how an official sidecar got
             # here; covers cached before the marker existed are marked on first use.
             if src_sidecar(cached).is_file():
                 _mark_news_cover(cached, backend, kind)
+            if kind == "cover" and backend in _FIXED_REPLACES:
+                return _fixed_cover(slug_, backend, cached)
+            if kind == "cover":
+                return _upright_steam_cover(profile, slug_, cached)
             return cached
 
         def try_candidates(urls: Iterator[str]) -> Path | None:
@@ -1655,6 +1894,7 @@ __all__ = [
     "record",
     "record_official",
     "record_thirdparty",
+    "renew_covers",
     "resolve",
     "resolve_kind",
     "resolves_publicly",

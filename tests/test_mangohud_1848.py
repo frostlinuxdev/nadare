@@ -520,3 +520,26 @@ def test_overlay_rejects_unsafe_paths(tmp_path, monkeypatch, case):
     assert updated["MANGOHUD_CONFIG"] == (
         "fps_only" if case == "inline" else mangohud.PRESETS["full"]
     )
+
+
+@pytest.mark.parametrize("where", ["host", "profile"])
+def test_a_config_file_the_player_named_is_not_overridden_by_the_preset(tmp_path, where):
+    """MangoHud reads no file at all once ``MANGOHUD_CONFIG`` is set."""
+    named = str(tmp_path / "mine.conf")
+    profile: dict = {mangohud.KEY: "fps"}
+    env: dict[str, str] = {}
+    if where == "host":
+        env["MANGOHUD_CONFIGFILE"] = named
+    else:
+        profile["extra_env"] = {"MANGOHUD_CONFIGFILE": named}
+    logs: list[str] = []
+    mangohud.apply_env(
+        env,
+        _ctx(profile),
+        report=logs.append,
+        layer_roots=[_layer_dir(tmp_path)],
+        config_env={"HOME": str(tmp_path / "home")},
+    )
+    assert env["MANGOHUD"] == "1"
+    assert "MANGOHUD_CONFIG" not in env
+    assert len(logs) == 1 and "MANGOHUD_CONFIGFILE" in logs[0]

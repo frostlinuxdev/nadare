@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -145,7 +144,10 @@ def install_webview2(
             base_env=env_in,
             emit=emit,
         )
-        code = subprocess.run(argv, env=env, cwd=prefix.parent, check=False).returncode  # noqa: S603
+        # Cancel stops the installer too: it can hang, and it has no time limit of its own.
+        code = process.run(
+            argv, env=env, cwd=prefix.parent, cancel=cancel, stream=False
+        ).returncode
         # A direct ``proton run`` returns while the installer still works.
         protoncmd.wait_for_direct_proton(argv, env, log.info)
         return code
@@ -226,21 +228,12 @@ def _no_display_reason() -> str | None:
     )
 
 
-def _vulkan_version() -> str | None:
-    try:
-        info = graphics.vulkan_info()
-        # Without vulkaninfo only the loader's version is known, which says nothing about the GPU.
-        return None if getattr(info, "loader_only", False) else info.api_version
-    except Exception:  # noqa: BLE001 - an unknown version only means "do not call it old"
-        return None
-
-
 def build_dialog(
     parent,
     app_id: str,
     *,
     root: Path | None | str = "auto",
-    vulkan_version_fn: Callable[[], str | None] = _vulkan_version,
+    vulkan_version_fn: Callable[[], str | None] = steamglue.gpu_vulkan_version,
     confirm_fn=None,
     run: Callable[[list[str]], int] = steamglue.run,
     restore_fn: Callable[..., steamrun.ActionResult] = steamrun.restore_runner,

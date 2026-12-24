@@ -268,3 +268,25 @@ def test_game_logs_hide_prefixed_ids() -> None:
         assert secret not in out, secret
     assert "GWLP_HWNDPARENT=0000" in out
     assert "gameHandle: 6f0012" in out
+
+
+def test_unitys_download_cache_does_not_hide_the_games_own_logs(tmp_path) -> None:
+    low = tmp_path / "prefix" / "drive_c" / "users" / "steamuser" / "AppData" / "LocalLow"
+    for number in range(60):
+        bundle = low / "Unity" / "company_game" / f"{number:032x}"
+        bundle.mkdir(parents=True)
+        (bundle / "__data").write_bytes(b"x")
+    # Any other folder with very many files may not use up the search of the install either.
+    many = low / "Company" / "Game" / "files"
+    many.mkdir(parents=True)
+    for number in range(60):
+        (many / str(number)).write_bytes(b"")
+    player = low / "Company" / "Game" / "Player.log"
+    player.write_text("player", encoding="utf-8")
+    unreal = tmp_path / "install" / "Client" / "Saved" / "Logs" / "Client.log"
+    unreal.parent.mkdir(parents=True)
+    unreal.write_text("unreal", encoding="utf-8")
+
+    found = gamelogs.find(tmp_path / "install", tmp_path / "prefix", max_entries=50)
+
+    assert {item.path for item in found} == {player, unreal}

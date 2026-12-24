@@ -73,12 +73,6 @@ def czn_index_url() -> str:
     return f"{base}czn/latest.json" if base else ""
 
 
-def webview2_index_url() -> str:
-    """Published WebView2 installer hashes (``""`` when the index is disabled)."""
-    base = index_base()
-    return f"{base}webview2/latest.json" if base else ""
-
-
 def vcredist_index_url() -> str:
     """Published Visual C++ redistributable hashes (``""`` when disabled)."""
     base = index_base()
@@ -113,6 +107,5 @@ __all__ = [
     "releases_api",
     "umu_zipapp_url",
     "vcredist_index_url",
-    "webview2_index_url",
     "yostar_index_url",
 ]

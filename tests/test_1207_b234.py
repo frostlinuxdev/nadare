@@ -24,7 +24,6 @@ def test_a_refreshed_title_keeps_its_tooltip_plain(qapp):
     row = GameRow("p", "Game")
     try:
         row.update_content({"title": "Game"}, "<b>Game</b>")
-        assert "<b>" not in row.title_label.toolTip()
         assert "<b>" not in row.toolTip()
     finally:
         row.deleteLater()

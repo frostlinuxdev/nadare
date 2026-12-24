@@ -19,10 +19,11 @@ import os
 import re
 import threading
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import pairedstorage, paths, process, storage
+from . import fstype, pairedstorage, paths, process, storage
 from .backends import BackendError
 
 log = logging.getLogger(__name__)
@@ -35,7 +36,8 @@ PREFIX_SPACE_HINT = pairedstorage.PREFIX_MIN_FREE_BYTES
 
 def _existing(path: str | os.PathLike[str]) -> Path:
     """The nearest existing ancestor of ``path`` (or the filesystem root)."""
-    candidate = Path(path).expanduser()
+    # os.path keeps an unknown "~name" as typed; Path.expanduser() raises for it.
+    candidate = Path(os.path.expanduser(path))
     while not candidate.exists():
         parent = candidate.parent
         if parent == candidate:
@@ -175,6 +177,27 @@ def check_files(path: str | os.PathLike[str], new_files: int) -> None:
         raise BackendError(
             f"Not enough free file entries (inodes) on {mount_point(path)}: the install "
             f"writes {new_files:,} new files and only {available:,} more can be created",
+            code=4,
+        )
+
+
+def check_file_sizes(
+    path: str | os.PathLike[str], files: Iterable[tuple[str, int | None]]
+) -> None:
+    """Raise :class:`BackendError` (code 4) when a file is too big for the drive at ``path``.
+
+    ``files`` are ``(name, bytes)``. A FAT32 drive holds no file of 4 GiB: the download went
+    that far, was retried from there, and ended with "File too large".
+    """
+    limit = fstype.max_file_size(path)
+    if limit is None:
+        return
+    name, size = max(files, key=lambda item: item[1] or 0, default=("", 0))
+    if (size or 0) > limit:
+        raise BackendError(
+            f"The drive at {mount_point(path)} is formatted as FAT32, which cannot hold files "
+            f"of 4 GiB or more. {name.rsplit('/', 1)[-1]} has {human_size(size)}. "
+            "Pick a folder on another drive.",
             code=4,
         )
 

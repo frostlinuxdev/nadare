@@ -13,18 +13,31 @@ code.
 ## Game environment
 
 Use `process.build_env` for games, publisher launchers, and installers or helpers
-that run inside a game prefix. It copies only the host variable names allowed by
-`core/launchenv.py`. Add backend settings after that step. General tools such as
-Git and 7-Zip continue to use `process.child_environ`.
+that run inside a game prefix. Pass `sandboxed=True` whenever the command is
+being prepared for the per-game Sandbox, including a forced Sandbox. Add backend
+settings after that step. General tools such as Git and 7-Zip continue to use
+`process.child_environ`.
 
-The list keeps display, locale, session, audio, input, Wine, Proton, Steam and
+Outside the game Sandbox, new host variables pass by default. Both policies
+exclude likely credentials, agent variables, proxies, loader paths and launcher
+internals (including bundled Python and Qt paths). Names are a heuristic. A
+secret under an ordinary name can reach an unsandboxed game. Keep sensitive
+values out of the launcher environment. The outer Flatpak and the per-game
+Sandbox are separate. The latter uses an allow-list even when the command
+subsequently falls back to an unwrapped launch.
+
+The Sandbox list keeps display, locale, session, audio, input, Wine, Proton, Steam and
 GPU settings. It also keeps `XCURSOR_*`, `GAMESCOPE_*`, `LIBGL_*`, `GALLIUM_*`,
 `__EGL_*`, `GBM_*`, `ENABLE_VK_LAYER_*`, `DISABLE_VK_LAYER_*`, `DISABLE_LAYER_*`,
 `ENABLE_GAMESCOPE_WSI`, `EGL_PLATFORM`, `OBS_VKCAPTURE`, `GAMEMODERUNEXEC`,
 `GDK_SCALE`, `GDK_DPI_SCALE`, `QT_SCALE_FACTOR`, `QT_AUTO_SCREEN_SCALE_FACTOR`,
 `QT_SCREEN_SCALE_FACTORS`, `QT_ENABLE_HIGHDPI_SCALING`, `TERM`, `TMPDIR`,
 `XDG_SESSION_DESKTOP`, `XDG_SESSION_CLASS`, `XDG_SESSION_ID`, `XDG_SEAT`, `XDG_VTNR`,
-`SteamDeck` and `SteamOS`.
+`SteamDeck`, `SteamOS`, `SteamGamepadUI`, `ENABLE_HDR_WSI`, `DISABLE_GAMESCOPE_WSI`,
+`INTEL_DEBUG`, `vk_xwayland_wait_ready` and `SRT_URLOPEN_PREFER_STEAM`.
+`STEAM_*` includes `STEAM_MULTIPLE_XWAYLANDS`, which umu checks together with
+the gamescope desktop and `container=flatpak`. The Flatpak Sandbox runs Proton
+directly, so this setting alone cannot enable umu's window handling there.
 
 When Steam started Nadare (a Steam shortcut, so `SteamClientLaunch=1` or `SteamGameId` is
 set), the game also keeps Steam's own game variables: `SteamVirtualGamepadInfo`,
@@ -63,7 +76,7 @@ names, not patterns; missing variables are ignored. `extra_env` supplies explici
 values and wins over inherited values. Existing prefix and runner pins still
 apply. Proxies, credentials, SSH agents and other host `LD_*` variables are dropped by
 default; use these settings only for variables the game needs. Backend-created
-loader settings still pass. Debug logs list dropped names without their values.
+loader settings still pass. Debug logs identify the policy and list dropped names without values.
 
 ## The contract
 

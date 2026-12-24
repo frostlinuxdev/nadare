@@ -10,6 +10,9 @@ from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QPushButton
 
 from nadare.gui import theme
 
+# These tests restyle the whole app: end earlier tests' windows first (#1024).
+pytestmark = pytest.mark.usefixtures("restyle_safe")
+
 
 def luminance(c: QColor) -> float:
     def ch(v):

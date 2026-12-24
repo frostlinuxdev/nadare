@@ -131,7 +131,7 @@ def test_running_and_update_dots(window):
     assert not update.dot.isHidden()
 
 
-def test_sidebar_decodes_cover_icons_off_the_gui_thread(window, tmp_path):
+def test_sidebar_decodes_icons_off_the_gui_thread(window, tmp_path):
     import threading
 
     from PyQt6.QtGui import QColor, QImage
@@ -153,7 +153,7 @@ def test_sidebar_decodes_cover_icons_off_the_gui_thread(window, tmp_path):
 
     loader._decode = record_thread
     sidebar.set_profiles(
-        {"alpha": {"backend": "wine", "title": "Alpha", "cover": str(cover)}},
+        {"alpha": {"backend": "wine", "title": "Alpha", "icon": str(cover)}},
         {"alpha": Status("installed")},
     )
     loader.wait()
@@ -245,8 +245,9 @@ def test_nikke_wide_logo_keeps_both_ends_in_the_sidebar(tmp_path, qapp):
     side._images.wait()
     for pixmap in (side.row("nikke").icon.pixmap(), icon_pixmap(profile, "NIKKE")):
         image = pixmap.toImage()
-        assert image.pixelColor(3, 14) == QColor("red")
-        assert image.pixelColor(24, 14) == QColor("blue")
+        middle = image.height() // 2
+        assert image.pixelColor(3, middle) == QColor("red")
+        assert image.pixelColor(image.width() - 4, middle) == QColor("blue")
 
 
 @pytest.mark.parametrize("key", [None, Qt.Key.Key_Menu, Qt.Key.Key_F10])

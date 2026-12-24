@@ -1222,6 +1222,15 @@ def _assert_no_unknown(failures: list[_Failure]) -> None:
         pytest.fail(f"pack simulation found invariant breaks\n{_failure_text(unknown)}")
 
 
+@pytest.fixture(autouse=True)
+def _no_disk_flushes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A simulated crash ends the process, not the power, so nothing here depends on a flush. The
+    worlds unpack some 1,700 tiny archives, and waiting for the disk each time took most of the
+    run. ``tests/test_7z_syncs_2806.py`` checks what is flushed, and when."""
+    monkeypatch.setattr(os, "fsync", lambda _fd: None)
+    monkeypatch.setattr(dd.atomicfile, "sync_filesystem", lambda _folder: True)
+
+
 def test_pack_simulation_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """20 worlds always run in the normal suite; only known product bugs may show."""
     monkeypatch.setenv("SIM_SCRATCH", str(tmp_path / "scratch"))

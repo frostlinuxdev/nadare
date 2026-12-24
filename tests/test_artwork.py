@@ -1242,21 +1242,25 @@ def test_czn_cover_is_its_fixed_official_share_image(fake, tmp_path, monkeypatch
     assert artwork.src_sidecar(found["cover"]).read_text(encoding="utf-8") == CZN_SHARE
 
 
-OSU_SHARE = "https://assets.ppy.sh/logo-with-background.png"
+OSU_LOGO = artwork._PUBLISHER_FIXED["native-osu"][0]
 
 
 def test_osu_cover_is_its_fixed_official_image(fake, tmp_path, monkeypatch):
-    """osu.ppy.sh names no og:image; its page's own structured data names this one (#2292)."""
+    """osu.ppy.sh names no og:image, so the cover is made from osu!'s own logo (#2292)."""
+    from nadare.core import imagecodec
+    from nadare.qtbridge.images import QtImageCodec
+
+    monkeypatch.setattr(imagecodec, "_codec", QtImageCodec())
     monkeypatch.setattr(artwork, "cache_dir", lambda: tmp_path / "covers")
     monkeypatch.setattr(artwork, "_public_resolution", lambda _url: True)
-    fake.routes[OSU_SHARE] = FakeResponse(
+    fake.routes[OSU_LOGO] = FakeResponse(
         content=_png_bytes(), headers={"Content-Type": "image/png"}
     )
     profile = {"backend": "native-osu", "title": "osu!"}
     found = artwork.fetch_all(profile, kinds=("cover",))
     assert "native-osu" in artwork.publisher_art_kinds()
     assert profile["art_source"]["cover"] == artwork.SOURCE_OFFICIAL
-    assert artwork.src_sidecar(found["cover"]).read_text(encoding="utf-8") == OSU_SHARE
+    assert artwork.src_sidecar(found["cover"]).read_text(encoding="utf-8") == OSU_LOGO
     assert all("osu.ppy.sh" not in call[1] for call in fake.calls)
 
 

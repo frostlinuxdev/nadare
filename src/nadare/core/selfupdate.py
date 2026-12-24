@@ -259,10 +259,9 @@ def _looks_like_release_doc(data: Any) -> bool:
 
 
 def _fetch_sums(url: str) -> str:
-    with download.http_open(url, timeout=15, redirect_allowed=download_host_allowed) as resp:
-        data = resp.read(_SUMS_MAX_BYTES + 1)
-    if len(data) > _SUMS_MAX_BYTES:
-        raise download.DownloadError(f"checksum file too large (over {_SUMS_MAX_BYTES} bytes)")
+    data = download.http_get(
+        url, timeout=15, redirect_allowed=download_host_allowed, max_bytes=_SUMS_MAX_BYTES
+    )
     return data.decode("utf-8", "replace")
 
 

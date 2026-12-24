@@ -18,7 +18,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import atomicfile, gamelogs, paths, report, runlog
+from . import gamelogs, paths, report, runlog
 
 #: The app's own rotating log and its numbered backups.
 _APP_LOG = re.compile(r"^nadare\.log(?:\.\d+)?$")
@@ -255,52 +255,6 @@ def filter_lines(text: str, needle: str, case: bool = False) -> str:
         if wanted in haystack:
             kept.append(line)
     return "".join(kept)
-
-
-def _write_atomic(path: Path, text: str) -> None:
-    """Replace ``path`` with ``text`` through a private temporary file."""
-    atomicfile.write(path, text, mode=0o600)
-
-
-def trim_sessions(path: Path | str, max_bytes: int = 1_048_576) -> bool:
-    """Drop the oldest runs until the file fits, always keeping the newest.
-
-    Returns whether the file changed. A single run larger than ``max_bytes`` is
-    left untouched rather than truncated in the middle.
-    """
-    target = Path(path)
-    try:
-        raw = target.read_bytes()
-    except OSError:
-        return False
-    if len(raw) <= max_bytes:
-        return False
-    text = raw.decode("utf-8", errors="replace")
-    parts = sessions(text)
-    if len(parts) <= 1:
-        return False
-    keep = list(parts)
-    while len(keep) > 1 and len("".join(keep).encode("utf-8")) > max_bytes:
-        keep.pop(0)
-    if len(keep) == len(parts):
-        return False
-    try:
-        _write_atomic(target, "".join(keep))
-    except OSError:
-        return False
-    return True
-
-
-#: A phone number in international form (``+81 90-1234-5678``, ``+1 (555) 010-9999``,
-#: ``+8613800138000``): a sign-in SDK prints it with no key in front (#2157).
-_PHONE = re.compile(
-    r"(?<![\w+])\+\d{1,3}(?:[ .\-]?\(\d{1,4}\))?(?:[ .\-]?\d{1,5}){1,6}(?![\w])"
-)
-
-
-def _phone(match: re.Match[str]) -> str:
-    digits = sum(c.isdigit() for c in match[0])
-    return "<phone>" if 8 <= digits <= 15 else match[0]
 
 
 def redacted(text: str) -> str:
@@ -587,6 +541,11 @@ def diagnostic_bundle(
             rel = lf.path.relative_to(base).as_posix()
         except ValueError:
             rel = lf.path.name
+        if redact and "/" in rel:
+            folder = report.shared_folder(lf.profile) if lf.profile else report.shared_game(
+                lf.path.parent.name
+            )
+            rel = f"{folder}/{lf.path.name}"
         arc = f"raw/{rel}"
         if redact:
             arc = _unique_arcname(report.redact_for_share(arc), used)
@@ -604,7 +563,7 @@ def diagnostic_bundle(
     for owner, (install, prefix) in sorted((game_folders or {}).items()):
         if profile is not None and owner != profile:
             continue
-        gid = runlog.game_id(owner)
+        gid = report.shared_folder(owner) if redact else runlog.game_id(owner)
         for item in gamelogs.find(install, prefix):
             text = read_head_and_tail(item.path, head_bytes, tail_bytes)
             arc = f"raw/{gid}/game/{item.name}"
@@ -734,5 +693,4 @@ __all__ = [
     "read_tail_with_size",
     "redacted",
     "sessions",
-    "trim_sessions",
 ]

@@ -48,7 +48,7 @@ def test_files_an_update_removed_do_not_read_as_japanese_back(backend, tmp_path)
     done = [e.message for e in backend.ctx.events if e.kind == "done"]
     assert done == [
         "CPDD closed without changes: the translation is still in place. "
-        "Press Launch in Nadare to play."
+        "Press Play in Nadare to play."
     ]
     assert record is not None and GONE not in record.files and REL in record.files
 

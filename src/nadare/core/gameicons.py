@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from . import artwork, atomicfile, imagecodec, sandbox
+from . import artwork, atomicfile, imagecodec, sandbox, storeicons
 from .logging import get_logger
 
 log = get_logger(__name__)
@@ -68,11 +68,12 @@ def existing(profile: str) -> Path | None:
 def source_image(data: Mapping[str, Any]) -> Path | None:
     """The art an icon is made from: the icon, else the cover, else the best image on disk."""
     profile = dict(data)
-    for kind in ("icon", "cover"):
-        found = artwork.resolve_kind(profile, kind)
-        if found is not None:
-            return found
-    return artwork.resolve(profile)
+    return (
+        artwork.resolve_kind(profile, "icon")
+        or storeicons.cached(profile)
+        or artwork.resolve_kind(profile, "cover")
+        or artwork.resolve(profile)
+    )
 
 
 def _render(source: Path) -> bytes | None:

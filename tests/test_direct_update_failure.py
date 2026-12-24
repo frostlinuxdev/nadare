@@ -210,7 +210,7 @@ def test_interrupted_haoplay_page_2469(qapp):
     assert "+client-" not in view.version_label.text()
     assert "29578" in view.version_label.text() and "30356" in view.version_label.text()
     assert all(v in view.version_label.toolTip() for v in (old, new))
-    assert "nadare:more" in view.notice_label.text()
+    assert view.notice_label.isHidden()
     for button in (view.update_btn, view.repair_btn):
         assert not button.isEnabled() and "Resume" in button.toolTip()
     view.set_status(Status("not_installed", data={"incomplete": True}))

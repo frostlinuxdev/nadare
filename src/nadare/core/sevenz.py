@@ -17,7 +17,9 @@ verified as it is written, and a file that fails is removed.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
+import logging
 import lzma
 import os
 import stat
@@ -29,9 +31,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
-from . import paths, process
+from . import atomicfile, paths, process
 from .events import Cancel, Cancelled
 from .runlog import ContextThreadPoolExecutor as ThreadPoolExecutor
+
+log = logging.getLogger(__name__)
 
 
 class SevenZipError(ValueError):
@@ -55,6 +59,8 @@ _MAX_FILES = 10_000_000
 #: The LZMA decoder allocates the dictionary up front; 7-Zip's own presets stay well below this.
 _MAX_DICT = 1 << 30
 _CHUNK = 1 << 20
+#: The most bytes one uncompressed LZMA2 block holds.
+_LZMA2_BLOCK = 1 << 16
 
 
 @dataclass
@@ -671,9 +677,56 @@ def _pack_extent(streams: _StreamsInfo, folder: _Folder) -> tuple[int, int]:
 def _iter_folder(
     fh: BinaryIO, folder: _Folder, offset: int, pack_size: int, limit: int
 ) -> Iterator[bytes]:
+    """The first ``limit`` unpacked bytes of ``folder``, chunk by chunk."""
+    lzma_ids = (lzma.FILTER_LZMA1, lzma.FILTER_LZMA2)
+    coder = [f for f in folder.filters if f["id"] in lzma_ids]
+    simple = [f for f in folder.filters if f["id"] not in lzma_ids]
+    if limit <= 0 or not simple or (coder and coder[-1]["id"] == lzma.FILTER_LZMA2):
+        yield from _iter_coder(fh, folder.filters, offset, pack_size, limit)
+        return
+    # LZMA1 and Copy streams carry no end mark, so a filter such as BCJ never hears that the
+    # data is over and keeps its last bytes back. Unpack first, then filter with an end mark.
+    unpacked = _iter_coder(fh, coder, offset, pack_size, folder.unpack_size)
+    produced = 0
+    for out in _iter_filtered(simple, unpacked):
+        if produced + len(out) >= limit:
+            yield out[: limit - produced]
+            return
+        produced += len(out)
+        yield out
+    raise SevenZipError("unpacked stream ended early")
+
+
+def _iter_filtered(filters: list[dict[str, int]], chunks: Iterator[bytes]) -> Iterator[bytes]:
+    """Undo ``filters`` on plain data, handed over as uncompressed LZMA2 blocks.
+
+    The standard library runs a filter only in front of an LZMA coder; LZMA2 has a block kind
+    that stores the bytes as they are, and an end mark.
+    """
+    last = {"id": lzma.FILTER_LZMA2, "dict_size": _LZMA2_BLOCK}
+    decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=[*filters, last])
+    control = 1  # the first block also resets the dictionary
+    for chunk in chunks:
+        framed = bytearray()
+        for start in range(0, len(chunk), _LZMA2_BLOCK):
+            piece = chunk[start : start + _LZMA2_BLOCK]
+            framed += struct.pack(">BH", control, len(piece) - 1)
+            framed += piece
+            control = 2
+        out = decompressor.decompress(framed)
+        if out:
+            yield out
+    out = decompressor.decompress(b"\0")
+    if out:
+        yield out
+
+
+def _iter_coder(
+    fh: BinaryIO, filters: list[dict[str, int]], offset: int, pack_size: int, limit: int
+) -> Iterator[bytes]:
     if limit <= 0:
         return
-    if not folder.filters:
+    if not filters:
         fh.seek(offset)
         remaining = min(pack_size, limit)
         produced = 0
@@ -688,7 +741,7 @@ def _iter_folder(
             yield chunk
         return
     fh.seek(offset)
-    decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=folder.filters)
+    decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters)
     remaining_in = pack_size
     produced = 0
     while True:
@@ -836,6 +889,7 @@ def _extract_archive(
     progress: Callable[[int, int], None] | None,
     workers: int = 1,
     open_reader: Callable[[], BinaryIO] | None = None,
+    sync: bool = True,
 ) -> int:
     archive = _parse_archive(fh)
     if cancel is not None:
@@ -878,15 +932,10 @@ def _extract_archive(
         )
 
     lock = threading.Lock()
-    count = 0
     done = 0
+    batch = _Batch(dest, sync)
     #: Set when one worker fails, so the others stop between chunks instead of finishing a block.
     internal = Cancel()
-
-    def add_count(n: int) -> None:
-        nonlocal count
-        with lock:
-            count += n
 
     def add_done(n: int) -> None:
         nonlocal done
@@ -899,16 +948,11 @@ def _extract_archive(
         with lock:
             progress(done, total)
 
-    for item in empty_files:
-        _write_empty(dest, item.path)
-        add_count(1)
-
     def finish_zero_streams(
         folder: _Folder,
         stream_map: dict[int, _File],
         current: int,
         last_stream: int,
-        dest_dir: Path,
         stream_pos: int = 0,
     ) -> tuple[int, int]:
         start = current
@@ -918,8 +962,7 @@ def _extract_archive(
                 # Checked first: a bad archive must not cost the file already there (#2594).
                 if record.digest is not None and record.digest != 0:
                     raise SevenZipError(f"CRC mismatch for {record.path}")
-                _write_empty(dest_dir, record.path)
-                add_count(1)
+                batch.add_empty(record.path)
             current += 1
         # Keep the position inside a stream that is still being written.
         return current, (stream_pos if current == start else 0)
@@ -936,9 +979,7 @@ def _extract_archive(
         out_file = None
         running_crc = 0
         try:
-            current, stream_pos = finish_zero_streams(
-                folder, stream_map, current, last_stream, dest
-            )
+            current, stream_pos = finish_zero_streams(folder, stream_map, current, last_stream)
             for chunk in _iter_folder(reader, folder, offset, pack_size, prefix):
                 if cancel is not None:
                     cancel.raise_if_cancelled()
@@ -947,7 +988,7 @@ def _extract_archive(
                 pos = 0
                 while pos < len(chunk) and current <= last_stream:
                     current, stream_pos = finish_zero_streams(
-                        folder, stream_map, current, last_stream, dest, stream_pos
+                        folder, stream_map, current, last_stream, stream_pos
                     )
                     if current > last_stream:
                         break
@@ -974,26 +1015,20 @@ def _extract_archive(
                                 final, active = _staged_path(dest, record.path)
                                 out_file = _open_staging(active)
                                 running_crc = 0
-                            # On disk before the rename, so a crash cannot leave the
-                            # installed name pointing at unwritten data (#2015).
-                            out_file.flush()
-                            os.fsync(out_file.fileno())
                             out_file.close()
                             out_file = None
                             if record.digest is not None and running_crc != record.digest:
                                 active.unlink(missing_ok=True)
                                 active = None
                                 raise SevenZipError(f"CRC mismatch for {record.path}")
-                            # Verified: only now does the new file replace an installed one.
-                            os.replace(active, final)
-                            active = None
-                            add_count(1)
+                            # Verified: only now may the new file replace an installed one.
+                            verified, active = active, None
+                            assert final is not None
+                            batch.add(verified, final, record.path, stream_pos)
                         current += 1
                         stream_pos = 0
                 report()
-            current, stream_pos = finish_zero_streams(
-                folder, stream_map, current, last_stream, dest
-            )
+            current, stream_pos = finish_zero_streams(folder, stream_map, current, last_stream)
             if current <= last_stream:
                 raise SevenZipError("folder ended before all substreams")
         except BaseException:
@@ -1009,85 +1044,100 @@ def _extract_archive(
                     pass
             raise
 
-    if workers > 1 and open_reader is not None and len(plan) > 1:
-        # Largest block first; each worker takes the next block as soon as it is free.
-        pending = sorted(plan, key=lambda index: plan[index][2])
-        pending_lock = threading.Lock()
-        dict_size = max(
-            (
-                f.get("dict_size", 0)
-                for index in pending
-                for f in archive.folders[index].filters
-            ),
-            default=0,
-        )
-        pool_size = _memory_workers(min(workers, len(pending)), dict_size, _available_memory())
+    def extract_all() -> None:
+        for item in empty_files:
+            batch.add_empty(item.path)
+        if workers > 1 and open_reader is not None and len(plan) > 1:
+            # Largest block first; each worker takes the next block as soon as it is free.
+            pending = sorted(plan, key=lambda index: plan[index][2])
+            pending_lock = threading.Lock()
+            dict_size = max(
+                (
+                    f.get("dict_size", 0)
+                    for index in pending
+                    for f in archive.folders[index].filters
+                ),
+                default=0,
+            )
+            pool_size = _memory_workers(min(workers, len(pending)), dict_size, _available_memory())
 
-        local = threading.local()
-        readers: list[BinaryIO] = []
-        readers_lock = threading.Lock()
-        errors: list[BaseException] = []
-        errors_lock = threading.Lock()
+            local = threading.local()
+            readers: list[BinaryIO] = []
+            readers_lock = threading.Lock()
+            errors: list[BaseException] = []
+            errors_lock = threading.Lock()
 
-        def next_folder() -> int | None:
-            with pending_lock:
-                return pending.pop() if pending else None
+            def next_folder() -> int | None:
+                with pending_lock:
+                    return pending.pop() if pending else None
 
-        def worker() -> None:
+            def worker() -> None:
+                try:
+                    while True:
+                        if internal.cancelled or (cancel is not None and cancel.cancelled):
+                            raise Cancelled()
+                        folder_index = next_folder()
+                        if folder_index is None:
+                            return
+                        reader = getattr(local, "reader", None)
+                        if reader is None:
+                            reader = open_reader()
+                            local.reader = reader
+                            with readers_lock:
+                                readers.append(reader)
+                        extract_folder(reader, folder_index)
+                except BaseException as exc:
+                    with errors_lock:
+                        if not isinstance(exc, Cancelled) and not errors:
+                            errors.append(exc)
+                    internal.cancel()
+                    raise
+
+            from . import transfer
+
+            executor = ThreadPoolExecutor(
+                max_workers=pool_size,
+                initializer=transfer.inherit_transfer,
+                initargs=(transfer.current_transfer(),),
+            )
             try:
-                while True:
-                    if internal.cancelled or (cancel is not None and cancel.cancelled):
-                        raise Cancelled()
-                    folder_index = next_folder()
-                    if folder_index is None:
-                        return
-                    reader = getattr(local, "reader", None)
-                    if reader is None:
-                        reader = open_reader()
-                        local.reader = reader
-                        with readers_lock:
-                            readers.append(reader)
-                    extract_folder(reader, folder_index)
-            except BaseException as exc:
-                with errors_lock:
-                    if not isinstance(exc, Cancelled) and not errors:
-                        errors.append(exc)
-                internal.cancel()
-                raise
+                futures = [executor.submit(worker) for _ in range(pool_size)]
+                for future in futures:
+                    try:
+                        future.result()
+                    except BaseException:
+                        pass
+            finally:
+                executor.shutdown(wait=True)
+                with readers_lock:
+                    opened = list(readers)
+                for reader in opened:
+                    try:
+                        reader.close()
+                    except OSError:
+                        pass
+            if errors:
+                raise errors[0]
+            if cancel is not None and cancel.cancelled:
+                raise Cancelled()
+            report()
+            return
 
-        from . import transfer
+        for folder_index in sorted(plan):
+            extract_folder(fh, folder_index)
 
-        executor = ThreadPoolExecutor(
-            max_workers=pool_size,
-            initializer=transfer.inherit_transfer,
-            initargs=(transfer.current_transfer(),),
-        )
+    try:
+        extract_all()
+    except BaseException:
+        # Stop, or a bad block: the members that passed their check are kept, so the next run
+        # does not unpack them again.
         try:
-            futures = [executor.submit(worker) for _ in range(pool_size)]
-            for future in futures:
-                try:
-                    future.result()
-                except BaseException:
-                    pass
-        finally:
-            executor.shutdown(wait=True)
-            with readers_lock:
-                opened = list(readers)
-            for reader in opened:
-                try:
-                    reader.close()
-                except OSError:
-                    pass
-        if errors:
-            raise errors[0]
-        if cancel is not None and cancel.cancelled:
-            raise Cancelled()
-        report()
-        return count
-
-    for folder_index in sorted(plan):
-        extract_folder(fh, folder_index)
-    return count
+            batch.install()
+        except (OSError, SevenZipError):
+            log.warning("could not install the members already checked", exc_info=True)
+        raise
+    batch.install()
+    return batch.installed
 
 
 #: Directories already swept for staging leftovers by this process (see ``_sweep_dead_staging``).
@@ -1141,21 +1191,64 @@ def _sweep_dead_staging(final: Path) -> None:
             (final.parent / name).unlink(missing_ok=True)
 
 
-def _write_empty(dest: Path, relative: str) -> Path:
-    """Create an empty member through the same staging path as any other file."""
-    final, active = _staged_path(dest, relative)
-    try:
-        out = _open_staging(active)
-        os.fsync(out.fileno())  # the new inode, before the rename (#2015)
-        out.close()
-        os.replace(active, final)
-    except BaseException:
-        try:
-            active.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
-    return final
+#: Checked members that wait for one shared flush: at most this many files or bytes.
+_BATCH_FILES = 256
+_BATCH_BYTES = 256 * 1024 * 1024
+
+
+class _Batch:
+    """Checked members on their way into the install: flushed together, then renamed in order.
+
+    A member is on disk before the rename, so a crash cannot leave an installed name pointing
+    at unwritten data (#2015). One flush serves many members (#2806). ``sync=False`` leaves
+    the flush to a caller that unpacks to a staging folder. Safe to share between workers.
+    """
+
+    def __init__(self, dest: Path, sync: bool) -> None:
+        self._dest = dest
+        self._sync = sync
+        self._lock = threading.Lock()  # the list
+        self._install_lock = threading.Lock()  # one flush at a time, renames in order
+        self._members: list[tuple[Path, Path, str]] = []
+        self._bytes = 0
+        self.installed = 0
+
+    def add(self, staged: Path, final: Path, relative: str, size: int) -> None:
+        with self._lock:
+            self._members.append((staged, final, relative))
+            self._bytes += size
+            full = (
+                not self._sync
+                or len(self._members) >= _BATCH_FILES
+                or self._bytes >= _BATCH_BYTES
+            )
+        if full:
+            self.install()
+
+    def add_empty(self, relative: str) -> None:
+        """Create an empty member through the same staging path as any other file."""
+        final, active = _staged_path(self._dest, relative)
+        _open_staging(active).close()
+        self.add(active, final, relative, 0)
+
+    def install(self) -> None:
+        with self._install_lock:
+            with self._lock:
+                members, self._members, self._bytes = self._members, [], 0
+            left = list(members)
+            try:
+                if self._sync:
+                    atomicfile.sync_files(self._dest, [staged for staged, _, _ in members])
+                for staged, final, relative in members:
+                    # Checked again: the member waited, and its folder may have changed.
+                    _safe_destination_path(self._dest, relative, directory=False)
+                    os.replace(staged, final)
+                    left.pop(0)
+                    self.installed += 1
+            finally:
+                for staged, _, _ in left:
+                    with contextlib.suppress(OSError):
+                        staged.unlink(missing_ok=True)
 
 
 def _open_staging(path: Path) -> BinaryIO:
@@ -1173,6 +1266,7 @@ def extract(
     progress: Callable[[int, int], None] | None = None,
     workers: int = 1,
     open_reader: Callable[[], BinaryIO] | None = None,
+    sync: bool = True,
 ) -> int:
     """Extract every member (or those for which ``only(path)`` is true) into ``dest``.
 
@@ -1185,10 +1279,13 @@ def extract(
     a new seekable file for the same archive), independent solid blocks are
     decoded in parallel, one reader per worker. Every reader opened here is
     closed before returning.
+
+    Members are on disk before they replace anything in ``dest``; ``sync=False`` skips that
+    for a staging folder, whose caller flushes before it moves the files on.
     """
     try:
         return _extract_archive(
-            fh, Path(dest), only, cancel, progress, workers, open_reader
+            fh, Path(dest), only, cancel, progress, workers, open_reader, sync
         )
     except Cancelled:
         raise

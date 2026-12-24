@@ -9,7 +9,7 @@ from nadare.core import artindex, indexfetch
 
 BASE = "https://index.example/"
 GOOD_URL = "https://cdn2.unrealengine.com/egs-genshinimpact-x-s1-2560x1440-abc.jpg"
-HOSTS = ("cdn2.unrealengine.com",)
+HOSTS = artindex.ALLOWED_HOSTS["direct-genshin"]
 GOOD = {
     "schema": 1,
     "games": {

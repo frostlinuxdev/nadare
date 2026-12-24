@@ -30,13 +30,15 @@ def test_the_state_pill_is_never_cut(qapp, state):
         card.set_state(state)
         card.show()
         qapp.processEvents()
-        if state == "installed":
-            assert not card.badge.isVisible()  # a ready game shows no pill
+        if state in ("installed", "not_installed"):
+            # A ready game needs no pill; a missing one has its own section and dimmed art.
+            assert not card.badge.isVisible()
+            assert card.art.dim is (state == "not_installed")
         else:
             assert card.badge.isVisible()
             text = card.badge.fontMetrics().horizontalAdvance(card.badge.text())
             assert card.badge.contentsRect().width() >= text
-        assert card.meta_label.toolTip() == backend_label("launcher-nikke")
+        assert backend_label("launcher-nikke") in card.toolTip()
     finally:
         card.deleteLater()
 

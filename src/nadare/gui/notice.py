@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 )
 
 from . import i18n
-from .dialog_layout import fit_dialog, make_scroll_body
+from .dialog_layout import fit_dialog, make_scroll_body, reflow
 
 #: Exact wording of the acknowledgement checkbox.
 NOTICE_ACK_TEXT = "I have read this notice and understand the risks"
@@ -40,8 +40,13 @@ class AccountNoticeDialog(QDialog):
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(14)
 
+        heading = QLabel(self.windowTitle())
+        heading.setObjectName("Title")
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
+
         self._scroll, _body, body_layout = make_scroll_body(spacing=12)
-        self.notice_label = QLabel(notice)
+        self.notice_label = QLabel(reflow(notice))
         self.notice_label.setObjectName("Hint")
         self.notice_label.setWordWrap(True)
         # The backend supplies this text: never interpret it as rich text.
@@ -60,6 +65,7 @@ class AccountNoticeDialog(QDialog):
         self.continue_button = buttons.addButton(
             "Continue", QDialogButtonBox.ButtonRole.AcceptRole
         )
+        self.continue_button.setObjectName("Primary")
         self.cancel_button = buttons.addButton("Cancel", QDialogButtonBox.ButtonRole.RejectRole)
         self.continue_button.setEnabled(False)
         buttons.accepted.connect(self.accept)
@@ -95,12 +101,12 @@ class HoldDialog(QDialog):
         layout.setSpacing(14)
 
         heading = QLabel(i18n.tr("Nadare has marked this game as dangerous to start"))
-        heading.setObjectName("Heading")
+        heading.setObjectName("Title")
         heading.setWordWrap(True)
         layout.addWidget(heading)
 
         self._scroll, _body, body_layout = make_scroll_body(spacing=12)
-        self.reason_label = QLabel(hold.reason)
+        self.reason_label = QLabel(reflow(hold.reason))
         self.reason_label.setObjectName("Hint")
         self.reason_label.setWordWrap(True)
         self.reason_label.setTextFormat(Qt.TextFormat.PlainText)

@@ -393,8 +393,8 @@ def signed_feed(monkeypatch, tmp_path):
     public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     fingerprint = hashlib.sha1(public).digest()
     pinned = releasesig.PinnedKey(fingerprint.hex().upper(), public)
-    verify = releasesig.verify_detached
-    monkeypatch.setattr(releasesig, "verify_detached", lambda p, s: verify(p, s, key=pinned))
+    verify = releasesig.verify_bytes
+    monkeypatch.setattr(releasesig, "verify_bytes", lambda p, s: verify(p, s, key=pinned))
     monkeypatch.setenv("NADARE_INDEX_BASE", "https://fixture.invalid/index/")
     state = {"doc": _doc(_indicator()), "signature": "good", "calls": [], "error": None}
 

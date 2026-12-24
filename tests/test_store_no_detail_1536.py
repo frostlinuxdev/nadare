@@ -135,8 +135,7 @@ def test_the_dialog_shows_tier_delivery_and_the_notice_with_its_link(qapp, monke
     try:
         assert dialog.tier_label.text() == "Experimental"
         assert dialog.tier_help_label.text() == "New in Nadare."
-        assert dialog.delivery_label.text().startswith("Direct download")
-        assert "without their launcher" in dialog.delivery_label.text()
+        assert dialog.delivery_label.text() == "Direct download"
         assert dialog.page_notice_label.text() == "Keep 60 GB free."
         assert not dialog.page_notice_label.isHidden()
         assert dialog.page_notice_link.text() == "Official site"
@@ -210,10 +209,10 @@ def test_a_card_click_in_the_window_opens_the_dialog_with_the_games_notice(
     window = _window(tmp_path)
     try:
         window.show_store()
-        window.store.grid.entry_activated.emit("direct-snowbreak")
+        window.store.grid.entry_activated.emit("direct-bpsr")
         assert len(dialogs.shown) == 1
         shown = dialogs.shown[0]
-        assert shown.page_notice_label.text() == core_backends.page_notice("direct-snowbreak")[0]
+        assert shown.page_notice_label.text() == core_backends.page_notice("direct-bpsr")[0]
         assert window.config.profiles == {}  # cancelled: nothing added
     finally:
         _close(window, qapp)
@@ -252,31 +251,6 @@ def test_install_has_the_focus_not_the_notice_link(qapp):
         assert dialog.focusWidget() is dialog.install_button
     finally:
         dialog.close()
-        dialog.deleteLater()
-
-
-def test_silver_palace_delivery_line_names_its_launcher(qapp, monkeypatch):
-    """Silver Palace downloads directly but starts through the publisher's launcher (#1979):
-    its install dialog must not say it installs without that launcher."""
-    monkeypatch.setenv("NADARE_SILVERPALACE", "1")
-    facts = facts_for("direct-silverpalace")
-    assert facts.delivery == "Direct download"
-    dialog = QuickInstallDialog("Silver Palace", notice="", describe=_describe, facts=facts)
-    try:
-        text = dialog.delivery_label.text()
-        assert text.startswith("Direct download")
-        assert "without their launcher" not in text
-        assert "launcher starts it" in text
-    finally:
-        dialog.deleteLater()
-
-
-def test_other_direct_games_keep_the_without_launcher_line(qapp):
-    dialog = QuickInstallDialog("Duet Night Abyss", notice="", describe=_describe,
-                                facts=facts_for("direct-dna"))
-    try:
-        assert "without their launcher" in dialog.delivery_label.text()
-    finally:
         dialog.deleteLater()
 
 

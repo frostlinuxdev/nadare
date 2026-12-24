@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import diskspace, execmount, inuse, pairedstorage, process, vcredist
 from .backends import BackendError
+from .config import Config
 
 
 @dataclass(frozen=True)
@@ -169,7 +170,7 @@ POLICIES = {
         cancellable=False,
         wait_for_paused=True,
         reprobe=True,
-        announce_success=True,  # "✓ Translated with CPDD. Press Launch in Nadare…" (rc3)
+        announce_success=True,  # "✓ Translated with CPDD. Press Play in Nadare…" (rc3)
     ),
     # Its headless undo (torikushiii's ``--cli restore``, #2054): the same lock.
     "restore_external_tool": OperationPolicy(
@@ -302,3 +303,17 @@ def preflight(operation: str, backend: object, *, name: str, adapter: str, on_re
             if forgotten and on_retry is not None:
                 on_retry()
         yield
+        if operation in _MAKES_WHOLE:
+            _end_cut_off_uninstall(backend, name)
+
+
+#: Operations after which the game is whole again.
+_MAKES_WHOLE = frozenset({"install", "update", "repair"})
+
+
+def _end_cut_off_uninstall(backend: object, name: str) -> None:
+    from . import removal
+
+    config = getattr(getattr(backend, "ctx", None), "config", None)
+    if isinstance(config, Config):  # a test double may have none
+        removal.end_pending(config, name)

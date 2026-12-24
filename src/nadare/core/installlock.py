@@ -31,7 +31,7 @@ def hold(
     ``busy`` (default ``error``) is raised instead when another sync holds the lock.
     """
     resolved = Path(install_dir).expanduser().resolve()
-    key = hashlib.sha256(str(resolved).encode()).hexdigest()[:16]
+    key = hashlib.sha256(os.fsencode(resolved)).hexdigest()[:16]
     lock_path = paths.state_dir() / "locks" / f"directdl-{key}.lock"
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)

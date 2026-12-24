@@ -17,7 +17,6 @@ from nadare.core import events
 from nadare.core import logging as logging_mod
 from nadare.core import secrets as core_secrets
 from nadare.core.config import OPTIONAL_TOP_KEYS, TOP_DEFAULTS, Config
-from nadare.core.journal import JournalError, Transaction
 from nadare.core.secrets import SecretStore
 
 
@@ -118,42 +117,6 @@ def test_save_works_when_flock_is_unsupported(
 # ---------------------------------------------------------------------------
 # #85: journal containment must also cover a symlinked intermediate directory
 # ---------------------------------------------------------------------------
-def test_journal_refuses_a_path_behind_a_symlinked_directory(tmp_path: Path) -> None:
-    root = tmp_path / "game"
-    root.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    victim = outside / "file"
-    victim.write_bytes(b"untouched")
-    (root / "sub").symlink_to(outside, target_is_directory=True)
-
-    journal = root / ".nadare-update-transaction"
-    journal.mkdir()
-    (journal / "journal.json").write_text(
-        json.dumps(
-            {
-                "phase": "applying",
-                "operations": [
-                    {
-                        "path": "sub/file",
-                        "backup": None,
-                        "backup_sha256": None,
-                        "directory": False,
-                        "temporary": ".nadare-new-1",
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(JournalError):
-        Transaction.load(root)
-    with pytest.raises(JournalError):
-        Transaction.recover(root)
-    assert victim.read_bytes() == b"untouched"
-
-
 # ---------------------------------------------------------------------------
 # #242: quoted multi-word secrets must be redacted whole
 # ---------------------------------------------------------------------------

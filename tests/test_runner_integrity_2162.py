@@ -340,7 +340,7 @@ def test_gui_startup_wine_crash_requests_full_check(root, archive):
         page.append_event(
             Event("log", "PE\t0000000140000000-000000014000e000\tDeferred        win32u.dll")
         )
-        page._last_step_at = time.time() - 3
+        page._last_step_at = time.monotonic() - 3
         page.finish("launch", 5)
     finally:
         page.deleteLater()

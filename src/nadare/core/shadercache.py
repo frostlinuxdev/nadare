@@ -11,6 +11,7 @@ Sizes are logical bytes, or
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -121,6 +122,37 @@ def _ensure_owned_dir(folder: Path) -> None:
             fd = nxt
     finally:
         os.close(fd)
+
+
+def sandbox_folders(cache: Path, env: Mapping[str, str]) -> tuple[Path, list[Path]]:
+    """The shader folder every game shares, and this launch's own folders inside it.
+
+    ``cache`` is the folder the Sandbox binds. The Sandbox shows the first read-only and the
+    others writable: a game outside the Sandbox loads its own shaders from here, so another
+    game must not be able to write or swap them (#2722). Earlier versions let a game replace
+    the shared folder; anything there that is not a folder is removed (a link, never what it
+    points to). Raises ``OSError`` when there is no usable folder.
+    """
+    real = cache.resolve()
+    shared = real / "shader-cache"
+    with contextlib.suppress(FileNotFoundError):
+        if not stat.S_ISDIR(shared.lstat().st_mode):
+            shared.unlink()
+    shared.mkdir(exist_ok=True)
+    own: list[Path] = []
+    for key in ("MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH", "__GL_SHADER_DISK_CACHE_PATH"):
+        value = Path(os.path.abspath(env[key])) if env.get(key) else None
+        for root in (cache, real):
+            if value is None or not value.is_relative_to(root / "shader-cache"):
+                continue
+            folder = shared / value.relative_to(root / "shader-cache")
+            if folder == shared or folder in own or not _no_link_below(folder, shared):
+                break
+            with contextlib.suppress(OSError):
+                folder.mkdir(parents=True, exist_ok=True)
+                own.append(folder)
+            break
+    return shared, own
 
 
 def prepare(

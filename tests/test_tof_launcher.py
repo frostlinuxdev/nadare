@@ -408,15 +408,6 @@ def test_tof_launcher_failure_is_a_backend_error(tmp_path, monkeypatch):
 
 def test_tof_uses_xwayland_for_the_launcher_and_names_the_launcher_work():
     assert direct.TofBackend.default_display == "x11"
-    summary = direct.TofBackend.page_summary
     notice = direct.TofBackend.page_notice
-    assert "launcher" in summary
-    assert "/autoplay" in notice[0] and "7-Zip" in notice[0]
-    assert (
-        "On the very first start the launcher updates itself once (a minute or two)."
-        in notice[0]
-    )
-    # Plain user text: no internal executable names.
-    assert ".exe" not in notice[0]
     # The game page needs ``(text, url[, label])``; a bare text tuple crashes its renderer.
     assert len(notice) in (2, 3) and notice[1].startswith("https://")

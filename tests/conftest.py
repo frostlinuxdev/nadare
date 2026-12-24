@@ -21,6 +21,10 @@ import pytest
 # Force, not setdefault: a desktop session exports QT_QPA_PLATFORM and the GUI
 # tests would otherwise open real windows (and behave differently).
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+# For the whole process, not only per test: a background thread can outlive its test, and it
+# asked the desktop's real keyring once the test's own setting was gone.
+os.environ["NADARE_NO_KEYRING"] = "1"
+os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/nadare-tests"
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SRC = _REPO_ROOT / "src"
@@ -806,6 +810,44 @@ def _one_qapplication():
     yield app
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _app_restyles_without_gc():
+    """A test that sets the app's style sheet or font itself gets the same guard as the app.
+
+    Python's collector starting inside such a call freed an earlier test's page and crashed the
+    worker (#1024, see ``theme.gc_paused``). ``_app_method`` is Qt's own method.
+    """
+    try:
+        from PyQt6.QtWidgets import QApplication
+
+        from nadare.gui.theme import gc_paused
+    except Exception:  # noqa: BLE001 - PyQt6 may be missing
+        yield
+        return
+
+    # The raw entries of the class: read as attributes they lose the way they bind to an app.
+    real = {name: vars(QApplication)[name] for name in ("setStyleSheet", "setFont")}
+    call_sheet, call_font = QApplication.setStyleSheet, QApplication.setFont
+
+    def set_sheet(app, sheet):
+        # Never back to no sheet at all: Qt then drops its style-sheet style, and once a sheet
+        # is set again it can keep a deleted dropdown's list and crash the restyle after that.
+        # Tests put back the empty sheet they found; this one styles nothing either.
+        with gc_paused():
+            call_sheet(app, sheet or "/* no style */")
+
+    def set_font(*args):
+        with gc_paused():
+            call_font(*args)
+
+    set_sheet._app_method = real["setStyleSheet"]
+    QApplication.setStyleSheet = set_sheet
+    QApplication.setFont = staticmethod(set_font)
+    yield
+    for name, method in real.items():
+        setattr(QApplication, name, method)
+
+
 @pytest.fixture
 def restyle_safe():
     """For tests that restyle the whole app: end earlier tests' windows first (#1024).
@@ -858,8 +900,11 @@ def _no_leaked_detached_workers():
     except ImportError:
         return
     for worker in list(workers._detached):
-        if isinstance(worker, QThread) and worker.isRunning():
-            continue  # never drop a running thread
+        try:
+            if isinstance(worker, QThread) and worker.isRunning():
+                continue  # never drop a running thread
+        except RuntimeError:
+            pass  # it ended and Qt already deleted it, as wait_detached allows for
         workers._detached.discard(worker)
 
 

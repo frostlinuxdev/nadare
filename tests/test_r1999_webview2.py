@@ -118,3 +118,35 @@ def test_haoplay_keeps_the_default_windows_version(tmp_path, monkeypatch):
     backend._ensure_sign_in_runtime()
 
     assert calls == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_an_update_leaves_webview2_ready_for_the_next_start(tmp_path, monkeypatch, fails):
+    """#2825: set up while the update is on screen; a failure never fails the done update."""
+    backend = _backend(tmp_path)
+    (backend.prefix() / "drive_c").mkdir(parents=True)
+    target = backend.install_dir() / backend.direct_exe
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"MZ")
+    calls = []
+
+    def setup(self):
+        calls.append("webview2")
+        if fails:
+            raise BackendError("no network")
+
+    monkeypatch.setattr(backend, "_ensure_default_runner", lambda strict: calls.append("runner"))
+    monkeypatch.setattr(direct_r1999.R1999Backend, "_ensure_webview2", setup)
+    monkeypatch.setattr(backend, "_sync_direct", lambda: calls.append("sync"))
+
+    backend.update()
+
+    assert calls == ["sync", "runner", "webview2"]
+
+
+def test_an_update_without_a_prefix_leaves_it_to_the_first_start(tmp_path, monkeypatch):
+    backend = _backend(tmp_path)
+    monkeypatch.setattr(
+        direct_r1999.R1999Backend, "_ensure_webview2", lambda self: pytest.fail("no prefix yet")
+    )
+    backend._prepare_next_start()

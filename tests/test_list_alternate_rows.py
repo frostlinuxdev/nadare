@@ -22,6 +22,9 @@ from PyQt6.QtWidgets import QApplication, QListWidget  # noqa: E402
 
 from nadare.gui import theme  # noqa: E402
 
+# These tests restyle the whole app: end earlier tests' windows first (#1024).
+pytestmark = pytest.mark.usefixtures("restyle_safe")
+
 
 @pytest.fixture(scope="module")
 def qapp():

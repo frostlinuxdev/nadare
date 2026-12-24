@@ -108,7 +108,7 @@ class StreamingMixin:
         if note:
             raise BackendError(
                 f"Chaos Zero Nightmare is closed for {note}, so STOVE would not start it. "
-                "Press Launch again after it ends; no new login is needed.",
+                "Press Play again after it ends; no new login is needed.",
                 code,
             )
 

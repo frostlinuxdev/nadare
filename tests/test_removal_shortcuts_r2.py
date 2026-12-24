@@ -48,9 +48,9 @@ def test_a_tree_nested_inside_another_profiles_tree_is_refused(cfg_env):
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
-        ("100%$HOME game", 'Exec=/opt/nadare launch -p "100%%\\$HOME game"'),
+        ("100%$HOME game", 'Exec=/opt/nadare launch -p "100%%\\\\$HOME game"'),
         ("a%b", "Exec=/opt/nadare launch -p a%%b"),
-        ("x`id`y", 'Exec=/opt/nadare launch -p "x\\`id\\`y"'),
+        ("x`id`y", 'Exec=/opt/nadare launch -p "x\\\\`id\\\\`y"'),
         # Four backslashes in the file: desktop-file-validate rejects two (#1322 SH-5).
         ("back\\slash", 'Exec=/opt/nadare launch -p "back\\\\\\\\slash"'),
     ],

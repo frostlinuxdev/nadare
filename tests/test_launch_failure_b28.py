@@ -36,6 +36,7 @@ def test_failed_launch_history_write_error_does_not_escape_gui_handler(
     window = SimpleNamespace(
         config=cfg,
         _snapshot=lambda name: snapshot,
+        _library_stale=False,
         _refresh_library_cards=lambda: refreshed.append(dict(cfg.profiles["wuwa"])),
         _finish_launch_sheet=lambda name: finished.append(name),
         _mark_status_error=lambda name, message: errors.append(message),

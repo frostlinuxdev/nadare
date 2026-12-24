@@ -6,7 +6,6 @@ from pathlib import Path
 
 from ..core import nte_launcher
 from ..core.backends import BackendError
-from ..core.diskspace import human_size
 from ..core.sources import tof
 from .direct import GB, DirectBackend, game_subdir, publish_game_exports
 from .direct_patches import ObjectPatchMixin
@@ -36,18 +35,8 @@ class TofBackend(PublisherLauncherGuard, ObjectPatchMixin, DirectBackend):
     #: The launcher has an embedded browser for login and news; as with NTE, XWayland is the
     #: safe default. ``display: wayland`` still wins.
     default_display = "x11"
-    page_summary = (
-        "Perfect World's launcher starts with the game as a small bar and starts it by "
-        "itself; that is expected."
-    )
     page_notice = (
-        "Installs straight from Perfect World's servers "
-        f"({human_size(TOF_INSTALLED_BYTES)} installed; allow about "
-        f"{human_size(TOF_DOWNLOAD_BYTES)} of downloads). The game's sign-in only works while "
-        "Perfect World's launcher is running, so Nadare also fetches the launcher files "
-        "(7-Zip needed) and starts it "
-        "with /autoplay: the launcher collapses to a small bar and starts the game by itself. "
-        "On the very first start the launcher updates itself once (a minute or two).",
+        "",
         "https://www.toweroffantasy-global.com/",
         "Official site",
     )

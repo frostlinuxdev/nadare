@@ -484,18 +484,3 @@ def test_a_sync_without_a_prefix_creates_none(tmp_path):
     b.install_dir().mkdir(parents=True)
     b._write_binding()
     assert not (tmp_path / "none").exists()
-
-
-def test_the_page_says_play_skips_the_launcher_and_that_it_can_be_turned_off(backend):
-    text = " ".join(str(part) for part in type(backend).page_notice)
-    assert "without the publisher's launcher" in text and "setting" in text
-
-
-def test_the_page_notice_stays_short(backend):
-    # The notice is shown in the install dialog and on the game page, above the buttons:
-    # it says what matters to a player (size, the direct start, anti-cheat) and
-    # leaves the rest to the docs (#1979).
-    text = str(type(backend).page_notice[0])
-    assert len(text) <= 240, len(text)
-    assert text.count(". ") <= 2
-    assert "GiB" in text and "launcher" in text and "anti-cheat" in text

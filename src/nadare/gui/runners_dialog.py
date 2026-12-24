@@ -26,11 +26,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core import runners, runneruse
+from ..core import gamerunner, runners, runneruse
+from ..core.catalogspecs import CATALOG
 from ..core.events import Cancel, Cancelled
 from . import i18n
 
 COLUMNS = ("Runner", "Status", "Size", "Used by", "")
+#: Left and right padding of a table cell in the theme.
+CELL_PADDING = 8
 
 #: Shown before the first download, when there is no runner to list yet.
 EMPTY_RUNNERS_TEXT = (
@@ -54,7 +57,12 @@ _STATUS = {
 
 
 def status_text(path: Path) -> str:
-    return _STATUS[runners.standing(path)]
+    standing = runners.standing(path)
+    kinds = gamerunner.tested_kinds(path) if standing in ("older", "untested") else []
+    if kinds:  # a build the signed file names for one game (#2609)
+        titles = [game.title for game in CATALOG if game.kind in kinds]
+        return f"tested for {titles[0]}" if len(titles) == 1 else f"tested for {len(kinds)} games"
+    return _STATUS[standing]
 
 
 class _Worker(QObject):
@@ -74,23 +82,32 @@ class RunnerDownload(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(i18n.tr("Download runner"))
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(460)
         self._cancel = None
         self.family = QComboBox()
+        self.family.setAccessibleName(i18n.tr("Runner family"))
         self.family.addItem(i18n.tr("DW-Proton"), "dwproton")
         self.family.addItem(i18n.tr("GE-Proton"), "ge")
         self.latest = QCheckBox(i18n.tr("Get the newest release instead (untested)"))
         self.progress = QProgressBar()
+        self.progress.hide()  # an empty bar before the download starts says nothing
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         self.download = QPushButton(i18n.tr("Download"))
         cancel = QPushButton(i18n.tr("Cancel"))
+        self.download.setObjectName("Primary")
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(i18n.tr("Download a tested release")))
+        layout.setContentsMargins(22, 20, 22, 20)
+        layout.setSpacing(14)
+        heading = QLabel(i18n.tr("Download a tested release"))
+        heading.setObjectName("Title")
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
         for widget in (self.family, self.latest, self.progress, self.status):
             layout.addWidget(widget)
         buttons = QHBoxLayout()
+        buttons.addStretch(1)
         buttons.addWidget(cancel)
         buttons.addWidget(self.download)
         layout.addLayout(buttons)
@@ -112,6 +129,7 @@ class RunnerDownload(QDialog):
             widget.setEnabled(False)
         self.status.setText(i18n.tr("Downloading…"))
         self.progress.setRange(0, 0)
+        self.progress.show()
         threading.Thread(
             target=self._install, args=(self.family.currentData(), self.latest.isChecked()),
             daemon=True,
@@ -143,6 +161,7 @@ class RunnerDownload(QDialog):
             return
         self.progress.setRange(0, 100)
         self.progress.reset()
+        self.progress.hide()
         self.status.setText(error)
         for widget in (self.family, self.latest, self.download):
             widget.setEnabled(True)
@@ -158,7 +177,7 @@ class ManageRunnersDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Manage runners")
-        self.setMinimumWidth(640)
+        self.setMinimumWidth(700)
         self._profiles = profiles
         # No parent: the measuring and deleting threads emit on it, and as a child it died with
         # the dialog under a running emit (segfault in _measure, CI 2026-11-26). Each thread's
@@ -201,8 +220,9 @@ class ManageRunnersDialog(QDialog):
         header = self.table.horizontalHeader()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column in (1, 2, 3, 4):
+        for column in (1, 2, 3):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)  # set in _fit_buttons
         layout.addWidget(self.table, 1)
 
         self.empty_label = QLabel(EMPTY_RUNNERS_TEXT)
@@ -277,6 +297,7 @@ class ManageRunnersDialog(QDialog):
             button.clicked.connect(lambda _checked=False, p=path: self._confirm_delete(p))
             self.table.setCellWidget(row, 4, button)
             self._buttons[key] = button
+        self._fit_buttons()
         self.cleanup_button.setEnabled(False)
         self.cleanup_button.setText("Checking runners…")
         self.empty_label.setVisible(not installed)
@@ -287,6 +308,15 @@ class ManageRunnersDialog(QDialog):
         threading.Thread(
             target=self._measure_usage, args=(generation, profiles), daemon=True
         ).start()
+
+    def _fit_buttons(self) -> None:
+        """Room for the widest button and the padding the theme puts around each cell, which
+        the table leaves out when it sizes the column to its contents."""
+        widths = []
+        for button in self._buttons.values():
+            button.ensurePolished()
+            widths.append(max(button.minimumWidth(), button.sizeHint().width()))
+        self.table.setColumnWidth(4, max(widths, default=0) + 2 * CELL_PADDING + 1)
 
     def _measure_usage(self, generation: int, profiles: Mapping[str, Mapping[str, Any]]) -> None:
         usage = runners.runner_usage(profiles)

@@ -11,13 +11,13 @@ import html
 from typing import Any
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QCheckBox
 
 from ...core import externalpatch, gamefacts, graphicsapi, patchspecs
 from ...core.backends import Option
 from ...core.config import as_bool, profile_value
 from ...core.gamefacts import SandboxFacts
 from .. import i18n
+from ..controls import ToggleSwitch
 from .shared import (
     _EXTERNAL_LOCK_TIP,
     _LANGUAGE_TIP,
@@ -41,9 +41,8 @@ class SwitchesMixin:
     """Mixin for :class:`GameView`; see the module text."""
 
     def set_account_controls(self, supported: bool) -> None:
-        """Show account controls only for backends that log in."""
-        self.login.setVisible(supported)
-        self.logout.setVisible(supported)
+        """Offer Log in and Log out only for backends that log in."""
+        self._account_supported = bool(supported)
         self._refresh_actions()
 
     def set_remember(self, supported: bool, checked: bool) -> None:
@@ -107,7 +106,9 @@ class SwitchesMixin:
         self.sandbox.setToolTip(facts.tooltip(_SANDBOX_TIP))
         pill = facts.pill()
         self.sandbox_pill.setText(pill or "SANDBOX")
-        self.sandbox_pill.setVisible(bool(pill))
+        # The switch below already says on or off: the line is for what it cannot show, a
+        # running game whose Sandbox differs from the switch.
+        self.sandbox_pill.setVisible(bool(pill) and (pill != "SANDBOX" or not facts.chosen))
 
     def _apply_sandbox_lock(self) -> None:
         self._apply_sandbox()
@@ -124,7 +125,7 @@ class SwitchesMixin:
         for option in options:
             key = option.key
             if key not in self.page_switches:
-                box = QCheckBox()
+                box = ToggleSwitch()
                 box.clicked.connect(
                     lambda checked, key=key: self.page_option_toggled.emit(key, checked)
                 )
@@ -135,6 +136,9 @@ class SwitchesMixin:
             box.setToolTip(i18n.tr(option.help))  # i18n: dynamic
             value = profile_value(profile, key)
             box.setChecked(bool(as_bool(value, default=bool(option.default))))
+        for box in (self.graphics_box, self.language_box):  # the choices stay last
+            self.switch_row.removeWidget(box)
+            self.switch_row.addWidget(box)
         self._apply_launch_options_lock()
 
     # ---- the Graphics API choice (#2219) ------------------------------------------------
@@ -155,6 +159,7 @@ class SwitchesMixin:
         shown = bool(choices)
         combo.setVisible(shown)
         self.graphics_label.setVisible(shown)
+        self.graphics_box.setVisible(shown)
         self._apply_launch_options_lock()
 
     def _apply_launch_options_lock(self) -> None:
@@ -447,6 +452,7 @@ class SwitchesMixin:
             tip = i18n.tr("Wait for the current task to finish.")
         for widget in (self.language_label, self.language_combo, self.external_btn):
             widget.setVisible(shown)
+        self.language_box.setVisible(shown)
         self.language_combo.setEnabled(shown and idle)
         self.external_btn.setText(text)
         self.external_btn.setToolTip(tip)
@@ -489,10 +495,10 @@ def _external_line(tool, state: str) -> str:
     if state == "applied":
         if tool.headless:
             return i18n.tr(
-                "✓ English from {tool} is in the game. Press Launch as usual.", tool=tool.short
+                "✓ English from {tool} is in the game. Press Play as usual.", tool=tool.short
             )
         return i18n.tr(
-            "✓ Translated with {tool}. Press Launch as usual: {tool} does not need to be open. "
+            "✓ Translated with {tool}. Press Play as usual: {tool} does not need to be open. "
             "Open it again after a game update or to change the language.",
             tool=tool.short,
         )

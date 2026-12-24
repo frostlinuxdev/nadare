@@ -26,13 +26,14 @@ from . import (
     __version__,
     external_cli,
     launchnotice,
+    launchprogress,
     login_paste,
     logs_cli,
     notices_cli,
     qtbridge,
     remove_cli,
 )
-from .core import channel, fdlimit, i18n, paths, tls, vkprobe
+from .core import channel, fdlimit, i18n, inhibit, paths, tls, vkprobe
 from .core import logging as nadare_logging
 from .core.backends import BackendError, BackendNotInstalled, BackendUnsupported
 from .core.backends import create as create_backend
@@ -654,8 +655,9 @@ def _run_backend_command(
         return 2
     if operation_policy.policy_for(command).cli_notice and backend.requires_notice_ack():
         if getattr(args, "accept_account_notice", False):
-            config.profile(name)["accept_account_notice"] = True
-            config.save()
+            with config.locked():
+                config.profile(name)["accept_account_notice"] = True
+                config.save()
         else:
             launchnotice.notice_not_accepted(command, config, name, backend.account_notice)
             return 2
@@ -687,7 +689,7 @@ def _run_backend_command(
         profiles = getattr(config, "profiles", None)
         profile = profiles.get(name, {}) if isinstance(profiles, dict) else {}
         leftovers = pending.removal_leftovers(profile)
-        if leftovers and facts.state == "not_installed":  # a reinstall keeps the old record
+        if leftovers and pending.shows_unfinished_removal(status):
             # r3b01 F1: a crash mid-Uninstall otherwise looks like a game never installed.
             print("  uninstall did not finish; still on disk: " + ", ".join(leftovers))
             record = profile.get(pending.REMOVAL)
@@ -735,7 +737,7 @@ def _run_backend_command(
             backend.install()
         return 0
     if command == "update":
-        external_cli.update(backend, args)
+        external_cli.update(backend, args, name)
         return 0
     if command == "predownload":
         if callable(getattr(backend, "predownload", None)):
@@ -946,17 +948,6 @@ def _run_shortcut(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
-def _check_install_space(backend: Any) -> None:
-    """Refuse a fresh install the disk cannot hold, as the GUI does (#339 F-10).
-
-    What is already in the folder (a resumed install) counts as written. A backend without a
-    size or a folder installs as before.
-    """
-    from .core import diskspace
-
-    diskspace.install_space(backend)
-
-
 def _run_uninstall_all(args: argparse.Namespace, config: Config) -> int:
     from .core import uninstall_all
 
@@ -1000,10 +991,19 @@ def _run_uninstall_all(args: argparse.Namespace, config: Config) -> int:
 
 
 def _launch_backend(backend, name: str, *, args=None, config=None, cancel=None) -> int:
-    """``nadare launch``: pre-Play checks, the game, a sharp window icon (#1451, #2578)."""
-    from .core import launchgate, windowicon
+    """``nadare launch``: the game, and what a slow start from a shortcut is doing (#2825)."""
+    with launchprogress.for_game(backend, name, config):
+        return _checked_launch(backend, name, args=args, config=config, cancel=cancel)
+
+
+def _checked_launch(backend, name: str, *, args=None, config=None, cancel=None) -> int:
+    """Pre-Play checks, the game, a sharp window icon (#1451, #2578)."""
+    from .core import launchgate, runnerindex, windowicon
 
     launchnotice.check_direct_update(backend, name)
+    check = runnerindex.start_check(getattr(config, "data", None))
+    if check is not None and not check.done.wait(runnerindex.PLAY_WAIT):
+        log.info("%s: the runner check takes too long; launching with the saved one", name)
     try:
         with windowicon.for_launch(backend, name, config, cancel or Cancel()):
             return launchgate.play(backend, ignore_hold=getattr(args, "ignore_hold", False))
@@ -1107,7 +1107,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "report":
         from .core import atomicfile
-        from .core.report import build_report, print_to_stdout
+        from .core.report import build_report, print_to_stdout, shared_game
 
         report = build_report(
             config.data,
@@ -1119,7 +1119,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             print_to_stdout(report)
             return 0
         target = args.output or Path.cwd() / (
-            f"nadare-report-{args.profile or config.active or 'system'}-"
+            f"nadare-report-{shared_game(args.profile or config.active or 'system')}-"
             f"{date.today().isoformat()}.txt"
         )
         try:
@@ -1247,7 +1247,8 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         name = _resolve_profile(args, config)
         with _operation_lock(args.command, name, getattr(args, "action", None)):
             with _cli_run_log(name, args.command, printer) as (emit, rl):
-                code = _run_backend_command(args, config, name, cancel, emit)
+                with inhibit.while_downloading(args.command, config, name):
+                    code = _run_backend_command(args, config, name, cancel, emit)
                 _finish_cli_run_log(rl, code)
     except Cancelled:
         print(f"\n[{i18n.translate('cancelled')}]", file=sys.stderr)

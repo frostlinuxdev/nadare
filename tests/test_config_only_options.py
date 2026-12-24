@@ -43,7 +43,7 @@ def test_the_hidden_keys_are_exactly_the_agreed_list():
 
 @pytest.mark.parametrize("key", sorted(EXPECTED))
 def test_a_listed_key_is_config_only_on_every_backend(key):
-    assert config_only("direct-bd2", key) and config_only("script", key)
+    assert config_only("direct-bd2", key) and config_only("wine", key)
 
 
 @pytest.mark.parametrize(
@@ -55,8 +55,7 @@ def test_the_options_users_need_stay_visible(key):
     assert not config_only("direct-bd2", key)
 
 
-def test_process_match_is_shown_for_script_games_only():
-    assert not config_only("script", "process_match")
+def test_process_match_is_config_only_everywhere():
     assert config_only("wine", "process_match")
     assert config_only("steam", "process_match")
     assert config_only("direct-bd2", "process_match")
@@ -112,8 +111,7 @@ def test_saving_keeps_hidden_settings_already_in_the_profile(tmp_path, qapp):
         qapp.processEvents()
 
 
-def test_the_game_executable_is_config_only_except_for_wine_and_script_games():
+def test_the_game_executable_is_config_only_except_for_wine_games():
     for kind in ("direct-bd2", "arknights-yostar", "launcher-nikke", "stellasora-yostar"):
         assert config_only(kind, "exe_name")
-    for kind in ("wine", "script"):
-        assert not config_only(kind, "exe_name")
+    assert not config_only("wine", "exe_name")

@@ -120,8 +120,8 @@ def _fetch_installer(
     """Download the installer into ``cache`` once and verify its hash.
 
     The fixed ``cache.part`` name is the downloader's own staging file, so a failed
-    attempt cannot leave a second ``.part.part`` file behind. A cancel keeps it: the
-    next Play resumes from those bytes.
+    attempt cannot leave a second ``.part.part`` file behind. A cancel or a lost
+    connection keeps it: the next Play resumes from those bytes.
     """
     # The installer is extracted and its files are then run, so refuse a build with no usable
     # pin before asking the publisher for anything.
@@ -158,7 +158,11 @@ def _fetch_installer(
     except StrinovaLauncherError:
         _discard(cache, part)
         raise
-    except (OSError, _dl.DownloadError) as exc:
+    except _dl.DownloadError as exc:
+        # The downloader already dropped bytes that failed its check; the rest is a good start.
+        _discard(cache)
+        raise StrinovaLauncherError(f"cannot download the Strinova launcher: {exc}") from exc
+    except OSError as exc:
         _discard(cache, part)
         raise StrinovaLauncherError(f"cannot download the Strinova launcher: {exc}") from exc
     except BaseException:

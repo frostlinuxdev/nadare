@@ -30,9 +30,9 @@ def _count_reads(monkeypatch) -> list[Path]:
     reads: list[Path] = []
     real = dd._crc32_file
 
-    def counting(path: Path) -> str:
+    def counting(path: Path, cancel=None) -> str:
         reads.append(Path(path))
-        return real(path)
+        return real(path, cancel)
 
     monkeypatch.setattr(dd, "_crc32_file", counting)
     return reads

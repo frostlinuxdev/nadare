@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Known-answer tests for the dependency-free AES-128-CBC decryptor."""
+"""Known-answer tests for the AES-128-CBC decryptor."""
 
 from __future__ import annotations
+
+import hashlib
+import time
 
 import pytest
 
@@ -53,3 +56,11 @@ def test_pkcs7_unpad():
     for bad in (b"", b"abc", b"x" * 15 + b"\x00", b"x" * 15 + b"\x11", b"x" * 14 + b"\x01\x02"):
         with pytest.raises(ValueError):
             pkcs7_unpad(bad)
+
+
+def test_a_large_manifest_is_decrypted_quickly():
+    data = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(256)) * 512  # 4 MiB
+    before = time.process_time()
+    plain = aes128_cbc_decrypt(b"k" * 16, b"i" * 16, data)
+    assert len(plain) == len(data)
+    assert time.process_time() - before < 2, "about 15 s in plain Python (#2806)"

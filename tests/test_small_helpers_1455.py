@@ -37,7 +37,6 @@ SHA = {
     "core.nativedll": "_sha256_file",
     "core.umuplatform": "_sha256",
     "core.silverpalace_direct": "_sha256",
-    "core.journal": "_sha256_file",
     "core.nte_launcher": "_sha256",
     "core.strinova_launcher": "_sha256",
     "core.vcredist": "_sha256_file",

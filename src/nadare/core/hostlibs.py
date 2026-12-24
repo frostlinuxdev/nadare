@@ -133,26 +133,10 @@ def missing_32bit(run=subprocess.run) -> list[str] | None:  # noqa: ANN001
 
     if sandbox.in_flatpak():
         return []
-    for candidate in ("/usr/sbin/ldconfig", "/sbin/ldconfig", "/usr/bin/ldconfig", "ldconfig"):
-        try:
-            result = run(
-                [candidate, "-p"],
-                env=process.child_environ(),
-                capture_output=True,
-                text=True,
-                errors="replace",
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            continue
-        text = getattr(result, "stdout", "") or ""
-        if not text.strip():
-            continue
-        sonames_32bit, sonames_64bit = parse_ldconfig(text)
-        if not sonames_32bit and not sonames_64bit:
-            continue
-        return [name for name in REQUIRED_32BIT if name not in sonames_32bit]
-    return None
+    sonames = _ldconfig_sonames(run)
+    if sonames is None:
+        return None
+    return [name for name in REQUIRED_32BIT if name not in sonames[0]]
 
 
 #: 64-bit GL/EGL sonames a directly-run Proton needs from the host (#132).

@@ -119,7 +119,7 @@ def test_nothing_else_of_the_home_is_exposed(layout):
         str(layout["prefix"].resolve()),
         str(layout["game"].resolve()),
         str(layout["runner"].resolve()),
-        str(cache.resolve()),
+        *(str(cache.resolve() / name) for name in ("fontconfig", "nvidia", "protonfixes")),
     }
     assert exposed <= allowed, exposed - allowed
 
@@ -128,7 +128,7 @@ def test_the_game_gets_its_own_cache_folder(layout):
     argv, env = _wrap(layout)
     cache = Path(layout["env"]["XDG_CACHE_HOME"]) / "nadare" / "sandbox-cache"
     assert cache.is_dir()
-    assert f"--sandbox-expose-path={cache.resolve()}" in _spawn_args(argv)
+    assert f"--sandbox-expose-path={cache.resolve() / 'protonfixes'}" in _spawn_args(argv)
     env_file = next(layout["envdir"].iterdir())
     entries = dict(c.split("=", 1) for c in env_file.read_text().split("\0") if c)
     assert entries["XDG_CACHE_HOME"] == str(cache)
@@ -144,12 +144,12 @@ def test_owned_shader_paths_reach_the_flatpak_child(layout, monkeypatch):
     entries = dict(c.split("=", 1) for c in env_file.read_text().split("\0") if c)
     cache = Path(entries["XDG_CACHE_HOME"])
     assert entries["MESA_SHADER_CACHE_MAX_SIZE"] == "2G"
-    assert f"--sandbox-expose-path={cache.resolve()}" in _spawn_args(argv)
     for key in ("MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH", "__GL_SHADER_DISK_CACHE_PATH"):
         folder = Path(entries[key])
         assert entries[key] == layout["env"][key]
         assert folder.is_absolute() and folder.is_dir() and folder.is_relative_to(cache)
         assert folder.parent == cache / "shader-cache/games/My Game"
+        assert f"--sandbox-expose-path={folder.resolve()}" in _spawn_args(argv)
 
 
 def test_a_missing_folder_is_skipped_not_fatal(layout):
