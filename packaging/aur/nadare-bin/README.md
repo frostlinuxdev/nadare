@@ -4,7 +4,28 @@ The recipe lives in Nadare's GitHub repository. It downloads the release AppImag
 checks its SHA-256 digest and unpacks it under `/opt/nadare`. The package installs a
 desktop entry and `/usr/bin/nadare`. You can use it without FUSE.
 
-## Install
+## With paru (updates with your system)
+
+[paru](https://github.com/Morganamilo/paru) can build the recipe straight from this
+repository. Add this to `~/.config/paru/paru.conf` once:
+
+```ini
+[nadare]
+Url = https://github.com/frostlinuxdev/nadare
+Path = packaging/aur
+```
+
+Then install it:
+
+```sh
+paru -Sy nadare-bin
+```
+
+A normal `paru -Syu` updates Nadare from then on. Close Nadare first. The recipe is
+updated shortly after each release, so a new version can appear in Nadare's notice
+a little earlier than in paru.
+
+## With makepkg
 
 1. Install the Arch build tools with `sudo pacman -S --needed base-devel`.
 2. Download the [repository ZIP](https://github.com/frostlinuxdev/nadare/archive/refs/heads/main.zip)
@@ -19,13 +40,13 @@ desktop entry and `/usr/bin/nadare`. You can use it without FUSE.
 
 4. Start Nadare from the applications menu or run `nadare`.
 
-## Update
+### Update
 
 When Nadare reports a new release, choose **Open PKGBUILD**. Download a fresh copy
 of the folder as above, or update your checkout. Check that `pkgver` matches the
 version in the notice and review the changes. Close Nadare and run `makepkg -si`
 again in the updated folder.
 
-This package has no AUR entry. Nadare shows the notice, and pacman installs the
-package you build. Running `pacman -Syu` alone will not fetch new versions of
+This package has no AUR entry. Without paru, Nadare shows the notice and you build the
+new version yourself. Running `pacman -Syu` alone will not fetch new versions of
 `nadare-bin`.
