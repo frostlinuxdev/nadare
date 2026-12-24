@@ -1,4 +1,7 @@
-# Build nadare-bin on Arch Linux
+# Install Nadare with paru
+
+If you are not sure which version to pick, use the
+[Flatpak](../../../README.md#install) instead.
 
 The recipe lives in Nadare's GitHub repository. It downloads the release AppImage,
 checks its SHA-256 digest and unpacks it under `/opt/nadare`. The package installs a
@@ -10,24 +13,35 @@ desktop entry and `/usr/bin/nadare`. You can use it without FUSE.
 repository. Add this to `~/.config/paru/paru.conf` once:
 
 ```ini
+Include = /etc/paru.conf
+
 [nadare]
 Url = https://github.com/frostlinuxdev/nadare
 Path = packaging/aur
 ```
 
+The `Include` line keeps your system's paru settings: without it, paru ignores
+`/etc/paru.conf` as soon as you have your own file. If you already have a
+`~/.config/paru/paru.conf`, keep what is in it and add only the `[nadare]` part at the end.
+
 Then install it:
 
 ```sh
-paru -Sy nadare-bin
+paru -Sy --pkgbuilds nadare-bin
 ```
 
 A normal `paru -Syu` updates Nadare from then on. Close Nadare first. The recipe is
 updated shortly after each release, so a new version can appear in Nadare's notice
 a little earlier than in paru.
 
-## With makepkg
+To remove it, run `sudo pacman -R nadare-bin` and delete the `[nadare]` part from
+`~/.config/paru/paru.conf`. Your games and Nadare settings stay.
 
-1. Install the Arch build tools with `sudo pacman -S --needed base-devel`.
+## With makepkg (you update it yourself)
+
+This needs no paru and no settings.
+
+1. Install the build tools with `sudo pacman -S --needed base-devel`.
 2. Download the [repository ZIP](https://github.com/frostlinuxdev/nadare/archive/refs/heads/main.zip)
    and extract it. Open a terminal in `nadare-main/packaging/aur/nadare-bin/`.
    If you already have a checkout, use that folder in the checkout.
