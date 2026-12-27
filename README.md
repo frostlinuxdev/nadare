@@ -23,11 +23,15 @@
   Arknights: Endfield, NIKKE, Punishing: Gray Raven, Brown Dust 2, Chaos Zero Nightmare and more.
 - **Straight from the publisher:** games download from the official servers and stay up to date.
 - **No setup:** Nadare brings its own Proton runner and runs each game in the Steam Runtime.
+- **Get new versions early:** predownload an update before it opens, in Genshin Impact, Honkai: Star Rail,
+  Zenless Zone Zero, Honkai Impact 3rd, Wuthering Waves, Punishing: Gray Raven and Neverness to Everness.
+- **Smaller updates:** when a publisher offers a patch, Nadare downloads that instead of the full files.
+- **FPS overlay:** with MangoHud installed, turn it on per game, from a plain FPS counter to full details.
 - **Sandboxed by default:** games cannot see your home folder, other drives or your keyring.
 - **Sign-ins built in** for games that need them (QR, one-time codes, the game's terms).
 - **Game news, repair, file checks and one-click bug reports** on every game's page.
 
-![A game's page: Launch, tools and the game's news](docs/screenshots/game-page.webp)
+![A game's page: Play, tools and the game's news](docs/screenshots/game-page.webp)
 
 <details>
 <summary><b>More screenshots</b></summary>
@@ -75,7 +79,7 @@ else comes with Nadare.
 | Verified, through Steam | Epic Seven, Umamusume: Pretty Derby, Blue Archive |
 | Experimental | Snowbreak: Containment Zone, Tower of Fantasy, Blue Protocol: Star Resonance, Heaven Burns Red (EN) |
 
-Details per game: [docs/CATALOG.md](docs/CATALOG.md).
+How to install and play each one: **[nadare.app/games](https://nadare.app/games/)**. Technical details: [docs/CATALOG.md](docs/CATALOG.md).
 
 ## Safety
 
